@@ -78,6 +78,9 @@ final class AmapCaptureHost: NSObject {
     func capture(_ frame: MapGeo.Frame, x: Int, y: Int, size n: Int, satellite: Bool = false, style: Int = 1, completion: @escaping (Result<Shot, Error>) -> Void) {
         precondition(Thread.isMainThread)
         guard pending == nil else { completion(.failure(MapProcessingError.invalid("高德截图正在处理上一块"))); return }
+        // 3D 底图正在取图：同一张 MAMapView 不能同时改尺寸/复位相机，
+        // 否则透视帧会变成空白，shotPersp 一直重试到超时。
+        guard perspPending == nil else { completion(.failure(MapProcessingError.invalid("高德正在取 3D 底图"))); return }
         do {
             let m = try ensureMap(size: CGFloat(AmapCapturePolicy.renderSize(for: n)))
             satelliteCapture=satellite
@@ -216,10 +219,13 @@ final class AmapCaptureHost: NSObject {
                       back: Double = 150, size n: Int = 466, lutN: Int = 64,
                       completion: @escaping (Result<PerspShot, Error>) -> Void) {
         precondition(Thread.isMainThread)
-        guard pending == nil, perspPending == nil else {
+        guard perspPending == nil else {
             completion(.failure(MapProcessingError.invalid("高德正在取上一块地图")))
             return
         }
+        // 3D 底图优先：瓦片截图会改同一张 MAMapView 的尺寸并把相机复位成俯视，
+        // 正在跑的瓦片任务必须先让出来，否则透视帧永远拍不到。
+        if pending != nil { finish(.failure(MapProcessingError.cancelled)) }
         do {
             // 视野比屏幕大 1.6 倍：屏幕边缘和车后的区域才能被高德画面覆盖，否则会大片雾色
             _ = try ensureMap(size: CGFloat(n) * 1.6)
@@ -322,6 +328,11 @@ final class AmapCaptureHost: NSObject {
         m.takeSnapshot(in: m.bounds, timeoutInterval: 3) { [weak self] image, state in
             DispatchQueue.main.async {
                 guard let self = self, self.perspJob?.id == job.id, self.perspPending != nil else { return }
+                // 画面一直没就绪就别等 22s 定时器，快速失败，让下一帧重试
+                if Date().timeIntervalSince(self.started) > 9 {
+                    self.finishPersp(.failure(MapProcessingError.invalid("高德 3D 画面一直未就绪")))
+                    return
+                }
                 guard state == 1, let cg = image?.cgImage, let decoded = Self.decodePersp(cg) else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.shotPersp(job) }
                     return
