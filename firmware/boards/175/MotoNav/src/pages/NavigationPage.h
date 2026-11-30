@@ -542,7 +542,8 @@ static void dnGlassCountRing() {
   const float sIn = R - 2.0f, sOut = R + 2.0f;
   const float A0 = -140.0f, SPAN = 280.0f;
   const uint16_t cSlot = 0x0000;                     // 半透明纯黑：比底色压暗约 4 成，像一道凹槽
-  const uint16_t cBar  = 0x973F;                     // (148,228,255) 浅青光柱
+  const bool vg = styleIdx() == ST_VICE_GLASS;
+  const uint16_t cBar  = vg ? 0x6FFA : 0x973F;       // VICE: mint / default: 浅青光柱
   ringBandFaded(A0, A0 + SPAN, sIn, sOut, cSlot, 150);   // 槽：跨顶 280°，顶部淡出
   float p = ringActive ? ringShown : 0.0f;
   if (p < 0) p = 0;
@@ -553,7 +554,7 @@ static void dnGlassCountRing() {
   float dr = 4.5f;
   if (navDist > 0 && navDist <= 120)
     dr = 4.5f + 1.8f * (0.5f + 0.5f * sinf((float)(millis() % 900) * (2 * PI / 900.0f)));
-  aaDisc(CX + R * sinf(ad), CX - R * cosf(ad), dr, 0xEA90);   // 头端粉点
+  aaDisc(CX + R * sinf(ad), CX - R * cosf(ad), dr, vg ? 0xE8CF : 0xEA90);   // 头端粉点
 }
 
 // musicA.159：这里原来还有一条「总行程」右弧（musicA.151 加的：右上 +21.5° 铺 125°、底弧 + 绿进度 + 白点）。
@@ -799,7 +800,7 @@ void drawNavFrame() {
   if (themeIdx == ST_BIGTURN) { drawBigTurnFrame(); return; }
   if (mapModeActive()) {
     drawMapFrame();
-    if (themeIdx == ST_DAYNIGHT_GLASS) drawDayNightGlassHud();   // musicA.150：按参考稿复刻；路口态也画，HUD 自己避让浮窗
+    if (isGlassStyle()) drawDayNightGlassHud();   // musicA.150：按参考稿复刻；路口态也画，HUD 自己避让浮窗
     return;
   }      // v2.0 小地图
   viewInit = false;

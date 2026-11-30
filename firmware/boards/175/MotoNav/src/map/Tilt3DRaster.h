@@ -40,7 +40,7 @@ static struct { uint16_t haze, roofT, roofTe, wallT, roofL, roofLe, wallL; bool 
 
 // 屏幕行 → 位图采样起点/步长；同时准备本帧的颜色。必须在 RM.pal 填好之后调用。
 static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool buildings) {
-  const bool dn = (styleIdx() == ST_DAYNIGHT_GLASS);
+  const bool dn = isGlassStyle();
   t3dSyncBg();
 #if T3D_OWN_PALETTE
   if (dn) {
@@ -162,6 +162,25 @@ static inline bool t3dTall(int ui, int vi) {
 
 // musicA.138：楼块探测抽成独立函数，供 2×2 块缓存调用。
 // 高楼 → 矮楼；每档先查屋顶（往下 H 行），再查墙（往下 H/2 行）。
+// musicA.177: quality 1 (the compiled default) only needs the tall tier.
+// Both probe rows are pre-resolved by the caller, so no per-block row lookup.
+static inline uint16_t t3dBuildingAtFast(int x, const T3dRow *rTH, const T3dRow *rTQ, bool &done) {
+  done = false;
+  if (!T3dSt.ext) return 0;
+  const int dx = x - CX;
+  const T3dRow *rows[2] = { rTH, rTQ };
+  for (int w = 0; w < 2 && !done; w++) {
+    const T3dRow *rb = rows[w];
+    if (!rb) continue;
+    const int bu = (rb->U0 + dx * rb->DU) >> 16, bv = (rb->V0 + dx * rb->DV) >> 16;
+    const uint8_t idx = t3dIdx(bu, bv);
+    if (idx < 4 || idx > 7) continue;
+    done = true;
+    return w == 0 ? ((idx & 1) ? T3dSt.roofTe : T3dSt.roofT) : T3dSt.wallT;
+  }
+  return 0;
+}
+
 static inline uint16_t t3dBuildingAt(int y, int x, const T3dRow &r, bool &done) {
   done = false;
   if (!T3dSt.ext) return 0;
@@ -201,7 +220,7 @@ void __attribute__((optimize("O3"))) rasterRows3D(int y0, int y1, int step) {
   uint16_t *fb = RM.fb;
   const uint16_t *pal = RM.pal;
   const bool ext = T3dSt.ext;
-  const bool dn = (styleIdx() == ST_DAYNIGHT_GLASS);                 // musicA.150：样式16 铺满到 DN_MAP_R，越界补边
+  const bool dn = isGlassStyle();                 // musicA.150：样式16 铺满到 DN_MAP_R，越界补边
   const float mapR = dn ? DN_MAP_R : 212.0f;
   const CircleRowBounds<LCD_WIDTH,LCD_HEIGHT> &rows = dn ? dnCircleRows : mapCircleRows;
   uint16_t bcol[(LCD_WIDTH >> 1) + 2];
@@ -219,15 +238,19 @@ void __attribute__((optimize("O3"))) rasterRows3D(int y0, int y1, int step) {
     }
     if (ext && xaLo <= xbHi) {
       const bool baseOK = baseY >= 0 && t3dRows[baseY].ok;
-      // musicA.176: one building probe per 8 screen px instead of 2.
-      for (int x = xaLo & ~7; x <= xbHi; x += 8) {
-        bool d = false;
-        const uint16_t bc = baseOK ? t3dBuildingAt(baseY, x, t3dRows[baseY], d) : 0;
-        const uint8_t  bd = (baseOK && d) ? 1 : 0;
-        for (int k = 0; k < 8 && x + k <= xbHi; k++) {
-          bcol[(x + k) >> 1] = bc;
-          bdone[(x + k) >> 1] = bd;
+      // musicA.177: 2px probe keeps outlines crisp; rows resolved once per group.
+      const T3dRow *rTH = nullptr, *rTQ = nullptr;
+      if (baseOK) {
+        const T3dRow &br = t3dRows[baseY];
+        const int yh = baseY + br.hTall, yq = baseY + (br.hTall >> 1);
+        if (yh >= 0 && yh < LCD_HEIGHT && t3dRows[yh].ok) rTH = &t3dRows[yh];
+        if (yq >= 0 && yq < LCD_HEIGHT && t3dRows[yq].ok) rTQ = &t3dRows[yq];
         }
+      for (int x = xaLo & ~1; x <= xbHi; x += 2) {
+        bool d = false;
+        const uint16_t bc = baseOK ? t3dBuildingAtFast(x, rTH, rTQ, d) : 0;
+        bcol[x >> 1] = bc;
+        bdone[x >> 1] = (baseOK && d) ? 1 : 0;
       }
     }
     for (int k = 0; k < 2; k++) {

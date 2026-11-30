@@ -586,7 +586,7 @@ final class NaviBridge: NSObject, ObservableObject {
     private func updateTexts(dir: String, curRoad: String, nextRoad: String, remainM: Int, remainS: Int, lights: Int) {
         let road: String
         // musicA.150：样式 16「昼夜通透」参考稿只显示纯路名（大字、无前后缀），字号也更大
-        let glassTheme = Settings.shared.theme == 16
+        let glassTheme = Settings.shared.theme == 16 || Settings.shared.theme == 17
         if glassTheme {
             road = !nextRoad.isEmpty ? nextRoad : curRoad
         } else if dir == "A" { road = "前方为目的地" }

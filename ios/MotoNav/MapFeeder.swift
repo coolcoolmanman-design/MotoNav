@@ -135,7 +135,7 @@ final class MapFeeder: ObservableObject {
     private var lockscreenHttpFallback: Bool {
         guard Settings.shared.mapSource == Self.SRC_AMAP, !appActive, !satMode else { return false }
         let t = Settings.shared.theme
-        return (t == 15 || t == 16) && !Settings.shared.tdtKeyInUse.isEmpty
+        return (t == 15 || t == 16 || t == 17) && !Settings.shared.tdtKeyInUse.isEmpty
     }
     private var appActive: Bool { renderingAvailable && UIApplication.shared.applicationState == .active }
     /// 底图：HTTP（天地图/卫星）可在锁屏取；高德截图须前台。
@@ -143,7 +143,7 @@ final class MapFeeder: ObservableObject {
     /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 / 昼夜通透 建筑轮廓（高德双截图）：高德或天地图底图均可叠；**仅前台**。
     private var buildingMode: Bool {
         let t = Settings.shared.theme
-        return (t == 1 || t == 14 || t == 15 || t == 16)   // musicA.147c：昼夜通透也要楼块脚印
+        return (t == 1 || t == 14 || t == 15 || t == 16 || t == 17)   // musicA.147c：昼夜通透也要楼块脚印
             && (Settings.shared.mapSource == Self.SRC_AMAP || Settings.shared.mapSource == Self.SRC_TDT)
             && Settings.shared.buildings
             && BleLink.shared.buildingsSupported

@@ -43,7 +43,7 @@ void drawMapFrame() {
   bool vecOK = !dragon && mapValid && (mapFrame == posFrame);
   // musicA.150：样式16 只要手上有瓦片就一直铺（ sticky 不再要求「整视口在瓦片内」）——
   // 车驶出瓦片后由 rasterRows3D 把边界色向外延伸并渐隐，而不是整块地图消失（.149 实机「瓦片一会儿就没了」）。
-  const bool dnGlass = (styleIdx() == ST_DAYNIGHT_GLASS);
+  const bool dnGlass = isGlassStyle();
   // musicA.151：样式16 不再要求瓦片帧号 == 定位帧号（天地图底图帧号与手机定位帧号本就不同源，
   // 一帧对不上就整块切走 → 「瓦片时不时消失」）。只要在 6h sticky 窗内就一直铺。
   bool rasFrameOK = !dragon && rasterValid && (dnGlass || rasterFrame == posFrame);
@@ -56,7 +56,7 @@ void drawMapFrame() {
     const int st3 = styleIdx();
     // style 15 自动开；也接受 "#3D,1"（其它可用透视的风格）
     // musicA.147c：样式16「昼夜通透」必须是透视视角（参考图/视频都是斜俯视，楼块有厚度），不能再走 90° 正俯视
-    const bool want3d = t3dOn || themeIdx == ST_VECTOR_3D_BIRDSEYE || st3 == ST_DAYNIGHT_GLASS;
+    const bool want3d = t3dOn || themeIdx == ST_VECTOR_3D_BIRDSEYE || isGlassStyle();
     t3dActive = want3d && st3 != ST_DRAGON && st3 != ST_MINIMAL && st3 != ST_BLUEPRINT &&
                 st3 != ST_RADAR && st3 != ST_COMPASS && st3 != ST_PIXEL;
     if (t3dActive) t3dSyncBg();
@@ -236,13 +236,13 @@ void drawMapFrame() {
   // musicA.151 样式16 屏蔽电子眼图标（实机中央一堆散乱图标），只保留红绿灯
   if (!dragon && !dnGlass) drawMapCams(cx, cy, sc, cs, sn);
   if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
-  if (styleIdx() == ST_DAYNIGHT_GLASS) dnGlassPlayer(CX, MAP_CAR_Y);
+  if isGlassStyle() dnGlassPlayer(CX, MAP_CAR_Y);
   else drawPlayer(CX, MAP_CAR_Y);
   profMark(3);
   {
     int st = styleIdx();                                // v6.1 纸地图、蓝图、掌机像素不压暗边缘
     // musicA.150：样式16 也不压暗——参考图地图一直画到表圈，没有这一圈固定的暗环
-    if (st != 0 && st != ST_MINIMAL && st != ST_DRAGON && st != ST_PAPER && st != ST_BLUEPRINT && st != ST_PIXEL && st != ST_DAYNIGHT_GLASS) drawVignette(178, 211, 150);   // v2.9 雷达边缘渐暗
+    if (st != 0 && st != ST_MINIMAL && st != ST_DRAGON && st != ST_PAPER && st != ST_BLUEPRINT && st != ST_PIXEL && !isGlassStyle()) drawVignette(178, 211, 150);   // v2.9 雷达边缘渐暗
   }
   profMark(4);
   if (styleIdx() == ST_COMPASS) drawCompassRose(viewHdg);   // v6.1 罗盘刻度

@@ -33,7 +33,7 @@ bool mapModeActive() {
   // sticky 仅限仍盖住视口的栅格；矢量错帧不 sticky，避免奶油底+平切轮廓。
   if (rasterValid && rasterCoversView(posX, posY, sc)) return true;
   // musicA.150：样式16 有瓦片就进地图页（越界由底图渲染补边渐隐），不再因为驶出瓦片掉回大箭头页
-  if (styleIdx() == ST_DAYNIGHT_GLASS && rasterValid && millis() - rasterAt < 21600000UL) return true;
+  if (isGlassStyle() && rasterValid && millis() - rasterAt < 21600000UL) return true;
   return false;
 }
 
@@ -245,8 +245,9 @@ void dnGlassPlayer(float x, float y) {
   // 形状 = 圆润宽六边形盾牌（顶点切角，不是尖角）+ 内层带底部凹口的导航箭头。
   // 色值实测：日 外框 (0,68,95) / 内芯 (158,232,253)；夜 外框 (240,250,252) / 内芯 (0,40,55)。
   // 旧版夜景外框写的 0xE7DF 解出来是 (224,252,120) 黄绿色，已修正为 0xF7DF。
-  const uint16_t edge = nightOn ? 0xF7DF : 0x022B;
-  const uint16_t core = nightOn ? 0x0146 : 0x9F5F;
+  const bool vg = styleIdx() == ST_VICE_GLASS;
+  const uint16_t edge = vg ? (nightOn ? 0xE8CF : 0x78EC) : (nightOn ? 0xF7DF : 0x022B);
+  const uint16_t core = vg ? (nightOn ? 0x1864 : 0xE8CF) : (nightOn ? 0x0146 : 0x9F5F);
   const uint16_t shC  = nightOn ? 0x0841 : 0x5C8C;   // 底投影
   // 外形（参考实拍放大）：顶部圆尖、下部左右两个翼尖 + 中间一条尖尾（三凸起）
   // 用「主体六边形 + 两翼 + 尖尾」三块同色填充拼出来；都是凸多边形，扇面填充无接缝。

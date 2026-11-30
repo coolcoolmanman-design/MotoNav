@@ -74,7 +74,7 @@ int crossHiddenGen = -1;           // #CXH 时被隐藏的那一代；<0 = 退�
 
 // v2.9 地图配色主题；v3.0 加上“走过的路线”颜色（done 内芯、done2 描边）和夜间配色
 struct MapTheme { uint16_t block, road, park, water, route, route2, hud, blip, done, done2; };
-#define THEME_N 17                                 // musicA.145：新增 id 16「昼夜通透」
+#define THEME_N 18                                 // musicA.145：新增 id 16「昼夜通透」
 const MapTheme THEMES[THEME_N] = {
   {0xDEFB, 0x3186, 0x5DEB, 0x4C9B, 0x249F, 0xFFFF, 0xFFFF, 0xFE80, 0x94B3, 0x5AEC},   // 0 原版
   {0xE6D9, 0x3187, 0x760D, 0x4E3B, 0xF258, 0x78EC, 0x6F5F, 0xF258, 0xA4B4, 0x62CC},   // 1 罪恶都市：暖沙色街区、青绿水面、粉紫路线
@@ -93,6 +93,7 @@ const MapTheme THEMES[THEME_N] = {
   {0xEF5E, 0xFFFF, 0x4C8F, 0x1599, 0xF991, 0x36DC, 0xFFFF, 0xF991, 0x94D4, 0x634E},   // 14 GTA6·昼：同 Vice 管线，Leonida 色板（白路）
   {0xFFFF, 0xF79E, 0xCE79, 0xDEFB, 0x233C, 0xFFFF, 0xFFFF, 0x233C, 0xB5B6, 0x7BEF},   // 15 矢量3D鸟瞰·昼：白地 / 浅灰路 / 导航蓝 / 白 HUD（musicA.135）
   {0x2557, 0xC69A, 0x54EE, 0x2CB6, 0xFECD, 0xAC06, 0xFFFF, 0xFEA0, 0x94B3, 0x5AEC},   // 16 昼夜通透·昼：(36,171,190) 青蓝地面 / 灰白路 / 绿地 / 金黄路线（musicA.150 按参考稿取色）
+  {0x1864, 0xFF36, 0xF4DC, 0x943F, 0xE8CF, 0xF4DC, 0xFF36, 0xE8CF, 0x78EC, 0xFBCD},   // 17 VICE 通透·昼：深紫底 / 奶油路 / 粉导航线
 };
 // v3.0 夜间配色：地面压暗、道路变成浅色线条，路线保持鲜艳（晚上一眼就能看到）
 const MapTheme THEMES_NIGHT[THEME_N] = {
@@ -113,6 +114,7 @@ const MapTheme THEMES_NIGHT[THEME_N] = {
   {0x1905, 0xA557, 0x09C5, 0x1C54, 0xF991, 0x46FD, 0xFFFF, 0xF991, 0x6B6F, 0x3186},   // 14 GTA6·夜
   {0x1905, 0x7413, 0x3186, 0x1C54, 0x233C, 0x5B9F, 0xFFFF, 0x233C, 0x6B6F, 0x3186},   // 15 矢量3D鸟瞰·夜：导航蓝
   {0x0126, 0x3A4A, 0x0303, 0x00C6, 0xFECD, 0x4106, 0xFFFF, 0xFEA0, 0x6B6F, 0x3186},   // 16 昼夜通透·夜：(0,36,48) 深海蓝地面 / 暗灰蓝路 / 金黄路线 / 白色HUD（musicA.150）
+  {0x1864, 0x943F, 0x78EC, 0x1864, 0xE8CF, 0xF4DC, 0xFF36, 0x6FFA, 0x78EC, 0x1864},   // 17 VICE 通透·夜：近黑紫 / 霓虹粉线 / 薄荷点缀
 };
 int themeIdx = 1;                                  // 默认罪恶都市
 bool curveOn = false;                              // v6.1 弯道急缓上色
@@ -129,13 +131,16 @@ bool curveOn = false;                              // v6.1 弯道急缓上色
 #define ST_VECTOR  13                             // ui.7 矢量简图 + 大字（第 7 种，路口图/车道条隐藏）
 #define ST_GTA6    14                             // musicA.131：Leonida 色板，行为同罪恶都市
 #define ST_VECTOR_3D_BIRDSEYE 15                  // musicA.134：Tilt3D 栅格透视 + 楼块拉伸（非 GTA chrome）
-#define ST_DAYNIGHT_GLASS 16                      // musicA.145：参考图「昼夜通透」地图HUD
+#define ST_DAYNIGHT_GLASS 16
+#define ST_VICE_GLASS     17                      // GTA6 VICE palette, same behaviour as style 16                      // musicA.145：参考图「昼夜通透」地图HUD
 bool nightOn = false;                              // v3.0 夜间配色（手机按日出日落发 "#n,1/0"）
 int trailMode = 1;                                 // v3.0 走过的路线：1 变灰，2 擦除（"#r,1/2"）
 // v6.1 实际用的风格：复古纸地图到了夜间配色时换成霓虹
 static inline int styleIdx() { return (nightOn && themeIdx == ST_PAPER) ? ST_NEON : themeIdx; }
+static inline bool isGlassStyle() { const int s = styleIdx(); return s == ST_DAYNIGHT_GLASS || s == ST_VICE_GLASS; }
 // 罪恶都市轮廓 / 楼块管线：GTA6 共用；鸟瞰(15) 也要楼块脚印（Tilt3D 拉伸）
 static inline bool isViceLikeTheme() { return themeIdx == 1 || themeIdx == ST_GTA6 || themeIdx == ST_VECTOR_3D_BIRDSEYE; }
+static inline bool isRoofCarryTheme() { return isViceLikeTheme() || isGlassStyle(); }
 static inline bool isViceLikeStyle() { int s = styleIdx(); return s == 1 || s == ST_GTA6 || s == ST_VECTOR_3D_BIRDSEYE; }
 // GTA HUD chrome：仅 GTA6 + 矢量简图；鸟瞰(15) 走 MapFrame + Tilt3D（导航蓝）
 static inline bool isGtaHudStyle() { int s = styleIdx(); return s == ST_GTA6 || s == ST_VECTOR; }

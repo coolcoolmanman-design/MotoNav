@@ -226,7 +226,7 @@ static bool rasterAcceptDecoded(const RasterHeader &next, const uint8_t *decoded
   // musicA.157：但 .152 直接全放行也有副作用——手机偶尔会下发「几乎空白」的块（天地图抓图失败、
   // 或只拿到纯地色），固件照样装上 → 本来正常的瓦片被顶掉、整屏空白几秒，就是用户反馈的
   // 「瓦片正常显示会突然消失」。这里只挡真正空白（非地面像素 ≤ 面积/20000），稀疏但仍合法的块照收。
-  if (themeIdx == ST_DAYNIGHT_GLASS) {
+  if (isGlassStyle()) {
     if (rasterValid && rasterBuf) {
       const size_t floorN = ((size_t)next.width * (size_t)next.height) / 20000;
       if (rasterNonZeroNibbles(decoded, next.bytes) <= floorN) { rasRejectCnt++; rasBlankCnt++; return false; }
@@ -280,7 +280,7 @@ bool parseRaster(const uint8_t *p, uint32_t len) {
   rasterBackValid=false;
   rasterDecode(p,next,rasterBackBuf);
   if (!rasterAcceptDecoded(next, rasterBackBuf)) return false;
-  if(keep && rasterBuildingCarryOn && isViceLikeTheme()) rasterCarryRoofs(rasterBuf,old,rasterBackBuf,next);
+  if(keep && rasterBuildingCarryOn && isRoofCarryTheme()) rasterCarryRoofs(rasterBuf,old,rasterBackBuf,next);
   installDecodedRaster(p,next,old,keep);
   return true;
 }
