@@ -803,7 +803,8 @@ final class MapFeeder: ObservableObject {
     }
 
     private func sendPersp() {
-        guard let b = perspBytes, enabled, Settings.shared.persp3D else { return }
+        // P3D 与瓦片（小地图）开关独立：瓦片关着也必须发，否则圆屏只有底色
+        guard let b = perspBytes, Settings.shared.persp3D else { return }
         perspSentAt = Date()
         MapPipelineTrace.event("persp-send", ["id": perspId, "bytes": b.count, "ready": BleLink.shared.isReady])
         // prio 10：插到 tile 前面发，否则 P3D 永远排在整块底图后面，圆屏一直显示旧瓦片
