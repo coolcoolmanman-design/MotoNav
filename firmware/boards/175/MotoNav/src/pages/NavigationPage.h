@@ -543,7 +543,7 @@ static void dnGlassCountRing() {
   const float A0 = -140.0f, SPAN = 280.0f;
   const uint16_t cSlot = 0x0000;                     // 半透明纯黑：比底色压暗约 4 成，像一道凹槽
   const bool vg = styleIdx() == ST_VICE_GLASS;
-  const uint16_t cBar  = vg ? 0x6FFA : 0x973F;       // VICE: mint / default: 浅青光柱
+  const uint16_t cBar  = vg ? 0x6FD9 : 0x973F;       // GTA: mint / default: 浅青光柱
   ringBandFaded(A0, A0 + SPAN, sIn, sOut, cSlot, 150);   // 槽：跨顶 280°，顶部淡出
   float p = ringActive ? ringShown : 0.0f;
   if (p < 0) p = 0;
@@ -554,7 +554,7 @@ static void dnGlassCountRing() {
   float dr = 4.5f;
   if (navDist > 0 && navDist <= 120)
     dr = 4.5f + 1.8f * (0.5f + 0.5f * sinf((float)(millis() % 900) * (2 * PI / 900.0f)));
-  aaDisc(CX + R * sinf(ad), CX - R * cosf(ad), dr, vg ? 0xE8CF : 0xEA90);   // 头端粉点
+  aaDisc(CX + R * sinf(ad), CX - R * cosf(ad), dr, vg ? 0xE8EC : 0xEA90);   // 头端玫红点
 }
 
 // musicA.159：这里原来还有一条「总行程」右弧（musicA.151 加的：右上 +21.5° 铺 125°、底弧 + 绿进度 + 白点）。
@@ -566,10 +566,10 @@ static void dnGlassCountRing() {
 static void dnGlassSpeedBadge(uint16_t ink, uint16_t sub, bool over, int ccx, int ccy) {
   // musicA.152：参考稿是「浅灰细描边 + 深青半透明填充」，原来 33.5 描边被 32.5 填充盖住只剩 1px。
   const bool vg = styleIdx() == ST_VICE_GLASS;
-  aaDisc(ccx, ccy, 33.5f, vg ? 0x6FFA : (nightOn ? 0xF79E : 0xC618));  // GTA: 薄荷描边
+  aaDisc(ccx, ccy, 33.5f, vg ? 0x6FD9 : (nightOn ? 0xF79E : 0xC618));  // GTA: 薄荷描边
   // musicA.153：参考稿车速圆内部「顶亮底暗」渐变；musicA.178 GTA: 品红→紫
-  dnGradDisc(ccx, ccy, 30.5f, vg ? 0xE8CF : (nightOn ? 0x2B58 : 0x3BEE),
-                               vg ? 0x78EC : (nightOn ? 0x0C67 : 0x12CB), 215);
+  dnGradDisc(ccx, ccy, 30.5f, vg ? 0xE8EC : (nightOn ? 0x2B58 : 0x3BEE),
+                               vg ? 0x8A2B : (nightOn ? 0x0C67 : 0x12CB), 215);
   const String spd = String(max(0, speedKmh));
   drawGlyphShadowS(SM_SLOT_SPEED, GA_B, spd, ccx, ccy - 22, GA_CENTER, 1, 3, 3, 170);
   drawGlyphText(GA_B, spd, ccx, ccy - 22, over ? 0xF9C5 : ink, GA_CENTER);
@@ -582,9 +582,9 @@ static void dnGlassRightBadges(int bx) {
   // 经过电子眼后 iOS 发 #k 清空 → hasCam=false，此时显示 "--" 占位，避免空圆。
   {
     const bool vg = styleIdx() == ST_VICE_GLASS;
-    aaDisc(bx, 228, 28.0f, vg ? (nightOn ? 0xF4DC : 0xFF36) : 0xDBD0);  // GTA: 夜淡紫 / 昼奶油描边
-    dnGradDisc(bx, 228, 25.5f, vg ? (nightOn ? 0xFBCD : 0xB16A) : 0x4862,
-                                 vg ? (nightOn ? 0xB16A : 0x78EC) : 0x2821, 255);  // GTA: 珊瑚/暗玫瑰→暗玫瑰/紫
+    aaDisc(bx, 228, 28.0f, vg ? (nightOn ? 0xFD57 : 0xFDED) : 0xDBD0);  // GTA: 夜藕粉 / 昼橙金描边
+    dnGradDisc(bx, 228, 25.5f, vg ? (nightOn ? 0xF98F : 0xE8EC) : 0x4862,
+                                 vg ? (nightOn ? 0xB0A8 : 0x8A2B) : 0x2821, 255);  // GTA: 玫红/暗玫瑰渐变
     if (hasCam && camDist > 0) {
       if (camDist >= 1000) {
         // 4 位米数会横向顶到描边（GA_B 4 字符 = 44px > 圆内径），改显 km 小数（GA_F 支持 '.'）
@@ -612,8 +612,8 @@ static void dnGlassRightBadges(int bx) {
 static void dnGlassCompass(float hdg) {
   const float cx = 92, cy = 296;
   const bool vg = styleIdx() == ST_VICE_GLASS;
-  aaDisc(cx, cy, 17.0f, vg ? (nightOn ? 0x6FFA : 0xFF36) : 0xC618);   // GTA: 夜薄荷 / 昼奶油
-  aaDisc(cx, cy, 15.5f, vg ? (nightOn ? 0x3011 : 0x6C1E) : 0x1165);  // GTA: 深紫内盘
+  aaDisc(cx, cy, 17.0f, vg ? (nightOn ? 0x6FD9 : 0xFDED) : 0xC618);   // GTA: 夜薄荷 / 昼橙金
+  aaDisc(cx, cy, 15.5f, vg ? (nightOn ? 0x2885 : 0x8A2B) : 0x1165);  // GTA: 深紫/暗玫瑰内盘
   const float a = hdg * PI / 180.0f;
   const float nx = -sinf(a), ny = -cosf(a), px = -ny, py = nx;
   const float L = 10.5f, Wd = 3.0f, T = 8.5f;
@@ -641,10 +641,10 @@ static String dnGlassFooterText() {
 static void dnGlassFooter(uint16_t ink) {
   String t = dnGlassFooterText();
   const bool vg = styleIdx() == ST_VICE_GLASS;
-  dnGlassPill(CX - 91, 392, 182, 32, 16, vg ? 0xF4DC : 0x4A52, 90);     // GTA: 淡紫描边
+  dnGlassPill(CX - 91, 392, 182, 32, 16, vg ? 0xFDED : 0x4A52, 90);     // GTA: 橙金描边
   // musicA.153：参考稿胶囊内部深青渐变；musicA.178 GTA: 紫→深靛
-  dnGradPill(CX - 90, 393, 180, 30, 15, vg ? 0x78EC : (nightOn ? 0x0145 : 0x01C8),
-                                       vg ? 0x18CA : (nightOn ? 0x00C3 : 0x0166), 225);
+  dnGradPill(CX - 90, 393, 180, 30, 15, vg ? 0xE8EC : (nightOn ? 0x0145 : 0x01C8),
+                                       vg ? 0x8A2B : (nightOn ? 0x00C3 : 0x0166), 225);
   drawGlyphShadowS(GA_SM_TIME, GA_F, t, CX, 399, GA_CENTER, 1, 2, 2, 120);
   drawGlyphText(GA_F, t, CX, 399, ink, GA_CENTER);
 }
@@ -662,8 +662,8 @@ static void dnGlassBattery(uint16_t ink) {
   else if (batPct < 20) { edge = 0xFD07; numc = 0xFD47; }   // 低电：橙色描边 + 橙字
   dnGlassPill(x0 - 2, y0 - 2, bw + 4, bh + 4, 9, edge, 200);       // 2px 描边（实心胶囊垫底，内层盖掉中间）
   const bool vg = styleIdx() == ST_VICE_GLASS;
-  dnGradPill(x0, y0, bw, bh, 7, vg ? 0x78EC : (nightOn ? 0x00E5 : 0x0167),
-                                 vg ? 0x18CA : (nightOn ? 0x0041 : 0x00C2), 235);  // GTA: 紫压底
+  dnGradPill(x0, y0, bw, bh, 7, vg ? 0xE8EC : (nightOn ? 0x00E5 : 0x0167),
+                                 vg ? 0x8A2B : (nightOn ? 0x0041 : 0x00C2), 235);  // GTA: 玫红→深紫压底
   dnGlassPill(x0 + bw + 2, y0 + bh / 2 - 4, 3, 8, 1, edge, 200);   // 右侧电池凸起
   const String t = String(batPct);                    // GA_F 的 '0' 记录 dy=2、ink 高 14：
   drawGlyphShadowS(GA_SM_BAT, GA_F, t, CX, y0 + 3, GA_CENTER, 1, 2, 2, 130);   // 内腔 430..450，yTop 431 → ink 433..447 上下各留 3px
@@ -687,10 +687,10 @@ static void dnGlassLanes(float cx, float y0, float cell, float h) {
     if (laneFr[i] != 0xF) {
       const int px = rnd(x0 + lw * i + 2), py = (int)y0, pw = rnd(lw - 4), ph = (int)h;
       const bool vg = styleIdx() == ST_VICE_GLASS;
-      if (vg) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, 0xF4DC, 200);          // GTA: 淡紫描边
+      if (vg) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, 0xFDED, 200);          // GTA: 橙金描边
       else if (nightOn) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, 0xADF8, 210); // 夜景：浅灰蓝描边
-      dnGradPill(px, py, pw, ph, 9, vg ? 0xE8CF : (nightOn ? 0x09E8 : 0x12CC),
-                                   vg ? 0x78EC : (nightOn ? 0x0146 : 0x0988), 255);  // GTA: 品红→紫
+      dnGradPill(px, py, pw, ph, 9, vg ? 0xE8EC : (nightOn ? 0x09E8 : 0x12CC),
+                                   vg ? 0x8A2B : (nightOn ? 0x0146 : 0x0988), 255);  // GTA: 玫红→暗玫瑰
     }
   primN = 0; recIcon = true;
   for (int i = 0; i < laneN; i++) {
@@ -728,7 +728,7 @@ static void drawDayNightGlassHud() {
   const bool night = nightOn;
   const bool vg = styleIdx() == ST_VICE_GLASS;           // musicA.178：样式17 GTA 通透用霓虹 HUD 色
   const uint16_t ink   = vg ? (night ? 0xFF9B : 0xFF36) : 0xFFFF;   // GTA: 夜浅暖白 / 昼奶油
-  const uint16_t sub   = vg ? (night ? 0x943F : 0xFF7A) : (night ? 0xC618 : 0xEF9D);  // GTA: 夜长春花 / 昼浅奶油
+  const uint16_t sub   = vg ? (night ? 0xCC94 : 0xFF7A) : (night ? 0xC618 : 0xEF9D);  // GTA: 夜藕粉 / 昼浅奶油
   const bool over = hasCam && camLimit > 0 && speedKmh > camLimit;
   const bool cross = crossReady();
 
