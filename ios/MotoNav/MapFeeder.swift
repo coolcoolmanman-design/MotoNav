@@ -853,7 +853,8 @@ final class MapFeeder: ObservableObject {
     }
 
     private func sendRoute() {
-        guard let b = routeBytes, enabled else { return }
+        // 路线与瓦片开关独立：关掉小地图也要画导航线
+        guard let b = routeBytes else { return }
         routeSentAt = Date()
         BleLink.shared.sendBulk(type: MapFeeder.TYPE_ROUTE, id: routeId, data: b)
     }
@@ -879,7 +880,8 @@ final class MapFeeder: ObservableObject {
     }
 
     private func sendGhost() {
-        guard let b = ghostBytes, enabled else { return }
+        // 原路（幽灵车道）与瓦片开关独立
+        guard let b = ghostBytes else { return }
         ghostSentAt = Date()
         BleLink.shared.sendBulk(type: MapFeeder.TYPE_GHOST, id: ghostId, data: b)
     }
