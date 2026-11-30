@@ -1357,21 +1357,6 @@ struct ContentView: View {
                     }
                     if !map.buildingInfo.isEmpty { Text(map.buildingInfo).font(.caption).foregroundColor(ContentView.sub) }
                 }
-                if settings.theme == 15 || settings.theme == 16 {
-                    Toggle("原生 3D 底图（试验）", isOn: $settings.persp3D).foregroundColor(AppTheme.text).tint(ContentView.pink)
-                    Text("高德按俯仰角直接渲染带透视的 3D 鸟瞰图（楼块/侧面/立交桥由高德画），固件只做轻量重投影。一帧几十 KB，会占住蓝牙队列，只在 3D 样式下开")
-                        .font(.caption2).foregroundColor(ContentView.sub)
-                    if settings.persp3D, !map.perspBlock.isEmpty {
-                        Text("现在发不出去：\(map.perspBlock)").font(.caption2).foregroundColor(.orange)
-                    }
-                    if settings.persp3D, !map.perspNote.isEmpty {
-                        Text(map.perspNote).font(.caption2).foregroundColor(.yellow)
-                    }
-                    if !map.perspInfo.isEmpty { Text(map.perspInfo).font(.caption).foregroundColor(ContentView.sub) }
-                    GlassChip(title: "立即传一帧", foreground: ContentView.cyan, compact: true) { map.forcePersp() }
-                    Text("「立即传一帧」跳过 7s / 挪 40m / 转向 10° 三个节流，用于停车调试；一帧 20~50KB，发完等圆屏确认。")
-                        .font(.caption2).foregroundColor(ContentView.sub)
-                }
                 Text(map.offlineStatus).font(.caption).foregroundColor(ContentView.sub)
                 Text("选定路线后请在前台等沿线底图/建筑缓存完成；锁屏后只发送已缓存包，不再新开高德双截图。")
                     .font(.caption2).foregroundColor(ContentView.sub)
@@ -1384,6 +1369,22 @@ struct ContentView: View {
                 Text("清爽模式：地图保留，去掉红绿灯、电子眼、安全提示、测速牌和行程信息").font(.caption2).foregroundColor(ContentView.sub)
                 Toggle("等红灯自动缩放", isOn: $settings.redlightZoom).foregroundColor(AppTheme.text).tint(ContentView.pink)
                 Text("等红灯自动缩放：导航/巡航停车约 3 秒后微远推呼吸（3–20 秒）并隐藏主题网格；起步恢复车速缩放。默认关。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
+            }
+
+            if settings.theme == 15 || settings.theme == 16 {
+                Toggle("原生 3D 底图（试验）", isOn: $settings.persp3D).foregroundColor(AppTheme.text).tint(ContentView.pink)
+                Text("高德按俯仰角直接渲染带透视的 3D 鸟瞰图（楼块/侧面/立交桥由高德画），固件只做轻量重投影。一帧几十 KB，会占住蓝牙队列，只在 3D 样式下开")
+                    .font(.caption2).foregroundColor(ContentView.sub)
+                if settings.persp3D, !map.perspBlock.isEmpty {
+                    Text("现在发不出去：\(map.perspBlock)").font(.caption2).foregroundColor(.orange)
+                }
+                if settings.persp3D, !map.perspNote.isEmpty {
+                    Text(map.perspNote).font(.caption2).foregroundColor(.yellow)
+                }
+                if !map.perspInfo.isEmpty { Text(map.perspInfo).font(.caption).foregroundColor(ContentView.sub) }
+                GlassChip(title: "立即传一帧", foreground: ContentView.cyan, compact: true) { map.forcePersp() }
+                Text("「立即传一帧」跳过 7s / 挪 40m / 转向 10° 三个节流，用于停车调试；一帧 20~50KB，发完等圆屏确认。")
                     .font(.caption2).foregroundColor(ContentView.sub)
             }
             Text("夜间配色").foregroundColor(AppTheme.text)
