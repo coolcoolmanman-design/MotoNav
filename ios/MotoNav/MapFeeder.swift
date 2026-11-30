@@ -373,7 +373,7 @@ final class MapFeeder: ObservableObject {
             MapPipelineTrace.event("movement-cancel", ["serial": requestSerial, "baseReady": fetchingBaseReady, "needsCoverage": needsCoverage, "nextBlock": changedNode, "kmh": kmh])
             workToken.cancel(); requestSerial += 1; fetching = false
         }
-        let retryBuildings = offlineMaps == nil && canCaptureBuildings && MapCoveragePolicy.mayCaptureBuildings(kmh:kmh) && !chunkBuildingsComplete && Date().timeIntervalSince(lastBuildingTry) >= 60
+        let retryBuildings = offlineMaps == nil && canCaptureBuildings && MapCoveragePolicy.mayCaptureBuildings(kmh:kmh) && !chunkBuildingsComplete && Date().timeIntervalSince(lastBuildingTry) >= 10
         // Preparation and display targets differ: a future block may be captured now,
         // then held until it covers the viewport and the previous ATT transfer finishes.
         let wanted = haveChunk && prepareEarly && !recovering ? (futureNode ?? node) : node

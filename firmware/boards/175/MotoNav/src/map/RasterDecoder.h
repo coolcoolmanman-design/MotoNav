@@ -260,6 +260,7 @@ static inline void installDecodedRaster(const uint8_t *p,const RasterHeader &nex
   rasterValid=true; rasterAt=millis();
   rasInstallCnt++;
   rasterCarriesBuildings=next.buildings;
+  Serial.printf("[BLD] raster b=%d frame=%u\n", (int)rasterCarriesBuildings, (unsigned)rasterFrame);
 }
 // 普通地图先在备用缓冲解码，成功后交换；上一块保留，用来补齐新块的覆盖边缘。
 bool parseRaster(const uint8_t *p, uint32_t len) {

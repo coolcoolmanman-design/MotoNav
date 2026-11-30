@@ -219,12 +219,12 @@ void __attribute__((optimize("O3"))) rasterRows3D(int y0, int y1, int step) {
     }
     if (ext && xaLo <= xbHi) {
       const bool baseOK = baseY >= 0 && t3dRows[baseY].ok;
-      // musicA.175: one building probe per 4 screen px instead of 2.
-      for (int x = xaLo & ~3; x <= xbHi; x += 4) {
+      // musicA.176: one building probe per 8 screen px instead of 2.
+      for (int x = xaLo & ~7; x <= xbHi; x += 8) {
         bool d = false;
         const uint16_t bc = baseOK ? t3dBuildingAt(baseY, x, t3dRows[baseY], d) : 0;
         const uint8_t  bd = (baseOK && d) ? 1 : 0;
-        for (int k = 0; k < 4 && x + k <= xbHi; k++) {
+        for (int k = 0; k < 8 && x + k <= xbHi; k++) {
           bcol[(x + k) >> 1] = bc;
           bdone[(x + k) >> 1] = bd;
         }
