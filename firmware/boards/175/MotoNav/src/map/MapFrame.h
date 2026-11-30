@@ -61,6 +61,8 @@ void drawMapFrame() {
                 st3 != ST_RADAR && st3 != ST_COMPASS && st3 != ST_PIXEL;
     if (t3dActive) t3dSyncBg();
   }
+  const bool p3dOn = p3dModeOn();                       // musicA.168：原生 3D 底图开着 → 瓦片不参与绘制（与瓦片开关独立）
+  if (p3dOn) useRaster = false;
   // 路线/幽灵仍要求 frame 对齐，避免串进上一次导航的线。
   const bool routeOK = !cruiseOn && routeN > 1 && routeFrame == posFrame;
   // 图片地图每像素 2 米，放太大会显得粗糙，所以最大放大倍数小一些
@@ -119,8 +121,8 @@ void drawMapFrame() {
   // 等待态用稍慢平滑（~2.0s）减轻眩晕；退出交回车速公式仍用 1.2s
   float zoomTau = rlWait ? 2.0f : 1.2f;
   viewScale += (targetS - viewScale) * (1.0f - expf(-vdt / zoomTau));
-  if (t3dActive && p3dScreenUsable(viewHdg * PI / 180, cx, cy)) {   // musicA.168：屏幕直出帧与 3D 几何（缩放、倾斜）绑定，生效时锁住
-    viewScale = p3dSc;
+  if (p3dOn) {                                          // musicA.168：P3D 帧与 3D 几何（缩放、倾斜）绑定，生效时锁住
+    if (p3dHasFrame()) viewScale = p3dSc;
     t3dBlend = 1.0f;
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
@@ -133,7 +135,7 @@ void drawMapFrame() {
   // musicA.138：3D 鸟瞰且有位图时，背景由 rasterRows3D 在逐行遍历里一次写完（同为 T3D_FILL），
   // 跳过这次整屏填充，省掉第二遍 466² 写入；没有位图时仍按原路径铺底。
   // musicA.163：P3D（高德原生 3D 底图）可用时，即使没有普通瓦片也要走底图绘制
-  const bool p3dOn = p3dUsable(hs);
+
   if (!t3dActive || (!useRaster && !p3dOn)) gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
   if (useRaster || p3dOn) drawRasterMap(cx, cy, sc, cs, sn);   // v2.5 天地图图片地图
   profMark(0);

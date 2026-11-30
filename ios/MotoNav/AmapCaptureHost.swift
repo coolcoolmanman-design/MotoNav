@@ -221,7 +221,8 @@ final class AmapCaptureHost: NSObject {
             return
         }
         do {
-            _ = try ensureMap(size: CGFloat(n))
+            // 视野比屏幕大 1.6 倍：屏幕边缘和车后的区域才能被高德画面覆盖，否则会大片雾色
+            _ = try ensureMap(size: CGFloat(n) * 1.6)
             guard let m = map else { throw MapProcessingError.invalid("高德底图未创建") }
             satelliteCapture = false
             m.mapType = .standard

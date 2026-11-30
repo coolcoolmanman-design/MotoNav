@@ -744,7 +744,6 @@ final class MapFeeder: ObservableObject {
     func perspGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
         let theme = Settings.shared.theme
         if !Settings.shared.persp3D { return "开关未开" }
-        if !enabled { return "小地图已关闭" }
         if Settings.shared.mapSource != Self.SRC_AMAP { return "底图源是天地图（P3D 只走高德）" }
         if theme != 15 && theme != 16 { return "主题 \(theme) 不是 15/16" }
         if !appActive { return "App 不在前台（锁屏不抓图）" }

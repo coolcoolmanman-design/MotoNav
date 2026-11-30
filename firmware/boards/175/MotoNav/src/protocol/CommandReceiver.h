@@ -859,7 +859,8 @@ void handleText(const String &m) {
   }
   if (m.startsWith("#w,")) { cleanOn = m.substring(3).toInt() != 0; navDirty = true; return; }   // v4.9 清爽模式
   if (m == "#RR?") { pendingVehAck = crumbQueryReply(); return; }                                // musicA.143 上次重启现场："RR,原因,阶段,地图帧数,内部堆最低,ms"
-  if (m.startsWith("#3D,")) { t3dOn = m.substring(4).toInt() != 0; navDirty = true; return; }      // musicA.134 3D 鸟瞰（"#3D,1/0"）
+  if (m.startsWith("#3D,")) { t3dOn = m.substring(4).toInt() != 0; navDirty = true; return; }
+  if (m.startsWith("#P3D,")) { p3dEnabled = m.substring(5).toInt() != 0; navDirty = true; Serial.printf("[P3D] enabled=%d\n", (int)p3dEnabled); return; }   // musicA.168：原生 3D 底图开关（与瓦片 #m 独立）      // musicA.134 3D 鸟瞰（"#3D,1/0"）
   // musicA.142：高架/桥梁悬浮——App 按当前 link 路名判断，0 地面 / 1 高架·立交·大桥 / 2 匝道·中桥
   if (m.startsWith("#ELV,")) {                                                              // musicA.142 高架悬浮
     int lv = m.substring(5).toInt(); elevLevel = lv < 0 ? 0 : (lv > 2 ? 2 : lv);
