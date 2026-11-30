@@ -24,6 +24,7 @@ bool mapModeActive() {
   // musicA.26：路口图自带全部信息，不依赖底图/位置/小地图开关——
   // 只要导航中且有图就必须画，否则底图没到、关了地图、丢 GPS 时会被连带藏掉。
   if (crossReady()) return true;
+  if (p3dModeOn() && posAt != 0) return true;           // musicA.168：原生 3D 底图独立于瓦片开关，开着就画
   if (!mapOn || posAt == 0) return false;
   if (styleIdx() == ST_DRAGON) return true;
   if (rasterValid && rasterFrame == posFrame) return true;

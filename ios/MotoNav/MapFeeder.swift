@@ -329,8 +329,9 @@ final class MapFeeder: ObservableObject {
         if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
         BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
         if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
+        // P3D 与瓦片（小地图）开关独立：瓦片关着也要推 P3D
+        if Settings.shared.persp3D { maybePushPersp(x: x, y: y, bearing: hdg, kmh: kmh) }
         if !enabled { return }
-        maybePushPersp(x: x, y: y, bearing: hdg, kmh: kmh)
         if Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) {
             status = Settings.themeName(Settings.shared.theme) + "（无需底图）"; checkResend(); return
         }
