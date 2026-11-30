@@ -89,6 +89,19 @@ bool parseP3D(const uint8_t *p, uint32_t len) {
   p3dCnt++;
   Serial.printf("[P3D] rx #%u slot=%d sc=%.2f brg=%.1f anchor=%ld,%ld %luB\n", (unsigned)p3dFrame, slot,
                 (double)sc, (double)p3dBearing, (long)p3dAnchorX, (long)p3dAnchorY, (unsigned long)len);
+  if (p3dCnt == 1) {                       // musicA.173: one-shot dump of the first decoded frame
+    Serial.printf("[P3D] DUMP-BEGIN slot=%d frame=%u sc=%.4f brg=%.1f w=%d h=%d\n",
+                  slot, (unsigned)p3dFrame, (double)sc, (double)p3dBearing, w, h);
+    for (int ci = 0; ci < 16; ci++) Serial.printf("[P3D] PAL %02d %04X\n", ci, pal[ci]);
+    const size_t dn = (size_t)stride * (size_t)h;
+    char dline[129];
+    for (size_t di = 0; di < dn; di++) {
+      snprintf(dline + (di & 63) * 2, 3, "%02X", dst[di]);
+      if ((di & 63) == 63) { dline[128] = '\n'; Serial.write(dline, 129); }
+    }
+    if (dn & 63) Serial.write(dline, (dn & 63) * 2 + 1);
+    Serial.println("[P3D] DUMP-END");
+  }
   return true;
 }
 
