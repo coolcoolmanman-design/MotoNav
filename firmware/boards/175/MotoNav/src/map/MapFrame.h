@@ -236,7 +236,7 @@ void drawMapFrame() {
   // musicA.151 样式16 屏蔽电子眼图标（实机中央一堆散乱图标），只保留红绿灯
   if (!dragon && !dnGlass) drawMapCams(cx, cy, sc, cs, sn);
   if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
-  if isGlassStyle() dnGlassPlayer(CX, MAP_CAR_Y);
+  if (isGlassStyle()) dnGlassPlayer(CX, MAP_CAR_Y);
   else drawPlayer(CX, MAP_CAR_Y);
   profMark(3);
   {
