@@ -337,10 +337,8 @@ final class AmapCaptureHost: NSObject {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.shotPersp(job) }
                     return
                 }
-                if stride(from: 0, to: decoded.pixels.count, by: 97).contains(where: { decoded.pixels[$0] >> 24 < 250 }) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.shotPersp(job) }
-                    return
-                }
+                // 不要要求整张快照全不透明：1.6× 视野 + 46° 俯视时，上方会有地图未覆盖的透明区。
+                // warpPersp 已逐像素把透明点留成雾色，这里再全局检查会让取图永远重试到超时。
                 let screen = self.warpPersp(job, m: m, pixels: decoded.pixels, width: decoded.width, height: decoded.height)
                 let side = Self.p3dOut
                 self.finishPersp(.success(PerspShot(pixels: screen, width: side, height: side,
