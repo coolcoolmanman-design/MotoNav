@@ -158,11 +158,12 @@ void arcBand(float a0, float a1, float rIn, float rOut, uint16_t c, int alpha = 
   if (!fb || a1 <= a0) return;
   const float s0 = sinf(a0 * PI / 180), c0 = cosf(a0 * PI / 180);
   const float s1 = sinf(a1 * PI / 180), c1 = cosf(a1 * PI / 180);
-  const float ro2 = (rOut + 1) * (rOut + 1);
+  // musicA.171: a>0 only where r < rOut+0.5 and r > rIn-0.5, so clip each row to the
+  // two radial segments before the per-pixel AA. Previously the whole wedge (inner
+  // disc included) was scanned: the 280 deg count ring touched ~150k px, now ~14k.
+  const float roC = rOut + 0.5f, ro2 = roC * roC;
+  const float riC = rIn - 0.5f;
   const int y0 = max(0, (int)(CX - rOut - 1)), y1 = min(LCD_HEIGHT - 1, (int)(CX + rOut + 1));
-  // musicA.158：原来按整个圆环扫每一行、再逐像素用两条半径线丢弃（125° 弧白算约 65% 的像素，
-  // 每像素还带一次 sqrtf）。这里先用两条半径线的半平面把该行的 x 区间裁到扇形内，再逐像素做 AA。
-  // 视觉公式与之前完全一致（e0/e1/r/a 都没改），只是不再做无用功。HUD 里 6 条弧带合计 21~27ms。
   for (int y = y0; y <= y1; y++) {
     const float dy = y + 0.5f - CX, dy2 = dy * dy;
     if (dy2 >= ro2) continue;
@@ -176,27 +177,40 @@ void arcBand(float a0, float a1, float rIn, float rOut, uint16_t c, int alpha = 
     const float ho = sqrtf(ro2 - dy2);
     if (lo < CX - ho) lo = CX - ho;
     if (hi > CX + ho) hi = CX + ho;
-    int xa = (int)floorf(lo), xb = (int)ceilf(hi);
-    if (xa < 0) xa = 0;
-    if (xb > LCD_WIDTH - 1) xb = LCD_WIDTH - 1;
-    if (xa > xb) continue;
+    float segLo[2], segHi[2];
+    int segs = 0;
+    if (riC > 0 && dy2 < riC * riC) {
+      const float hiIn = sqrtf(riC * riC - dy2);
+      segLo[segs] = CX - ho;   segHi[segs] = CX - hiIn; segs++;
+      segLo[segs] = CX + hiIn; segHi[segs] = CX + ho;   segs++;
+    } else {
+      segLo[0] = CX - ho; segHi[0] = CX + ho; segs = 1;
+    }
     uint16_t *row = fb + y * LCD_WIDTH;
-    for (int x = xa; x <= xb; x++) {
-      const float dx = x + 0.5f - CX;
-      const float r = sqrtf(dx * dx + dy2);
-      const float rn = r - rIn;
-      float a = rOut - r;
-      if (rn < a) a = rn;
-      const float e0 = s0 * dy + c0 * dx;                // 到起点半径线的距离
-      const float e1 = -(s1 * dy + c1 * dx);             // 到终点半径线的距离
-      if (e0 < a) a = e0;
-      if (e1 < a) a = e1;
-      a += 0.5f;
-      if (a <= 0) continue;
-      const int t = a >= 1 ? alpha : (int)(a * alpha);
-      if (t <= 0) continue;
-      uint16_t &px = row[x];
-      px = t >= 255 ? c : blend565(px, c, t);
+    for (int s = 0; s < segs; s++) {
+      const float l = segLo[s] > lo ? segLo[s] : lo;
+      const float h = segHi[s] < hi ? segHi[s] : hi;
+      if (h < l) continue;
+      int xa = (int)floorf(l), xb = (int)ceilf(h);
+      if (xa < 0) xa = 0;
+      if (xb > LCD_WIDTH - 1) xb = LCD_WIDTH - 1;
+      for (int x = xa; x <= xb; x++) {
+        const float dx = x + 0.5f - CX;
+        const float r = sqrtf(dx * dx + dy2);
+        const float rn = r - rIn;
+        float a = rOut - r;
+        if (rn < a) a = rn;
+        const float e0 = s0 * dy + c0 * dx;
+        const float e1 = -(s1 * dy + c1 * dx);
+        if (e0 < a) a = e0;
+        if (e1 < a) a = e1;
+        a += 0.5f;
+        if (a <= 0) continue;
+        const int t = a >= 1 ? alpha : (int)(a * alpha);
+        if (t <= 0) continue;
+        uint16_t &px = row[x];
+        px = t >= 255 ? c : blend565(px, c, t);
+      }
     }
   }
 }
