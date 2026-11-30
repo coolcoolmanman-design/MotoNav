@@ -45,9 +45,9 @@ int  t3dQuality = T3D_QUALITY_DEFAULT;  // musicA.136：固定均衡；#TQ 仅�
 // musicA.144：14px/8px 实机看不出高度（466 圆的 3%），加到 28px/16px，并补桥腹侧面（见 RouteRenderer）。
 int   elevLevel = 0;
 float elevCur = 0.0f;           // 当前抬高像素（平滑；绘制处再乘近大远小 k）
-static inline float elevTgtPx() { return elevLevel >= 2 ? 16.0f : (elevLevel == 1 ? 28.0f : 0.0f); }
+static inline float elevTgtPx() { return 0.0f; }   // musicA.172: bridge/overpass elevation disabled by request
 // musicA.142：高架时车头箭头跟着浮到桥面，否则会贴在地面显得「车在桥下」
-#define MAP_CAR_Y (t3dActive ? (t3dPy() - elevCur) : (float)MAP_PY)   // 车头箭头所在的屏幕 y（随倾斜系数回到平面）
+#define MAP_CAR_Y (t3dActive ? t3dPy() : (float)MAP_PY)   // musicA.172: car stays on ground   // 车头箭头所在的屏幕 y（随倾斜系数回到平面）
 // musicA.147c：整屏/圆外底色改为变量——样式16 要跟青蓝地面同色，不能再用固定的浅灰白。
 static uint16_t t3dBgCol = 0xEF5D;
 static inline void t3dSyncBg() {
