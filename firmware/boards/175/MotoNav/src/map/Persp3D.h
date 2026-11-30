@@ -107,10 +107,25 @@ bool parseP3D(const uint8_t *p, uint32_t len) {
 
 // 屏幕直出：圆内每个像素读 233×233 图的 2×2 块；圆外、没有帧、或索引 15（高德未覆盖）用地面底色。
 // 没有帧时整屏铺底色，不会回退到瓦片。
+// musicA.174: 2x bilinear upscale instead of nearest-neighbour.
+// RGB565 channel masks keep red/green/blue from bleeding into each other.
+static inline uint16_t p3dHalf(uint16_t a, uint16_t b) {
+  const uint32_t lo = ((uint32_t)(a & 0xF81F) + (uint32_t)(b & 0xF81F)) >> 1;
+  const uint32_t hi = ((uint32_t)(a & 0x07E0) + (uint32_t)(b & 0x07E0)) >> 1;
+  return (uint16_t)((lo & 0xF81F) | (hi & 0x07E0));
+}
+static inline uint16_t p3dQuarter(uint16_t a, uint16_t b, uint16_t c, uint16_t e) {
+  const uint32_t lo = ((uint32_t)(a & 0xF81F) + (b & 0xF81F) + (c & 0xF81F) + (e & 0xF81F)) >> 2;
+  const uint32_t hi = ((uint32_t)(a & 0x07E0) + (b & 0x07E0) + (c & 0x07E0) + (e & 0x07E0)) >> 2;
+  return (uint16_t)((lo & 0xF81F) | (hi & 0x07E0));
+}
+
 void p3dDrawScreen(uint16_t *fb) {
   const uint16_t fogC = T3D_FILL;
-  const uint8_t *img = p3dHasFrame() ? p3dSlot[p3dCur] : nullptr;
-  const uint16_t *pal = p3dHasFrame() ? p3dSlotPal[p3dCur] : nullptr;
+  const bool has = p3dHasFrame();
+  const uint8_t *img = has ? p3dSlot[p3dCur] : nullptr;
+  const uint16_t *pal = has ? p3dSlotPal[p3dCur] : nullptr;
+  const int stride = (P3D_SCREEN_SIDE + 1) / 2;
   for (int y = 0; y < LCD_HEIGHT; y++) {
     uint16_t *out = fb + y * LCD_WIDTH;
     const int xa = mapCircleRows.left[y], xb = mapCircleRows.right[y];
@@ -118,12 +133,39 @@ void p3dDrawScreen(uint16_t *fb) {
     for (int x = xb + 1; x < LCD_WIDTH; x++) out[x] = fogC;
     if (xa > xb) continue;
     if (!img) { for (int x = xa; x <= xb; x++) out[x] = fogC; continue; }
-    const uint8_t *row = img + (size_t)(y >> 1) * (size_t)((P3D_SCREEN_SIDE + 1) / 2);
+    const int y0 = y >> 1;
+    const int y1 = (y0 + 1 < P3D_SCREEN_SIDE) ? y0 + 1 : y0;
+    const uint8_t *r0 = img + (size_t)y0 * (size_t)stride;
+    const uint8_t *r1 = img + (size_t)y1 * (size_t)stride;
+    const bool fy = (y & 1) != 0;
     for (int x = xa; x <= xb; x++) {
-      const int sx = x >> 1;
-      const uint8_t by = row[sx >> 1];
-      const uint8_t idx = (sx & 1) ? (uint8_t)(by & 15) : (uint8_t)(by >> 4);
-      out[x] = idx == 15 ? fogC : pal[idx];
+      const int x0 = x >> 1;
+      const int x1 = (x0 + 1 < P3D_SCREEN_SIDE) ? x0 + 1 : x0;
+      const uint8_t b0 = r0[x0 >> 1];
+      const uint8_t i0 = (x0 & 1) ? (b0 & 15) : (b0 >> 4);
+      const uint16_t c00 = i0 == 15 ? fogC : pal[i0];
+      uint16_t c10 = c00, c01 = c00, c11 = c00;
+      if (x1 != x0) {
+        const uint8_t b1 = r0[x1 >> 1];
+        const uint8_t i1 = (x1 & 1) ? (b1 & 15) : (b1 >> 4);
+        c10 = i1 == 15 ? fogC : pal[i1];
+      }
+      if (fy && r1 != r0) {
+        const uint8_t b2 = r1[x0 >> 1];
+        const uint8_t i2 = (x0 & 1) ? (b2 & 15) : (b2 >> 4);
+        c01 = i2 == 15 ? fogC : pal[i2];
+        const uint8_t b3 = r1[x1 >> 1];
+        const uint8_t i3 = (x1 & 1) ? (b3 & 15) : (b3 >> 4);
+        c11 = i3 == 15 ? fogC : pal[i3];
+      } else {
+        c01 = c00; c11 = c10;
+      }
+      const bool fx = (x & 1) != 0;
+      if (!fx && !fy)      out[x] = c00;
+      else if (fx && !fy)  out[x] = p3dHalf(c00, c10);
+      else if (!fx && fy)  out[x] = p3dHalf(c00, c01);
+      else                 out[x] = p3dQuarter(c00, c10, c01, c11);
     }
   }
 }
+
