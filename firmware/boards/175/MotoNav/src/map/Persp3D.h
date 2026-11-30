@@ -25,7 +25,7 @@ uint16_t p3dFrame = 0;
 uint32_t p3dAt = 0, p3dCnt = 0, p3dRejCnt = 0;
 
 // 原生 3D 底图开着 && 当前是 3D 鸟瞰：瓦片不参与绘制（即使还没收到 P3D 帧，也只铺底色）。
-static inline bool p3dModeOn() { return p3dEnabled && t3dActive; }
+static inline bool p3dModeOn() { return false; }   // P3D removed: always raster/building path
 static inline bool p3dHasFrame() { return p3dCur >= 0; }
 
 static inline bool p3dReject(const char *why, uint32_t len) {

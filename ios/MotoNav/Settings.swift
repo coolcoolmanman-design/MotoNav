@@ -423,10 +423,10 @@ final class Settings: ObservableObject {
     /// 0.16.2.137：让高德直接渲染带透视的 3D 鸟瞰底图（P3D，bulk type 13），
     /// 固件只做「每行查表 + 横向拷贝」，不再逐像素挤楼块。只在样式 15/16 + 高德源下生效；
     /// 默认关：一帧几十 KB，会占住蓝牙队列，只有真用 3D 样式时才值得开。
-    @Published var persp3D: Bool = UserDefaults.standard.bool(forKey: "map_persp3d") {
+    @Published var persp3D: Bool = false {   // P3D removed
         didSet {
             ud.set(persp3D, forKey: "map_persp3d")
-            BleLink.shared.send(persp3D ? "#P3D,1" : "#P3D,0")     // 与瓦片（#m）独立
+                 // 与瓦片（#m）独立
         }
     }
     /// 地图来源：3 高德（默认）/ 1 天地图 vec_w；其它值启动时归一到高德。
@@ -669,7 +669,7 @@ final class Settings: ObservableObject {
         b.send(autoRotate ? "#AR,1" : "#AR,0")    // musicA.110 / FO-260
         b.send(curve ? "#Q,1" : "#Q,0")
         b.send(mapOn ? "#m,1" : "#m,0")
-        b.send(persp3D ? "#P3D,1" : "#P3D,0")           // musicA.168：原生 3D 底图开关（与瓦片独立）
+                   // musicA.168：原生 3D 底图开关（与瓦片独立）
         b.send("#r,\(trail)")
         b.send(progressRing ? "#M1" : "#M0")
         b.send(saverOn ? "#SV,1" : "#SV,0")
