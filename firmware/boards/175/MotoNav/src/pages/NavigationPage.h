@@ -589,11 +589,11 @@ static void dnGlassRightBadges(int bx) {
       if (camDist >= 1000) {
         // 4 位米数会横向顶到描边（GA_B 4 字符 = 44px > 圆内径），改显 km 小数（GA_F 支持 '.'）
         const String kms = String(camDist / 1000.0, 1);
-        drawGlyphShadowS(SM_SLOT_SPEED, GA_F, kms, bx, 213, GA_CENTER, 1, 2, 2, 150);
+        // HUD 抖动修复：去掉与车速圆共槽的软影，白字在玫红圆上对比足够
         drawGlyphText(GA_F, kms, bx, 213, 0xFFFF, GA_CENTER);
         drawGlyphText(GA_F, "km", bx, 233, 0xEF9D, GA_CENTER);
       } else {
-        drawGlyphShadowS(SM_SLOT_SPEED, GA_B, String(camDist), bx, 212, GA_CENTER, 1, 2, 2, 150);
+        // HUD 抖动修复：同上
         drawGlyphText(GA_B, String(camDist), bx, 212, 0xFFFF, GA_CENTER);
         drawGlyphText(GA_F, "m", bx, 233, 0xEF9D, GA_CENTER); // 整体上移，底部不再压描边
       }
