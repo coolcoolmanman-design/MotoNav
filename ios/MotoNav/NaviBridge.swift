@@ -134,6 +134,9 @@ final class NaviBridge: NSObject, ObservableObject {
     private var lastBottomText = ""
     private var tripMeters = 0.0, tripMaxKmh = 0, tripStarted = Date()
     private var tripPosition: (lat: Double,lng: Double)?
+    // musicA.152 车速兜底：高德/CLLocation 的 speed 有时恒0但位置在动，用位置差分反推
+    private var speedPos: (lat: Double,lng: Double)?
+    private var speedAt = Date.distantPast
     private var lastTrip = ""
     private var lastSpeedMsg = ""
     private var rerouting = false
@@ -465,6 +468,7 @@ final class NaviBridge: NSObject, ObservableObject {
 
     private func resetState() {
         tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil
+        speedPos = nil; speedAt = .distantPast
         curDir = ""; curAngle = nil; angleKey = ""; lastRouteKey = ""
         baseDist = 0; speedMps = 0
         shownDir = ""; shownDist = -1; lastSent = ""
@@ -917,7 +921,16 @@ final class NaviBridge: NSObject, ObservableObject {
         if l.horizontalAccuracy < 0 || l.horizontalAccuracy > 100 { return }
         let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
         myLat = g.lat; myLng = g.lng
-        let kmh = l.speed >= 0 ? Int((l.speed * 3.6).rounded()) : 0
+        var kmh = l.speed >= 0 ? Int((l.speed * 3.6).rounded()) : 0
+        // 车速兜底：GPS speed 为0但位置在动时用位移/时间差反推
+        if kmh <= 0, let p = speedPos {
+            let dt = Date().timeIntervalSince(speedAt)
+            if dt > 0.2 && dt < 5.0 {
+                let derived = Int((Self.distM(p.lat, p.lng, g.lat, g.lng) / dt * 3.6).rounded())
+                if derived >= 3 && derived <= 240 { kmh = derived }
+            }
+        }
+        speedPos = (g.lat, g.lng); speedAt = Date()
         speedKmhNow = kmh
         if uiSpeed != kmh { uiSpeed = kmh }
         if l.course >= 0 { cruiseHeading = l.course }
@@ -1143,7 +1156,21 @@ extension NaviBridge {
     @objc(driveManager:updateNaviLocation:)
     func mnLocation(_ m: AMapNaviDriveManager, location l: AMapNaviLocation?) {
         guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else { return }     // 巡航时用手机定位（onCruiseLocation）
-        let kmh = max(0, l.speed)
+        var kmh = max(0, l.speed)
+        // 车速兜底：speed 字段恒0但位置在移动时，用相邻两帧位移/时间差反推
+        if let c = l.coordinate {
+            let lat = Double(c.latitude), lng = Double(c.longitude)
+            if kmh <= 0, let p = speedPos {
+                let dt = Date().timeIntervalSince(speedAt)
+                if dt > 0.2 && dt < 5.0 {
+                    let derived = Int((Self.distM(p.lat, p.lng, lat, lng) / dt * 3.6).rounded())
+                    if derived >= 3 && derived <= 240 { kmh = derived }
+                }
+            }
+            // 模拟导航：高德模拟器 speed 常为0，直接用设定的模拟速度兜底
+            if kmh <= 0 && emulating && !emuPaused { kmh = emuSpeed }
+            speedPos = (lat, lng); speedAt = Date()
+        }
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
