@@ -2,7 +2,7 @@
 // 双缓冲、旋转和 QSPI 推屏。由 MotoNav.ino 按依赖顺序包含，仅编译一次。
 #include "BandPush.h"          // musicA.143：脏行检测 + 圆形分带（纯 C++，电脑上有单测）
 #ifndef BAND_PUSH
-#define BAND_PUSH 1              // 1 = 地图帧只推「圆内、相对上一帧有变化的那一段」；0 = 一律整屏推
+#define BAND_PUSH 0              // musicA.181：HUD 抖动修复——关局部带推屏（带边界跳动致 HUD 冻结/抖动），一律整屏推
 #endif
 #define BAND_ROWS 48             // musicA.144 实测：每带有固定开销，20 带开销占了推屏一半时间，改 10 带
 // ---- v2.2 双缓冲：核心 0 上的刷屏任务 ----
