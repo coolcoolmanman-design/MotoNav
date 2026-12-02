@@ -623,6 +623,7 @@ struct ContentView: View {
             }
             if navi.navigating {
                 Text("导航中：\(navi.uiDir) \(navi.uiDist) 米 · \(navi.uiSpeed) km/h").font(.footnote).foregroundColor(ContentView.cyan)
+                Text(navi.speedDiag).font(.caption2.monospaced()).foregroundColor(.secondary)
                 if navi.uiRemainM > 0 {
                     Text("剩余 \(NaviBridge.distText(navi.uiRemainM)) · 约 \(NaviBridge.durText(navi.uiRemainS)) · \(ContentView.etaText(navi.uiRemainS)) 到达")
                         .font(.footnote).foregroundColor(AppTheme.text)
@@ -1302,10 +1303,17 @@ struct ContentView: View {
             Text("圆屏显示").foregroundColor(AppTheme.text).bold()
             Toggle("路程进度环", isOn: $settings.progressRing).foregroundColor(AppTheme.text).tint(Self.pink)
             Toggle("屏幕保护", isOn: $settings.saverOn).foregroundColor(AppTheme.text).tint(Self.pink)
+            HStack {
+                Text("屏保样式").foregroundColor(AppTheme.text)
+                Spacer()
+                Picker("屏保样式", selection: $settings.saverStyle) {
+                    Text("机器人表情").tag(0); Text("赛博鱼缸").tag(1)
+                }.tint(ContentView.cyan)
+            }
             Toggle("路口放大图", isOn: $settings.crossOn).foregroundColor(AppTheme.text).tint(Self.pink)
             Text("导航到路口前，高德给的路口放大图会按当前昼夜配色处理后作为浮窗叠在小地图上方（272×150），地图、车头、转向牌都保留。夜间是深底反相、白天是浅底深线，和圆屏地图成套。转弯前 300 米左右出现，通过后自动收回。为了不被锁屏时的蓝牙间隔拖慢，先到一张粗一点的预览、再补清晰全图。需要圆屏固件 musicA.32 或更新版")
                 .font(.caption).foregroundColor(Self.sub)
-            Text("待机页静置 60 秒后进入：黑底白色眼睛动画（呼吸、眨眼、扫视），倾斜设备时眼神跟着重力走，轻敲/猛晃会惊一下，久置会犯困、半睡、打盹，触摸即醒。关闭后一直停在待机页。需要圆屏固件 musicA.24 或更新版")
+            Text("待机页静置 60 秒后进入：黑底白色眼睛动画（呼吸、眨眼、扫视），倾斜设备时眼神跟着重力走，轻敲/猛晃会惊一下，久置会犯困、半睡、打盹，触摸即醒。样式可选「机器人表情」或「赛博鱼缸」（ASCII 鱼群实时游动：8 条鱼 + 章鱼、气泡、水草）。样式切换需圆屏固件 musicA.182 或更新版")
                 .font(.caption).foregroundColor(Self.sub)
             Picker("预判", selection: $settings.leadMs) {
                 Text("关闭").tag(0); Text("0.3秒").tag(300); Text("0.6秒").tag(600)

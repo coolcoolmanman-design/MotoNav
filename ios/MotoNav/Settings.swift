@@ -514,6 +514,10 @@ final class Settings: ObservableObject {
     @Published var saverOn = UserDefaults.standard.object(forKey: "saver_on") as? Bool ?? true {
         didSet { ud.set(saverOn, forKey: "saver_on"); BleLink.shared.send(saverOn ? "#SV,1" : "#SV,0") }
     }
+    /// musicA.182：屏保样式 0=机器人表情 1=赛博鱼缸（圆屏存 NVS "saverStyle"，默认表情）
+    @Published var saverStyle = UserDefaults.standard.object(forKey: "saver_style") as? Int ?? 0 {
+        didSet { ud.set(saverStyle, forKey: "saver_style"); BleLink.shared.send("#SVS,\(saverStyle)") }
+    }
     // musicA.26 路口放大图：导航时高德推到手机的路口图，按昼夜配色处理后发到圆屏浮窗显示
     @Published var crossOn = UserDefaults.standard.object(forKey: "cross_on") as? Bool ?? true {
         didSet {
@@ -675,6 +679,7 @@ final class Settings: ObservableObject {
         b.send("#r,\(trail)")
         b.send(progressRing ? "#M1" : "#M0")
         b.send(saverOn ? "#SV,1" : "#SV,0")
+        b.send("#SVS,\(saverStyle)")
         b.send(crossOn ? "#CX,1" : "#CX,0")
         b.send("#L\(leadMs)")
         b.send(clean ? "#w,1" : "#w,0")
