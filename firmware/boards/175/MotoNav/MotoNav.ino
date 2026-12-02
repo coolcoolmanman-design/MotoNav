@@ -123,6 +123,7 @@ void setup() {
     badgeMode = pr.getUChar("bt_mode", 0) & 1;               // musicA.18 吧唧显示模式
     coverSpinEnabled = pr.getBool("cvrspin", true);          // v7.12.10 音乐封面旋转开关
     saverEnabled = pr.getBool("saver", true);                // musicA.25 屏保开关（App「屏幕保护」，默认开）
+    saverStyle = pr.getBool("saverStyle", false);            // musicA.182 屏保样式（App「屏保样式」，默认表情）
     crossEnabled = pr.getBool("cross", true);                // musicA.26 路口放大图开关（App「路口放大图」，默认开）
     hidMusicMode = pr.getBool("mediahid", false);
     // musicA.144：一次性修回快速刷屏。.143 之前 flushWait 把「偶发卡顿」误判成「快刷不可用」，

@@ -400,6 +400,24 @@ void handleText(const String &m) {
     pendingVehAck = "SV," + String(saved ? (on ? 1 : 0) : -1);
     return;
   }
+  // musicA.182 屏保样式：#SVS,<0 机器人表情 | 1 赛博鱼缸>（存 NVS "saverStyle"，回 ACK SVS,<n>）
+  if (m.startsWith("#SVS,")) {
+    int n = m.substring(5).toInt();
+    bool ok = (n == 0 || n == 1);
+    bool saved = ok;
+    if (ok && saverStyle != (n != 0)) {
+      Preferences pr;
+      saved = pr.begin("motonav", false);
+      if (saved) { saved = pr.putBool("saverStyle", n != 0) == 1; pr.end(); }
+      if (saved) {
+        saverStyle = (n != 0);
+        if (saverActive) { saverExit(false); saverEnter(); }   // 屏保中立即切场景
+        Serial.printf("[SAVER] style=%d\n", n);
+      }
+    }
+    pendingVehAck = "SVS," + String(saved ? n : -1);
+    return;
+  }
   // musicA.26 路口放大图开关：#CX,<0 关 | 1 开>（存 NVS "cross"，回 ACK CX,<on>）
   if (m.startsWith("#CX,")) {
     bool on = m.substring(4).toInt() != 0;
@@ -598,7 +616,7 @@ void handleText(const String &m) {
     return;
   }
 
-  if (m.startsWith("#v,")) { speedKmh = m.substring(3).toInt(); navDirty = true; return; }
+  if (m.startsWith("#v,")) { speedKmh = m.substring(3).toInt(); Serial.printf("[SPD] RX #v t=%lu raw=%s\n", millis(), m.c_str()); navDirty = true; return; }
   if (m.startsWith("#G,")) {                           // v7.12.9-ui.7 手机传感器 G 值 "#G,<总G>,<转速°/s>"
     float gv = 0, rv = 0;
     if (sscanf(m.c_str(), "#G,%f,%f", &gv, &rv) >= 1) {
@@ -679,6 +697,7 @@ void handleText(const String &m) {
         else { corrX = corrY = 0; corrAt = 0; }
       }
       posFrame = fr; posX = xd / 10.0f; posY = yd / 10.0f; posHdg = hd; posKmh = kmh; posAt = nowMs;
+      Serial.printf("[SPD] RX #p t=%lu kmh=%d\n", millis(), kmh);
       hdgRate = hdgRate * 0.3f + newRate * 0.7f;          // v6.7 稍微平滑一下，GPS 朝向偶尔抖一下不至于乱转
       if (inNav) navDirty = true;
     }

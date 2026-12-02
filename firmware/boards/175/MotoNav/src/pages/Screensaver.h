@@ -106,6 +106,7 @@ static const uint8_t SV_POOL[8] = { 0, 1, 2, 4, 5, 7, 9, 15 };
 
 bool          svEatNext   = false;   // 唤醒时吃掉的那次触摸（touchPoll 消费）
 bool          saverEnabled = true;   // musicA.25：屏保总开关（App 的「屏幕保护」开关，存 NVS "saver"）
+bool          saverStyle  = false;   // musicA.182：屏保样式 false=表情 true=赛博鱼缸（NVS "saverStyle"）
 bool          svBlinking  = false;
 bool          svWinking   = false;   // 单眼眨
 unsigned long svActAt     = 0;       // 最近一次用户活动时刻（空闲计时的基准）
@@ -519,7 +520,208 @@ static void svDrawFrame(unsigned long now) {
   svFpsCnt++;
 }
 
+// ==================== 赛博鱼缸屏保（musicA.182）====================
+// 参考 POWER-PILL/ASCII-Aquarium：不是帧序列，是实时渲染的 ASCII 鱼群——
+// 鱼分层巡游、随机调头、摆尾，气泡上浮，水草摇摆，章鱼慢速漂游。
+// 5×7 点阵自绘字符（只内置 13 个字形），暗水渐变 + 扫描线底，整圆快推。
+// 防烧屏：沙底/水草随 60s 正弦缓慢漂移；触摸仍只做唤醒；不加喂食交互。
+
+#define AQ_FRAME_MS   45             // 目标 ~22fps；整圆推送实际约 10~14fps，足够流畅
+#define AQ_FISH_N     9              // 第 0 条是章鱼，其余 8 条鱼
+#define AQ_BUB_N      12
+
+enum { AQG_GT = 0, AQG_LT, AQG_LP, AQG_RP, AQG_EYE_LO, AQG_EYE_HI, AQG_O, AQG_OCAP,
+       AQG_DOT, AQG_SL, AQG_BS, AQG_BAR, AQG_WAVE };
+// 5×7 点阵，每行 5bit（MSB = 最左列）：> < ( ) º ° o O . / \ | ~
+static const uint8_t AQ_GLYPH[13][7] = {
+  {0x10,0x08,0x04,0x02,0x04,0x08,0x10},   // >
+  {0x01,0x02,0x04,0x08,0x04,0x02,0x01},   // <
+  {0x04,0x02,0x01,0x01,0x01,0x02,0x04},   // (
+  {0x01,0x02,0x04,0x04,0x04,0x02,0x01},   // )
+  {0x00,0x00,0x00,0x0E,0x11,0x11,0x0E},   // º 下置小圈（小鱼眼）
+  {0x0E,0x11,0x11,0x0E,0x00,0x00,0x00},   // ° 上置小圈（气泡）
+  {0x00,0x0E,0x11,0x11,0x11,0x0E,0x00},   // o 中鱼眼
+  {0x1C,0x22,0x41,0x41,0x41,0x22,0x1C},   // O 大鱼眼
+  {0x00,0x00,0x00,0x00,0x00,0x06,0x06},   // . 沙点
+  {0x01,0x01,0x02,0x04,0x08,0x10,0x10},   // /
+  {0x10,0x10,0x08,0x04,0x02,0x01,0x01},   // \ 
+  {0x02,0x02,0x02,0x02,0x02,0x02,0x02},   // | 水草茎
+  {0x00,0x00,0x00,0x11,0x0A,0x04,0x00},   // ~ 波浪（摆尾 / 章鱼触手）
+};
+
+struct AqFish {
+  float x, y, v; int8_t dir;
+  uint8_t sc, len, eye, col, kind, phase;
+  unsigned long turnAt;
+};
+static AqFish        AQ_F[AQ_FISH_N];
+static float         AQ_Bx[AQ_BUB_N], AQ_By[AQ_BUB_N], AQ_Bv[AQ_BUB_N];
+static unsigned long aqFrameAt = 0;
+
+static const uint16_t AQ_COLS[6] = { 0x07FF, 0x07E0, 0xF81F, 0xFBC3, 0xA125, 0xFFE0 };  // 青 绿 粉 橙 紫 黄
+
+static inline float aqRand(float lo, float hi) { return lo + (hi - lo) * random(0, 10001) / 10000.0f; }
+
+// 一个字形：按行合并连续亮段成 fillRect，减少调用次数
+static void aqChar(int x, int y, uint8_t g, int sc, uint16_t col) {
+  for (int r = 0; r < 7; r++) {
+    uint8_t bits = AQ_GLYPH[g][r];
+    if (!bits) continue;
+    int seg0 = -1;
+    for (int b = 0; b < 5; b++) {
+      bool on = (bits & (0x10 >> b)) != 0;
+      if (on && seg0 < 0) seg0 = b;
+      if ((!on || b == 4) && seg0 >= 0) {
+        int w = (on && b == 4) ? (b - seg0 + 1) : (b - seg0);
+        gfx->fillRect(x + seg0 * sc, y + r * sc, w * sc, sc, col);
+        seg0 = -1;
+      }
+    }
+  }
+}
+
+// 把 <>() 互换（游动方向镜像用）
+static inline uint8_t aqMirror(uint8_t g) {
+  if (g == AQG_GT) return AQG_LT;
+  if (g == AQG_LT) return AQG_GT;
+  if (g == AQG_LP) return AQG_RP;
+  if (g == AQG_RP) return AQG_LP;
+  return g;
+}
+
+// 鱼：右向 "><(((º>"（尾 尾根 身×len 眼 嘴），尾尖 ~ / > 交替摆动
+static void aqFishDraw(const AqFish &F, float y, unsigned long now) {
+  int sc = F.sc, cw = 6 * sc;
+  bool tail = ((now / 180 + F.phase) & 1) != 0;
+  uint8_t seq[10]; int n = 0;
+  seq[n++] = tail ? AQG_WAVE : AQG_GT;
+  seq[n++] = AQG_LT;
+  for (uint8_t i = 0; i < F.len; i++) seq[n++] = AQG_LP;
+  seq[n++] = F.eye;
+  seq[n++] = AQG_GT;
+  if (F.dir < 0) {
+    for (int i = 0; i < n / 2; i++) { uint8_t t = seq[i]; seq[i] = seq[n - 1 - i]; seq[n - 1 - i] = t; }
+    for (int i = 0; i < n; i++) seq[i] = aqMirror(seq[i]);
+  }
+  uint16_t col = AQ_COLS[F.col];
+  for (int i = 0; i < n; i++) aqChar((int)F.x + i * cw, (int)y, seq[i], sc, col);
+}
+
+// 章鱼："<°)))~" 头 ° ))) 触手，慢速漂游 + 触手摆动
+static void aqOctoDraw(const AqFish &F, float y, unsigned long now) {
+  int sc = F.sc, cw = 6 * sc;
+  bool wig = ((now / 220 + F.phase) & 1) != 0;
+  uint8_t seq[10]; int n = 0;
+  seq[n++] = AQG_LT;
+  seq[n++] = AQG_EYE_HI;
+  for (uint8_t i = 0; i < F.len; i++) seq[n++] = AQG_RP;
+  seq[n++] = wig ? AQG_WAVE : AQG_BAR;
+  if (F.dir < 0) {
+    for (int i = 0; i < n / 2; i++) { uint8_t t = seq[i]; seq[i] = seq[n - 1 - i]; seq[n - 1 - i] = t; }
+    for (int i = 0; i < n; i++) seq[i] = aqMirror(seq[i]);
+  }
+  uint16_t col = AQ_COLS[F.col];
+  for (int i = 0; i < n; i++) aqChar((int)F.x + i * cw, (int)y, seq[i], sc, col);
+}
+
+static void aqInit() {
+  unsigned long now = millis();
+  aqFrameAt = 0;
+  for (int i = 0; i < AQ_FISH_N; i++) {
+    AqFish &F = AQ_F[i];
+    F.kind = (i == 0) ? 1 : 0;
+    F.dir = (random(0, 2) & 1) ? 1 : -1;
+    if (i == 0) { F.sc = 3; F.len = 3; F.v = aqRand(0.22f, 0.40f); F.y = 112; }
+    else if (i <= 2) { F.sc = 3; F.len = 3; F.v = aqRand(0.55f, 1.0f); F.y = 200 + (i - 1) * 58 + random(0, 12); }
+    else { F.sc = 2; F.len = 1 + random(0, 3); F.v = aqRand(0.9f, 2.1f); F.y = 92 + (i - 3) * 48 + random(0, 16); }
+    F.eye = (F.sc == 3) ? AQG_OCAP : ((random(0, 2) & 1) ? AQG_O : AQG_EYE_LO);
+    F.col = random(0, 6);
+    F.phase = random(0, 8);
+    F.x = aqRand(-40, 380);
+    F.turnAt = now + (unsigned long)aqRand(3500, 9000);
+  }
+  for (int i = 0; i < AQ_BUB_N; i++) {
+    AQ_Bx[i] = aqRand(60, 400); AQ_By[i] = aqRand(40, 430);
+    AQ_Bv[i] = aqRand(0.4f, 1.2f);
+  }
+}
+
+static void aqScreensaverTick() {
+  unsigned long now = millis();
+  svBrightRampTick();
+  if (now - aqFrameAt < AQ_FRAME_MS) return;
+  aqFrameAt = now;
+
+  // --- 行为更新 ---
+  for (int i = 0; i < AQ_FISH_N; i++) {
+    AqFish &F = AQ_F[i];
+    F.x += F.v * F.dir;
+    int w = (F.len + 3) * 6 * F.sc;
+    if (F.dir > 0 && F.x > 474) {            // 游出右侧 → 从左侧回来，换泳层/颜色/速度
+      F.x = -w - 12; F.y = 92 + random(0, 300); F.v = aqRand(0.5f, 2.0f);
+      F.col = random(0, 6); F.dir = (random(0, 2) & 1) ? 1 : -1;
+      F.turnAt = now + (unsigned long)aqRand(3500, 9000);
+    }
+    if (F.dir < 0 && F.x < -w - 14) {
+      F.x = 478; F.y = 92 + random(0, 300); F.v = aqRand(0.5f, 2.0f);
+      F.col = random(0, 6); F.dir = (random(0, 2) & 1) ? 1 : -1;
+      F.turnAt = now + (unsigned long)aqRand(3500, 9000);
+    }
+    if (F.kind == 0 && now >= F.turnAt && F.x > 0 && F.x < 474 - w) {   // 边界内随机调头
+      F.dir = (int8_t)-F.dir;
+      F.turnAt = now + (unsigned long)aqRand(4000, 9000);
+    }
+  }
+  for (int i = 0; i < AQ_BUB_N; i++) {
+    AQ_By[i] -= AQ_Bv[i];
+    if (AQ_By[i] < 34) { AQ_By[i] = 430 + random(0, 30); AQ_Bx[i] = aqRand(60, 400); AQ_Bv[i] = aqRand(0.4f, 1.2f); }
+  }
+
+  // --- 绘制 ---
+  for (int y = 0; y < 466; y++) {            // 暗水渐变 #010409 → #03101a + 每4行扫描线
+    float t = y / 465.0f;
+    int r = (int)(1 + 2 * t), g = (int)(4 + 12 * t), b = (int)(9 + 17 * t);
+    uint16_t col = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+    if ((y & 3) == 0) col = (uint16_t)((col >> 1) & 0xF7DE);
+    gfx->fillRect(0, y, 466, 1, col);
+  }
+  float dx = sinf(now * 0.0001047f) * 6.0f;           // 防烧屏漂移（60s 周期）
+  float dy = cosf(now * 0.0000872f) * 4.0f;
+  int sy = 410 + (int)dy;
+  gfx->fillRect(66, sy + 6, 334, 50, 0x2902);         // 暗沙块
+  for (int x = 60; x < 420; x += 16) aqChar(x + (int)dx, sy, AQG_DOT, 2, 0x8B8A);
+  static const int AQ_WEED[4] = { 88, 122, 344, 378 };
+  for (int wq = 0; wq < 4; wq++) {                    // 水草 4 丛 × 4 节摇摆
+    uint16_t gcol = (wq & 1) ? 0x05C0 : 0x03E0;
+    int wx = AQ_WEED[wq] + (int)dx;
+    for (int i = 0; i < 4; i++) {
+      int ph = i + wq + (int)(now / 450);
+      uint8_t g = (ph & 3) == 0 ? AQG_BAR : ((ph & 1) ? AQG_SL : AQG_BS);
+      aqChar(wx + ((i & 1) ? 3 : -3), sy - 14 * (i + 1), g, 2, gcol);
+    }
+  }
+  for (int i = 0; i < AQ_BUB_N; i++) {                // 气泡
+    int by = (int)AQ_By[i];
+    if (by > 30 && by < 424) aqChar((int)AQ_Bx[i], by, AQG_EYE_HI, 2, 0x12CE);
+  }
+  for (int i = 0; i < AQ_FISH_N; i++) {               // 鱼 + 章鱼（微浮动）
+    const AqFish &F = AQ_F[i];
+    float fy = F.y + ((F.kind == 1) ? sinf(now * 0.0005f + F.phase) * 20.0f
+                                    : sinf(now * 0.0011f + F.phase) * 3.0f);
+    if (F.kind == 1) aqOctoDraw(F, fy, now); else aqFishDraw(F, fy, now);
+  }
+
+  flushRect(0, 0, 466, 466);
+  svFpsCnt++;
+  if (svFpsReport < 3 && now - svFpsAt >= 5000) {
+    Serial.printf("[AQ] fps=%.1f fish=%u\n", svFpsCnt * 1000.0f / (float)(now - svFpsAt), (unsigned)AQ_FISH_N);
+    svFpsCnt = 0; svFpsAt = now; svFpsReport++;
+  }
+}
+
+
 void screensaverTick() {
+  if (saverStyle) { aqScreensaverTick(); return; }   // musicA.182：赛博鱼缸分流
   unsigned long now = millis();
   svBrightRampTick();                     // 亮度的 320ms 渐变在这里推进
   if (now - svFrameAt < SAVER_FRAME_MS) return;
@@ -606,12 +808,15 @@ void saverEnter() {
   svFrameAt = 0;
   svFpsAt = now; svFpsCnt = 0; svFpsReport = 0;
 
-  // FO-221 复位：从「平静」起步，7s 后开始表情池漂移，12s 后抽第一段动效
+  // FO-221 复位：从「平静」起步，7s 后开始表情池漂移，12s 后抽第一段动效（鱼缸跳过）
+  if (saverStyle) aqInit();
+  else {
   svExpr = svExprFrom = svExprTo = SVE_CALM;
   svMorph = 1.0f; svMorphV = 0.0f;
   svNextExpr = now + 7000;
   svMotion = 0; svMotionAt = 0; svNextMotion = now + 12000;
   svDizzyAt = 0;
+  }
 
   // musicA.24：亮度跟随用户设定（45%，夹在 40~120），并做 320ms 渐变
   int dim = (int)((long)lastBrightness * SAVER_DIM_PCT / 100);
@@ -628,8 +833,8 @@ void saverEnter() {
 
   gfx->fillScreen(C_BLACK);         // 整屏黑一次，让画布和实际屏幕对齐
   flushSync();
-  Serial.printf("[SAVER] enter dim=%d (base %d) imu=%s expr=16 motion=8\n",
-                dim, lastBrightness, imuOK ? "on" : "off");
+  Serial.printf("[SAVER] enter dim=%d (base %d) style=%d imu=%s expr=16 motion=8\n",
+                dim, lastBrightness, (int)saverStyle, imuOK ? "on" : "off");
 }
 
 void saverExit(bool eatTouch) {
