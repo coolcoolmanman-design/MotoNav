@@ -11,6 +11,7 @@
 		1000000000000000000000A2 /* NaviWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B2 /* NaviWatchView.swift */; };
 		1000000000000000000000A3 /* WatchNaviModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B3 /* WatchNaviModel.swift */; };
 		1000000000000000000000A4 /* RuntimeKeeper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B4 /* RuntimeKeeper.swift */; };
+		1000000000000000000000A6 /* WatchComplication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B7 /* WatchComplication.swift */; };
 		1000000000000000000000A5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B6 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -20,6 +21,7 @@
 		2000000000000000000000B3 /* WatchNaviModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchNaviModel.swift; sourceTree = "<group>"; };
 		2000000000000000000000B4 /* RuntimeKeeper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeKeeper.swift; sourceTree = "<group>"; };
 		2000000000000000000000B5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		2000000000000000000000B7 /* WatchComplication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchComplication.swift; sourceTree = "<group>"; };
 		2000000000000000000000B6 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		2000000000000000000000BF /* MotoNavWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MotoNavWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -50,6 +52,7 @@
 				2000000000000000000000B2 /* NaviWatchView.swift */,
 				2000000000000000000000B3 /* WatchNaviModel.swift */,
 				2000000000000000000000B4 /* RuntimeKeeper.swift */,
+				2000000000000000000000B7 /* WatchComplication.swift */,
 				2000000000000000000000B5 /* Info.plist */,
 				2000000000000000000000B6 /* Assets.xcassets */,
 			);
@@ -137,6 +140,7 @@
 				1000000000000000000000A2 /* NaviWatchView.swift in Sources */,
 				1000000000000000000000A3 /* WatchNaviModel.swift in Sources */,
 				1000000000000000000000A4 /* RuntimeKeeper.swift in Sources */,
+				1000000000000000000000A6 /* WatchComplication.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

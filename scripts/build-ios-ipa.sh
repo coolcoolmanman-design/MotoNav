@@ -48,6 +48,13 @@ find "$STAGE" -name embedded.mobileprovision -delete
 xcrun strip -S "$STAGE/Payload/MotoNav.app/MotoNav"
 xcrun strip -S "$STAGE/Payload/MotoNav.app/PlugIns/MotoNavShare.appex/MotoNavShare"
 xcrun strip -S "$STAGE/Payload/MotoNav.app/Watch/MotoNavWatch.app/MotoNavWatch"
+# Live Activity widget 扩展（.159）：缺失说明 widget target 没编进去，直接失败更醒目。
+WIDGET_BIN="$STAGE/Payload/MotoNav.app/PlugIns/MotoNavWidget.appex/MotoNavWidget"
+if [[ ! -x "$WIDGET_BIN" ]]; then
+  echo "Live Activity widget extension missing at $WIDGET_BIN" >&2
+  exit 1
+fi
+xcrun strip -S "$WIDGET_BIN"
 IPA="$OUT/MotoNav-$RAW-unsigned.ipa"
 rm -f "$IPA"
 (cd "$STAGE" && /usr/bin/zip -qry "$IPA" Payload)

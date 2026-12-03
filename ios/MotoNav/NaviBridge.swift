@@ -452,6 +452,9 @@ final class NaviBridge: NSObject, ObservableObject {
         shownDir = ""; shownDist = -1
         WatchNavBridge.shared.push(dir: "", dist: -1, road: "", seg: -1,
                                    state: arrived ? "arrive" : "idle", force: true)
+        // 导航结束：Live Activity 立即收起（arrived 显示"已到达"，退出显示"导航结束"）。
+        NavLiveActivityBridge.update(dir: "", dist: -1, road: "", remainM: 0, eta: 0,
+                                     speed: 0, state: arrived ? "arrive" : "idle")
         clearSuggest()
         // ui.5：会话结束先丢掉导航瞬时帧的缓存/队列，再发行程统计与结束帧。
         // 顺序不能反：#O 也属瞬时帧，清完再发才不会被自己丢掉。
@@ -523,6 +526,10 @@ final class NaviBridge: NSObject, ObservableObject {
                                    angle: curAngle ?? 0, remainM: uiRemainM,
                                    eta: etaHH * 100 + etaMM, speed: speedKmhNow,
                                    lights: watchLights)
+        // iPhone 锁屏 Live Activity（灵动岛）同步：内部 1Hz 节流；"A" 只是终点提示，不结束活动。
+        NavLiveActivityBridge.update(dir: dir, dist: d, road: uiRoad,
+                                     remainM: uiRemainM, eta: etaHH * 100 + etaMM,
+                                     speed: speedKmhNow, state: "nav")
         // Reserve wire A,0 for a real terminal callback, even when prediction reaches zero.
         let wireDir = ArrivalPolicy.wireDirection(dir)
         send(curAngle != nil ? "\(wireDir),\(d),\(curAngle!)" : "\(wireDir),\(d)")

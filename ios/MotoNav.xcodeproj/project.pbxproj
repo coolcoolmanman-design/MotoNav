@@ -35,6 +35,8 @@
 		10EFB4D9DE7D69DC0E92AA58 /* RouteMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 929DE07BFB6EF4EEB08632D5 /* RouteMap.swift */; };
 
 		143D535F63BB6270D3237145 /* MotoNavShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BE8BFC5322DB12B3BB7FC96D /* MotoNavShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		LA1000000000000000000001 /* MotoNavWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA2000000000000000000001 /* MotoNavWidget.swift */; };
+		LA1000000000000000000002 /* MotoNavWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = LA2000000000000000000003 /* MotoNavWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 
 		14AA7B39753D27BFFB7221E6 /* MapDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 844A8F6DBE900D970FEE8BAB /* MapDefaults.swift */; };
 
@@ -200,6 +202,14 @@
 
 		};
 
+		LA6000000000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AD48B13E3429C314FA1EFACF /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = LA4000000000000000000001;
+			remoteInfo = MotoNavWidget;
+		};
+
 /* End PBXContainerItemProxy section */
 
 
@@ -219,6 +229,7 @@
 			files = (
 
 				143D535F63BB6270D3237145 /* MotoNavShare.appex in Embed Foundation Extensions */,
+				LA1000000000000000000002 /* MotoNavWidget.appex in Embed Foundation Extensions */,
 
 			);
 
@@ -381,6 +392,9 @@
 		B87D4C1E645243F8238975E5 /* AMSMetadata.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AMSMetadata.swift; sourceTree = "<group>"; };
 
 		BE8BFC5322DB12B3BB7FC96D /* MotoNavShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MotoNavShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		LA2000000000000000000001 /* MotoNavWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotoNavWidget.swift; sourceTree = "<group>"; };
+		LA2000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		LA2000000000000000000003 /* MotoNavWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MotoNavWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 
 		C0E349E7F68131A4C2DAEEAF /* Pods-MotoNav.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MotoNav.debug.xcconfig"; path = "Target Support Files/Pods-MotoNav/Pods-MotoNav.debug.xcconfig"; sourceTree = "<group>"; };
 
@@ -446,6 +460,14 @@
 
 		};
 
+		LA5000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
 /* End PBXFrameworksBuildPhase section */
 
 
@@ -477,6 +499,8 @@
 				B99DD224F5F136EEECD25C17 /* MotoNav */,
 
 				8BD058F6229D39C5D69613C2 /* MotoNavShare */,
+
+				LA3000000000000000000001 /* MotoNavWidget */,
 
 				C0B01CEB7A2FE870A0BCB28B /* Products */,
 
@@ -524,6 +548,16 @@
 
 			sourceTree = "<group>";
 
+		};
+
+		LA3000000000000000000001 /* MotoNavWidget */ = {
+			isa = PBXGroup;
+			children = (
+				LA2000000000000000000001 /* MotoNavWidget.swift */,
+				LA2000000000000000000002 /* Info.plist */,
+			);
+			path = MotoNavWidget;
+			sourceTree = "<group>";
 		};
 
 		B99DD224F5F136EEECD25C17 /* MotoNav */ = {
@@ -712,6 +746,8 @@
 
 				BE8BFC5322DB12B3BB7FC96D /* MotoNavShare.appex */,
 
+				LA2000000000000000000003 /* MotoNavWidget.appex */,
+
 			);
 
 			name = Products;
@@ -755,6 +791,8 @@
 			dependencies = (
 
 				C7059927300CD2654B7EBD62 /* PBXTargetDependency */,
+
+				LA7000000000000000000001 /* PBXTargetDependency */,
 
 			);
 
@@ -802,6 +840,24 @@
 
 		};
 
+		LA4000000000000000000001 /* MotoNavWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = LA9000000000000000000001 /* Build configuration list for PBXNativeTarget "MotoNavWidget" */;
+			buildPhases = (
+				LA5000000000000000000001 /* Sources */,
+				LA5000000000000000000002 /* Frameworks */,
+				LA5000000000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MotoNavWidget;
+			productName = MotoNavWidget;
+			productReference = LA2000000000000000000003 /* MotoNavWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+
 /* End PBXNativeTarget section */
 
 
@@ -829,6 +885,12 @@
 					};
 
 					9686039BE421EBADFCCEE5CA = {
+
+						CreatedOnToolsVersion = 15.0;
+
+					};
+
+					LA4000000000000000000001 = {
 
 						CreatedOnToolsVersion = 15.0;
 
@@ -870,6 +932,8 @@
 
 				9686039BE421EBADFCCEE5CA /* MotoNavShare */,
 
+				LA4000000000000000000001 /* MotoNavWidget */,
+
 			);
 
 		};
@@ -908,6 +972,14 @@
 
 			runOnlyForDeploymentPostprocessing = 0;
 
+		};
+
+		LA5000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
 		};
 
 /* End PBXResourcesBuildPhase section */
@@ -1194,6 +1266,15 @@
 
 		};
 
+		LA5000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				LA1000000000000000000001 /* MotoNavWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
 /* End PBXSourcesBuildPhase section */
 
 
@@ -1208,6 +1289,12 @@
 
 			targetProxy = 57AE93E4E787D1522A9F251E /* PBXContainerItemProxy */;
 
+		};
+
+		LA7000000000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = LA4000000000000000000001 /* MotoNavWidget */;
+			targetProxy = LA6000000000000000000001 /* PBXContainerItemProxy */;
 		};
 
 /* End PBXTargetDependency section */
@@ -1230,7 +1317,7 @@
 
 				CODE_SIGN_STYLE = Automatic;
 
-CURRENT_PROJECT_VERSION = 148;
+CURRENT_PROJECT_VERSION = 149;
 
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 
@@ -1252,7 +1339,7 @@ CURRENT_PROJECT_VERSION = 148;
 
 				);
 
-MARKETING_VERSION = 0.16.2.158;
+MARKETING_VERSION = 0.16.2.159;
 
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav;
 
@@ -1398,7 +1485,7 @@ MARKETING_VERSION = 0.16.2.158;
 
 				CODE_SIGN_STYLE = Automatic;
 
-CURRENT_PROJECT_VERSION = 148;
+CURRENT_PROJECT_VERSION = 149;
 
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 
@@ -1418,7 +1505,7 @@ CURRENT_PROJECT_VERSION = 148;
 
 				);
 
-MARKETING_VERSION = 0.16.2.158;
+MARKETING_VERSION = 0.16.2.159;
 
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.share;
 
@@ -1448,7 +1535,7 @@ MARKETING_VERSION = 0.16.2.158;
 
 				CODE_SIGN_STYLE = Automatic;
 
-CURRENT_PROJECT_VERSION = 148;
+CURRENT_PROJECT_VERSION = 149;
 
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 
@@ -1468,7 +1555,7 @@ CURRENT_PROJECT_VERSION = 148;
 
 				);
 
-MARKETING_VERSION = 0.16.2.158;
+MARKETING_VERSION = 0.16.2.159;
 
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.share;
 
@@ -1502,7 +1589,7 @@ MARKETING_VERSION = 0.16.2.158;
 
 				CODE_SIGN_STYLE = Automatic;
 
-CURRENT_PROJECT_VERSION = 148;
+CURRENT_PROJECT_VERSION = 149;
 
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 
@@ -1524,7 +1611,7 @@ CURRENT_PROJECT_VERSION = 148;
 
 				);
 
-MARKETING_VERSION = 0.16.2.158;
+MARKETING_VERSION = 0.16.2.159;
 
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav;
 
@@ -1542,6 +1629,57 @@ MARKETING_VERSION = 0.16.2.158;
 
 			name = Release;
 
+		};
+
+		LA8000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 149;
+				DEVELOPMENT_TEAM = NWW8R88N2N;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MotoNavWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.16.2.159;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		LA8000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 149;
+				DEVELOPMENT_TEAM = NWW8R88N2N;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MotoNavWidget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.2;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.16.2.159;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
 		};
 
 /* End XCBuildConfiguration section */
@@ -1602,6 +1740,16 @@ MARKETING_VERSION = 0.16.2.158;
 
 			defaultConfigurationName = Release;
 
+		};
+
+		LA9000000000000000000001 /* Build configuration list for PBXNativeTarget "MotoNavWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				LA8000000000000000000001 /* Debug */,
+				LA8000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
 		};
 
 /* End XCConfigurationList section */

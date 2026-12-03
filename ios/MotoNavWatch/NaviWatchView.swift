@@ -17,6 +17,19 @@ struct NaviWatchView: View {
     @State private var tick = 0
     private let timer = Timer.publish(every: 2.5, on: .main, in: .common).autoconnect()
 
+    /// 真实转角优先；angle==0（直行或缺失）按方向码给缺省角，保持原有方向感。
+    private var rotationDeg: Int {
+        if angle != 0 { return angle }
+        switch dir {
+        case "L": return -90
+        case "R": return 90
+        case "SL": return -45
+        case "SR": return 45
+        case "U": return 180
+        default: return 0
+        }
+    }
+
     private var infoItems: [String] {
         var a: [String] = []
         if remainM > 0 {
@@ -33,12 +46,23 @@ struct NaviWatchView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Image(systemName: TurnSymbol.name(dir))
-                .font(.system(size: 82, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 96)
-                .minimumScaleFactor(0.6)
+            // 中成本 .159：箭头按真实转角连续旋转（angle 0=直行，正=右），缓弯急弯一眼可辨。
+            // angle 缺失时退回方向码的缺省角度，保证左/右转仍有方向感。
+            Group {
+                if dir == "A" {
+                    Image(systemName: "flag.checkered")
+                        .font(.system(size: 72, weight: .semibold))
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 82, weight: .semibold))
+                        .rotationEffect(.degrees(Double(rotationDeg)))
+                        .animation(.easeInOut(duration: 0.5), value: angle)
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 96)
+            .minimumScaleFactor(0.6)
 
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(Self.amount(dist))

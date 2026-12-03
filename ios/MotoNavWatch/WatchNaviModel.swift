@@ -56,6 +56,8 @@ final class WatchNaviModel: NSObject, ObservableObject {
         lights = intVal(ctx["lights"])
         pulseIfNeeded()
         scheduleStale()
+        // 表盘 Complication：每帧存快照，时间线刷新限流在 ComplicationSync 内部。
+        ComplicationProvider.ComplicationSync.push(dir: d, dist: m, road: r, angle: angle)
     }
 
     private func intVal(_ v: Any?) -> Int {

@@ -28,6 +28,15 @@
 	</array>
 	<key>WKApplication</key>
 	<true/>
+	<key>CLKComplicationPrincipalClass</key>
+	<string>$(PRODUCT_MODULE_NAME).ComplicationProvider</string>
+	<key>CLKComplicationSupportedFamilies</key>
+	<array>
+		<string>Circular</string>
+		<string>RectangularSmall</string>
+		<string>Corner</string>
+		<string>Inline</string>
+	</array>
 	<key>WKCompanionAppBundleIdentifier</key>
 	<string>com.example.motonav</string>
 	<key>WKWatchOnly</key>
