@@ -84,8 +84,9 @@ private func bottomRow(_ s: NavActivityAttributes.ContentState) -> some View {
 
 struct NavLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
-        ActivityConfiguration(for: NavActivityAttributes.self) { s in
-            // 锁屏卡片
+        ActivityConfiguration(for: NavActivityAttributes.self) { ctx in
+            // 锁屏卡片；闭包参数是 ActivityViewContext，数据在 .state 里
+            let s = ctx.state
             VStack(alignment: .leading, spacing: 6) {
                 arrowHead(s, size: 30)
                 bottomRow(s)
@@ -94,7 +95,8 @@ struct NavLiveActivityWidget: Widget {
             .frame(maxWidth: .infinity, alignment: .leading)
             .activityBackgroundTint(Color(red: 0.06, green: 0.06, blue: 0.07))
             .widgetURL(URL(string: "motonav://nav"))
-        } dynamicIsland: { s in
+        } dynamicIsland: { ctx in
+            let s = ctx.state
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Image(systemName: turnSymbol(s.dir))
