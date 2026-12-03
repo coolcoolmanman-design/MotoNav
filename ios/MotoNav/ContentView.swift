@@ -623,7 +623,6 @@ struct ContentView: View {
             }
             if navi.navigating {
                 Text("导航中：\(navi.uiDir) \(navi.uiDist) 米 · \(navi.uiSpeed) km/h").font(.footnote).foregroundColor(ContentView.cyan)
-                Text(navi.speedDiag).font(.caption2.monospaced()).foregroundColor(.secondary)
                 if navi.uiRemainM > 0 {
                     Text("剩余 \(NaviBridge.distText(navi.uiRemainM)) · 约 \(NaviBridge.durText(navi.uiRemainS)) · \(ContentView.etaText(navi.uiRemainS)) 到达")
                         .font(.footnote).foregroundColor(AppTheme.text)

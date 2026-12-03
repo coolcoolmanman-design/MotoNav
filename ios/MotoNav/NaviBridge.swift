@@ -134,14 +134,6 @@ final class NaviBridge: NSObject, ObservableObject {
     private var lastBottomText = ""
     private var tripMeters = 0.0, tripMaxKmh = 0, tripStarted = Date()
     private var tripPosition: (lat: Double,lng: Double)?
-    // musicA.153 车速融合：raw 优先；raw=0 时用低频锚点累计位移反推 + 速度保持。
-    // .152 失败根因：每帧更新 speedPos（位移只有一帧量）+ dt<0.2s 过滤 + 每帧从 raw 重置闪回 0。
-    private var speedAnchorPos: (lat: Double,lng: Double)?
-    private var speedAnchorAt = Date.distantPast
-    private var derivedKmh = 0
-    private var derivedAt = Date.distantPast
-    private var speedFrames = 0
-    @Published var speedDiag = ""
     private var lastTrip = ""
     private var lastSpeedMsg = ""
     private var rerouting = false
@@ -473,7 +465,6 @@ final class NaviBridge: NSObject, ObservableObject {
 
     private func resetState() {
         tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil
-        speedAnchorPos = nil; speedAnchorAt = .distantPast; derivedKmh = 0; derivedAt = .distantPast; speedFrames = 0; speedDiag = ""
         curDir = ""; curAngle = nil; angleKey = ""; lastRouteKey = ""
         baseDist = 0; speedMps = 0
         shownDir = ""; shownDist = -1; lastSent = ""
@@ -920,41 +911,22 @@ final class NaviBridge: NSObject, ObservableObject {
         BleLink.shared.send("#z,0")
     }
 
-    /// 巡航时的手机定位（WGS-84）→ 小地图位置、车速、测速牌跟踪
-    /// 车速融合（.153）：raw>0 直接用；raw=0 用 ~0.9s 锚点累计位移反推，并保持 2s 不闪回 0。
-    /// 诊断串同步显示到首页，真机一趟即可确认断点。
-    fileprivate func fuseSpeed(lat: Double, lng: Double, rawKmh: Int, emu: Bool) -> Int {
-        speedFrames += 1
-        let now = Date()
-        var derived = 0
-        if let a = speedAnchorPos {
-            let dt = now.timeIntervalSince(speedAnchorAt)
-            if dt >= 0.7 && dt <= 3.0 {
-                let dist = Self.distM(a.lat, a.lng, lat, lng)
-                let v = Int((dist / dt * 3.6).rounded())
-                if v >= 2 && v <= 240 { derived = v; derivedKmh = v; derivedAt = now }
-            }
-            if now.timeIntervalSince(speedAnchorAt) >= 0.9 {
-                speedAnchorPos = (lat, lng); speedAnchorAt = now
-            }
-        } else {
-            speedAnchorPos = (lat, lng); speedAnchorAt = now
-        }
-        var out = max(0, rawKmh)
-        let held = now.timeIntervalSince(derivedAt) < 2.0
-        if out <= 0 && held { out = derivedKmh }
-        if out <= 0 && emu && !emuPaused { out = emuSpeed }
-        speedDiag = "SPD raw=\(rawKmh) d=\(derived) v=\(derivedKmh) out=\(out)\(held ? " H" : "") n=\(speedFrames)"
-        return out
+    /// 手机 GPS 车速（km/h）。导航中高德 AMapNaviLocation.speed 在真机恒为 0，
+    /// 手机 GPS 的 CLLocation.speed 才是用户在手机上看到的那个数（网页路线模式一直用的就是它）。
+    /// 定位过期 / 无有效速度时返回 nil，由调用方退回高德值。
+    static func phoneGpsKmh() -> Int? {
+        guard let c = LocationService.shared.location, c.speed >= 0,
+              abs(c.timestamp.timeIntervalSinceNow) < 8 else { return nil }
+        return Int((c.speed * 3.6).rounded())
     }
 
+    /// 巡航时的手机定位（WGS-84）→ 小地图位置、车速、测速牌跟踪
     func onCruiseLocation(_ l: CLLocation) {
         if cruising { cruiseIdle.onFix(l) }
         if l.horizontalAccuracy < 0 || l.horizontalAccuracy > 100 { return }
         let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
         myLat = g.lat; myLng = g.lng
-        let rawKmh = l.speed >= 0 ? Int((l.speed * 3.6).rounded()) : 0
-        let kmh = fuseSpeed(lat: g.lat, lng: g.lng, rawKmh: rawKmh, emu: false)
+        let kmh = l.speed >= 0 ? Int((l.speed * 3.6).rounded()) : 0
         speedKmhNow = kmh
         if uiSpeed != kmh { uiSpeed = kmh }
         if l.course >= 0 { cruiseHeading = l.course }
@@ -1180,15 +1152,9 @@ extension NaviBridge {
     @objc(driveManager:updateNaviLocation:)
     func mnLocation(_ m: AMapNaviDriveManager, location l: AMapNaviLocation?) {
         guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else { return }     // 巡航时用手机定位（onCruiseLocation）
-        let rawKmh = max(0, l.speed)
-        let kmh: Int
-        if let c = l.coordinate {
-            kmh = fuseSpeed(lat: Double(c.latitude), lng: Double(c.longitude), rawKmh: rawKmh, emu: emulating && !emuPaused)
-        } else {
-            let held = Date().timeIntervalSince(derivedAt) < 2.0
-            kmh = rawKmh > 0 ? rawKmh : (held ? derivedKmh : (emulating && !emuPaused ? emuSpeed : 0))
-            speedDiag = "SPD raw=\(rawKmh) coord=nil out=\(kmh) n=\(speedFrames)"
-        }
+        // 车速取手机 GPS（= 手机上显示的那个速度）；模拟导航没有真实 GPS 速度，退回高德模拟值。
+        let naviKmh = max(0, l.speed)
+        let kmh = emulating ? naviKmh : (Self.phoneGpsKmh() ?? naviKmh)
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
