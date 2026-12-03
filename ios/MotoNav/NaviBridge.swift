@@ -60,6 +60,17 @@ final class NaviBridge: NSObject, ObservableObject {
     // iOS 0.16.2.22 路口放大图（高德 showCrossImage）+ 灯态接口探测
     @Published var crossImage: UIImage?
     @Published var crossDebug = "（还没收到路口图）"
+    /// GPS/定位诊断（导航中每帧更新，去重后只显示变化）：定位不动/车速 0 时看这里。
+    @Published var gpsDebug = "GPS 诊断待机"
+    private var lastGpsLog = ""
+    private var lastLocAt = Date.distantPast
+
+    private func gpsLog(_ s: String) {
+        if s != lastGpsLog {
+            lastGpsLog = s
+            gpsDebug = s
+        }
+    }
     @Published var apiProbe = "（还没探测灯态接口）"
     private var crossSeq = 0
     private var probedSignalAPI = false
@@ -538,6 +549,11 @@ final class NaviBridge: NSObject, ObservableObject {
     /// 两次真实数据之间按车速推算距离；顺便检查测速提示是否过期、每分钟刷新路况
     private func onTick() {
         guard arrival.acceptsGuidance(arrival.generation) else { return }
+        // GPS 诊断：mnLocation 断流探针（正常 ~1Hz，超过 5 秒没帧就是回调链或 GPS 死了）
+        let gap = Int(Date().timeIntervalSince(lastLocAt))
+        if !cruising && gap > 5 {
+            gpsLog("❌\(gap)s 没有 mnLocation 帧 | " + LocationService.shared.debugStatus)
+        }
         let el = Date().timeIntervalSince(baseAt)
         if speedMps > 0.5 && el < NaviBridge.MAX_PREDICT && !curDir.isEmpty {
             pushNav(curDir, max(0, Int((Double(baseDist) - speedMps * el).rounded())), real: false)
@@ -1174,13 +1190,20 @@ extension NaviBridge {
     // 位置和车速 → 圆屏车速、小地图位置
     @objc(driveManager:updateNaviLocation:)
     func mnLocation(_ m: AMapNaviDriveManager, location l: AMapNaviLocation?) {
-        guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else { return }     // 巡航时用手机定位（onCruiseLocation）
+        // GPS 诊断：守卫挂掉说明回调链死了（定位不动/车速 0 的第一现场），必须留证据。
+        guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else {
+            gpsLog("❌丢帧 state=\(arrival.state) gen=\(arrival.generation) cruising=\(cruising) 有帧=\(l != nil) " + LocationService.shared.debugStatus)
+            return
+        }
         // 车速取手机 GPS（= 手机上显示的那个速度）；模拟导航没有真实 GPS 速度，退回高德模拟值。
         let naviKmh = max(0, l.speed)
         let kmh = emulating ? naviKmh : (Self.phoneGpsKmh() ?? naviKmh)
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
+        let coord = l.coordinate.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "nil"
+        gpsLog("naviSpd=\(naviKmh) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(l.heading)) | " + LocationService.shared.debugStatus)
+        lastLocAt = Date()
         if let c = l.coordinate {
             myLat = Double(c.latitude); myLng = Double(c.longitude)
             if let p = tripPosition { let d = Self.distM(p.lat,p.lng,myLat,myLng); if d < 300 { tripMeters += d } }

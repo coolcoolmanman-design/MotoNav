@@ -32,3 +32,10 @@
 - Watch：`NaviWatchView.swift`（旋转）、`WatchComplication.swift`（新）、`WatchNaviModel.swift`（快照推送）、`Info.plist`（ClockKit 键）、手表 pbxproj（新源文件）。
 - iPhone：`MotoNavWidget/MotoNavWidget.swift` + `Info.plist`（新 target）、`LiveActivityBridge.swift`（新）、`NaviBridge.swift`（两处接线）、`Info.plist`（NSSupportsLiveActivities）、`project.pbxproj`（新 target + 版本 0.16.2.159/149）。
 - `scripts/build-ios-ipa.sh`：新增 widget 扩展 strip + 缺失即失败的校验。
+
+### GPS/定位诊断（实机反馈：定位完全不动、车速恒 0）
+- 导航页与调试页新增 **GPS 诊断行**（`NaviBridge.gpsDebug`）：每帧去重显示
+  `naviSpd / phoneSpd / 坐标 / heading | 手机定位权限·精度·上报年龄·坐标·速度`。
+- `mnLocation` 守卫失败（回调链死亡）与 `onTick` 检测到 mnLocation 断流 >5 秒时，
+  以 ❌ 前缀记录现场（state/generation/巡航标记/手机定位状态）。
+- 有了这行，下一趟骑行即可区分：高德 SDK 没帧、坐标为 nil、手机定位被杀、还是权限变化。

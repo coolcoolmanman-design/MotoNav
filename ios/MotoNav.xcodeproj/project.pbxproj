@@ -37,6 +37,7 @@
 		143D535F63BB6270D3237145 /* MotoNavShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BE8BFC5322DB12B3BB7FC96D /* MotoNavShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		LA1000000000000000000001 /* MotoNavWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA2000000000000000000001 /* MotoNavWidget.swift */; };
 		LA1000000000000000000002 /* MotoNavWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = LA2000000000000000000003 /* MotoNavWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		LA1000000000000000000003 /* LiveActivityBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA2000000000000000000004 /* LiveActivityBridge.swift */; };
 
 		14AA7B39753D27BFFB7221E6 /* MapDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 844A8F6DBE900D970FEE8BAB /* MapDefaults.swift */; };
 
@@ -395,6 +396,7 @@
 		LA2000000000000000000001 /* MotoNavWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotoNavWidget.swift; sourceTree = "<group>"; };
 		LA2000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		LA2000000000000000000003 /* MotoNavWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MotoNavWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		LA2000000000000000000004 /* LiveActivityBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityBridge.swift; sourceTree = "<group>"; };
 
 		C0E349E7F68131A4C2DAEEAF /* Pods-MotoNav.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-MotoNav.debug.xcconfig"; path = "Target Support Files/Pods-MotoNav/Pods-MotoNav.debug.xcconfig"; sourceTree = "<group>"; };
 
@@ -653,6 +655,8 @@
 				B06991A4E6681422A044C310 /* Speech.swift */,
 
 				7E30F4D8B800F5F593B76481 /* NaviBridge.swift */,
+
+				LA2000000000000000000004 /* LiveActivityBridge.swift */,
 
 				CX01A0010000000000000001 /* CrossImageSender.swift */,
 
@@ -1197,6 +1201,8 @@
 				B88940BFDB14C57288B4528D /* Speech.swift in Sources */,
 
 				5990C5F0E5EAB70145D9379E /* NaviBridge.swift in Sources */,
+
+				LA1000000000000000000003 /* LiveActivityBridge.swift in Sources */,
 
 				CX01A0010000000000000002 /* CrossImageSender.swift in Sources */,
 
