@@ -86,7 +86,7 @@ final class WatchNaviModel: NSObject, ObservableObject {
         let device = WKInterfaceDevice.current()
         switch level {
         case 0: device.play(.notification)   // 500m：标准通知
-        case 1: device.play(.warning)        // 180m：强调
+        case 1: device.play(.success)        // 180m：双次成功触感，明显
         default:                             // 50m：两次连震，最强提醒
             device.play(.failure)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
