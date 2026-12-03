@@ -1,56 +1,14 @@
 {
-  "images": [
+  "images" : [
     {
-      "filename": "icon-48x48@2x.png",
-      "idiom": "watch",
-      "size": "48x48",
-      "scale": "2x"
-    },
-    {
-      "filename": "icon-55x55@2x.png",
-      "idiom": "watch",
-      "size": "55x55",
-      "scale": "2x"
-    },
-    {
-      "filename": "icon-58x58@2x.png",
-      "idiom": "watch",
-      "size": "58x58",
-      "scale": "2x"
-    },
-    {
-      "filename": "icon-60x60@2x.png",
-      "idiom": "watch",
-      "size": "60x60",
-      "scale": "2x"
-    },
-    {
-      "filename": "icon-76x76@2x.png",
-      "idiom": "watch",
-      "size": "76x76",
-      "scale": "2x"
-    },
-    {
-      "filename": "icon-80x80@2x.png",
-      "idiom": "watch",
-      "size": "80x80",
-      "scale": "2x"
-    },
-    {
-      "filename": "icon-87x87@2x.png",
-      "idiom": "watch",
-      "size": "87x87",
-      "scale": "2x"
-    },
-    {
-      "filename": "icon-1024.png",
-      "idiom": "watch",
-      "size": "1024x1024",
-      "scale": "1x"
+      "filename" : "AppIcon.png",
+      "idiom" : "universal",
+      "platform" : "watchos",
+      "size" : "1024x1024"
     }
   ],
-  "info": {
-    "author": "xcode",
-    "version": 1
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
   }
 }
