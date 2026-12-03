@@ -44,6 +44,7 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published var uiSuggestMin = 0                 // 更快路线能省几分钟（0 = 没有）
     @Published var uiRemainM = 0                    // iOS v0.6 剩余里程（米）、剩余时间（秒），首页显示
     @Published var uiRemainS = 0
+    private var watchLights = 0                     // 手表端信息条：全程剩余红绿灯数
     @Published var uiTrafficSegs: [[Int]] = []      // 整合版：全程路况分段 [起点米,终点米,状态]（1畅通 2缓行 3拥堵 4严重），自绘光柱用
     @Published var uiRouteTotalM = 0                // 全程总长（米），光柱比例尺
     @Published var planFailed = false               // iOS v0.6 规划失败 / 超时：界面上显示“重新规划”
@@ -514,8 +515,14 @@ final class NaviBridge: NSObject, ObservableObject {
         // 值不变不写 @Published，避免 5Hz 推算空触发整页 SwiftUI 刷新
         if uiDir != dir { uiDir = dir }
         if uiDist != d { uiDist = d }
+        let etaDate = Calendar.current.date(byAdding: .second, value: uiRemainS, to: Date()) ?? Date()
+        let etaHH = Calendar.current.component(.hour, from: etaDate)
+        let etaMM = Calendar.current.component(.minute, from: etaDate)
         WatchNavBridge.shared.push(dir: dir, dist: d, road: uiRoad, seg: curSeg,
-                                   state: dir == "A" ? "arrive" : "nav")
+                                   state: dir == "A" ? "arrive" : "nav",
+                                   angle: curAngle ?? 0, remainM: uiRemainM,
+                                   eta: etaHH * 100 + etaMM, speed: speedKmhNow,
+                                   lights: watchLights)
         // Reserve wire A,0 for a real terminal callback, even when prediction reaches zero.
         let wireDir = ArrivalPolicy.wireDirection(dir)
         send(curAngle != nil ? "\(wireDir),\(d),\(curAngle!)" : "\(wireDir),\(d)")
@@ -609,6 +616,7 @@ final class NaviBridge: NSObject, ObservableObject {
         let km = remainM >= 1000 ? String(format: "%.1fkm", Double(remainM) / 1000) : "\(remainM)m"
         let eta = Calendar.current.date(byAdding: .second, value: remainS, to: Date()) ?? Date()
         let hh = Calendar.current.component(.hour, from: eta), mm = Calendar.current.component(.minute, from: eta)
+        watchLights = lights
         var bottom = String(format: "%@ · %02d:%02d到达", km, hh, mm)
         if lights > 0 { bottom += " · \(lights)个红绿灯" }
         if bottom != lastBottomText {
@@ -1394,7 +1402,9 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
         session = s
     }
 
-    func push(dir: String, dist: Int, road: String, seg: Int, state: String, force: Bool = false) {
+    func push(dir: String, dist: Int, road: String, seg: Int, state: String,
+              angle: Int = 0, remainM: Int = 0, eta: Int = 0, speed: Int = 0, lights: Int = 0,
+              force: Bool = false) {
         if session == nil { start() }
         guard let s = session, s.activationState == .activated, s.isPaired else { return }
         let now = Date()
@@ -1403,7 +1413,9 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
         guard force || key != lastKey || now.timeIntervalSince(lastAt) >= 1.0 else { return }
         lastAt = now
         lastKey = key
-        let payload: [String: Any] = ["state": state, "dir": dir, "dist": dist, "road": road, "seg": seg]
+        let payload: [String: Any] = ["state": state, "dir": dir, "dist": dist, "road": road, "seg": seg,
+                                      "angle": angle, "remainM": remainM, "eta": eta,
+                                      "speed": speed, "lights": lights]
         try? s.updateApplicationContext(payload)
     }
 

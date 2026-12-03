@@ -25,7 +25,9 @@ struct RootView: View {
             Color.black.ignoresSafeArea()
             switch model.state {
             case "nav":
-                NaviWatchView(dir: model.dir, dist: model.dist, road: model.road)
+                NaviWatchView(dir: model.dir, dist: model.dist, road: model.road,
+                              angle: model.angle, remainM: model.remainM, eta: model.eta,
+                              speed: model.speed, lights: model.lights)
             case "arrive":
                 ArrivedView()
             default:
@@ -48,6 +50,19 @@ private struct IdleView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Color(white: 0.5))
                 .multilineTextAlignment(.center)
+
+            Button {
+                WatchNaviModel.shared.testHaptic()
+            } label: {
+                Text("测试震动")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color(white: 0.75))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(Color(white: 0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 10)
         }
         .padding(.horizontal, 12)
     }

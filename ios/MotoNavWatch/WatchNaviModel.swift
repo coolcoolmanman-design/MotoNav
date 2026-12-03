@@ -4,6 +4,7 @@ import WatchKit
 
 /// 手表端唯一的真源：手机每秒推一次 applicationContext，这里只做显示与震动。
 /// 字段：state(nav/arrive/idle)、dir(S/L/R/SL/SR/U/A)、dist(到路口米)、road(当前路名)、seg(路段序号)
+///      angle(实际转弯角)、remainM(剩余里程)、eta(HHMM)、speed(km/h)、lights(剩余红绿灯)
 final class WatchNaviModel: NSObject, ObservableObject {
     static let shared = WatchNaviModel()
 
@@ -12,13 +13,17 @@ final class WatchNaviModel: NSObject, ObservableObject {
     @Published private(set) var dist = -1
     @Published private(set) var road = ""
     @Published private(set) var seg = -1
+    @Published private(set) var angle = 0
+    @Published private(set) var remainM = 0
+    @Published private(set) var eta = 0
+    @Published private(set) var speed = 0
+    @Published private(set) var lights = 0
 
-    /// 分三层提醒：远处轻点、中距三连、临近强提示。同一路段只走一次。
+    /// 三层提醒：500 / 180 / 50 米。改成「距离降到阈值以下」的边沿触发，
+    /// 不再依赖 dir（直行路口同样提醒），也不再靠 stage 累加（曾导致跳过阈值后永久静默）。
     private let thresholds = [500, 180, 50]
-    private var stage = 0
+    private var fired = [false, false, false]
     private var lastSeg = -1
-    private var lastDir = ""
-    private var lastHapticAt = Date.distantPast
     private var staleToken = 0
 
     func activate() {
@@ -26,6 +31,11 @@ final class WatchNaviModel: NSObject, ObservableObject {
         let s = WCSession.default
         s.delegate = self
         s.activate()
+    }
+
+    /// 待机页「测试震动」按钮：立刻验证手表硬件与触感 API 是否正常。
+    func testHaptic() {
+        WKInterfaceDevice.current().play(.notification)
     }
 
     fileprivate func apply(_ ctx: [String: Any]) {
@@ -39,6 +49,11 @@ final class WatchNaviModel: NSObject, ObservableObject {
         dist = m
         seg = s
         road = r
+        angle = intVal(ctx["angle"])
+        remainM = intVal(ctx["remainM"])
+        eta = intVal(ctx["eta"])
+        speed = intVal(ctx["speed"])
+        lights = intVal(ctx["lights"])
         pulseIfNeeded()
         scheduleStale()
     }
@@ -47,32 +62,36 @@ final class WatchNaviModel: NSObject, ObservableObject {
         if let i = v as? Int { return i }
         if let n = v as? NSNumber { return n.intValue }
         if let d = v as? Double { return Int(d) }
-        return -1
+        return 0
     }
 
     private func pulseIfNeeded() {
-        guard state == "nav" else { stage = 0; return }
-        if seg != lastSeg || dir != lastDir {
+        guard state == "nav" else { fired = [false, false, false]; return }
+        // 换行路口（seg 变化）重置三层标记，让每个路口都有完整提醒。
+        if seg != lastSeg {
             lastSeg = seg
-            lastDir = dir
-            stage = 0
+            fired = [false, false, false]
         }
-        guard dir != "S", dist >= 0 else { return }
-        while stage < thresholds.count && dist <= thresholds[stage] {
-            fire(stage)
-            stage += 1
+        guard dist >= 0 else { return }
+        for (i, t) in thresholds.enumerated() where !fired[i] {
+            if dist <= t {
+                fired[i] = true
+                fire(i)
+            }
         }
     }
 
+    /// 三层全部换成明显触感：原来 .click / .retry 在骑行中几乎感觉不到。
     private func fire(_ level: Int) {
-        // 路口密集时不要连成一片，最少间隔 1.2 秒
-        guard Date().timeIntervalSince(lastHapticAt) > 1.2 else { return }
-        lastHapticAt = Date()
         let device = WKInterfaceDevice.current()
         switch level {
-        case 0: device.play(.click)
-        case 1: device.play(.retry)
-        default: device.play(.notification)
+        case 0: device.play(.notification)   // 500m：标准通知
+        case 1: device.play(.warning)        // 180m：强调
+        default:                             // 50m：两次连震，最强提醒
+            device.play(.failure)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                WKInterfaceDevice.current().play(.notification)
+            }
         }
     }
 
