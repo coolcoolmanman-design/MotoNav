@@ -436,6 +436,11 @@ bool dragHoriz = true;
 // 这里在每次换页完成后置位，直到这次按住的手指真正离开才解除：一次按住只换一次页。
 bool dragSwallow = false;
 unsigned long dragSwallowAt = 0;
+// musicA.184 无缓冲滑动：导航中两块 434KB 滑动画布分不到时的退化路径。
+// 不用任何额外内存 —— 直接把整屏画布按手指位移搬走，露出黑场；松手后旧页推出、新页擦入。
+bool nbSliding = false;
+int nbP = 0, nbMax = 0, nbSign = 1;
+bool nbHoriz = true;
 float dragP = 0, dragV = 0;                 // 新页面已经进来多少像素；速度（像素/毫秒）
 unsigned long dragT = 0;
 
@@ -476,20 +481,14 @@ bool slidePrepare(int target) {
     Serial.printf("[SLIDE] no buffer old=%p new=%p psram_free=%u -> instant %d->%d\n",
                   slideOld, slideNew, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                   (int)page, target);
-    sliding = false; dragging = false;
-    page = target; pageAt = millis();
-    dragSwallow = true; dragSwallowAt = millis();
-    if (target == 2) {
-      onWaitScreen = false; musicDirty = true; pendingEvt = "T,M,Q";
-    } else if (target == 1) {
-      onWaitScreen = false; badgeDirty = true;
-      lastSlideSx = dragHoriz ? dragSign : 0; lastSlideSy = dragHoriz ? 0 : dragSign;
-    } else {
-      if (inNav) navDirty = true;
-      else { onWaitScreen = true; ringShownSec = 255; riderPrevF = -1; riderPrevZ = -2; catForce = true; }
-    }
-    renderPage(target);
-    needFlush = true; frameIsMap = false;
+    // musicA.184：不再"闪现"。改走零内存滑动：先把当前页重画一遍保证画布是完整的，
+    // 再交给 dragMove 按手指位移搬屏（导航时异步推屏换过画布，不重画会搬到旧帧）。
+    renderPage(page);
+    nbSliding = true; nbP = 0;
+    nbHoriz = dragHoriz; nbSign = dragSign;
+    nbMax = nbHoriz ? LCD_WIDTH : LCD_HEIGHT;
+    sliding = true; dragging = false;     // sliding 置位：主循环别在本帧再重画/推屏
+    needFlush = false; frameIsMap = false;
     return false;
   }
   if (!chordReady) {
@@ -641,12 +640,102 @@ void touchVectorToCanvas(float &dx, float &dy) {
   else if (screenRot == 3) { dx = -oy; dy = ox; }
 }
 
+// musicA.184：把画布整体平移 d 像素（>0 = 向右/向下），露出的部分填黑。
+// 圆屏四角本来不可见，按整行/整列搬就行，不需要圆形裁剪。
+void nbShift(int d) {
+  if (!d) return;
+  uint16_t *fb = gfx->getFramebuffer();
+  const int W = LCD_WIDTH, H = LCD_HEIGHT;
+  if (nbHoriz) {
+    if (d >= W || d <= -W) { memset(fb, 0, (size_t)W * H * 2); return; }
+    if (d > 0) {
+      for (int y = 0; y < H; y++) {
+        uint16_t *row = fb + (size_t)y * W;
+        memmove(row + d, row, (size_t)(W - d) * 2);
+        memset(row, 0, (size_t)d * 2);
+      }
+    } else {
+      const int k = -d;
+      for (int y = 0; y < H; y++) {
+        uint16_t *row = fb + (size_t)y * W;
+        memmove(row, row + k, (size_t)(W - k) * 2);
+        memset(row + (W - k), 0, (size_t)k * 2);
+      }
+    }
+  } else {
+    if (d >= H || d <= -H) { memset(fb, 0, (size_t)W * H * 2); return; }
+    if (d > 0) {
+      memmove(fb + (size_t)d * W, fb, (size_t)(H - d) * W * 2);
+      memset(fb, 0, (size_t)d * W * 2);
+    } else {
+      const int k = -d;
+      memmove(fb, fb + (size_t)k * W, (size_t)(H - k) * W * 2);
+      memset(fb + (size_t)(H - k) * W, 0, (size_t)k * W * 2);
+    }
+  }
+}
+
+// 跟手一帧：旧画面往新页进来的反方向退（dragSign>0 = 新页从左边进来）
+void nbPreview(int p) {
+  if (p > nbMax) p = nbMax;
+  if (p < 0) p = 0;
+  if (p < nbP) {                        // 往回拖：画布已被搬走，直接重画再重新滑
+    renderPage(page);
+    nbP = 0;
+  }
+  const int d = p - nbP;
+  if (!d) return;
+  nbShift(nbSign > 0 ? d : -d);
+  nbP = p;
+  flushSync();                          // 同步推：不能换画布，否则下一帧搬到的是旧内容
+  needFlush = false; frameIsMap = false;
+}
+
+// 新页面从拖进来的那一侧擦入：整帧已在画布上，只按竖条依次推
+void nbWipeIn() {
+  const int N = 6, W = LCD_WIDTH;
+  for (int i = 0; i < N; i++) {
+    const int x0 = i * W / N, x1 = (i + 1) * W / N;
+    const int x = (nbSign > 0) ? x0 : W - x1;
+    flushRect(x, 0, x1 - x0, LCD_HEIGHT);
+  }
+  needFlush = false; frameIsMap = false;
+}
+
+// 松手收尾：go = 换页，否则重画原页收回
+void nbFinish(bool go) {
+  nbSliding = false;
+  if (!go) {
+    sliding = false;
+    renderPage(page);
+    needFlush = true; frameIsMap = false;
+    return;
+  }
+  while (nbP < nbMax) {                 // 旧画面整块推出去（每步 ≤120 像素）
+    int step = nbMax - nbP;
+    if (step > 120) step = 120;
+    nbShift(nbSign > 0 ? step : -step);
+    nbP += step;
+    flushSync();
+  }
+  page = dragTarget;
+  pageAt = millis();
+  dragSwallow = true; dragSwallowAt = millis();
+  renderPage(page);
+  sliding = false;
+  nbWipeIn();
+}
+
 // 手指在拖：(dx, dy) = 从按下到现在的位移
 void dragMove(int dx, int dy, unsigned long now) {
   float vx = dx, vy = dy;
   touchVectorToCanvas(vx, vy);
   dx = (int)lroundf(vx); dy = (int)lroundf(vy);
   if (dragSwallow) return;                             // musicA.183：本次按住已换过页
+  if (nbSliding) {                                     // musicA.184：无缓冲跟手滑动
+    nbPreview((nbHoriz ? dx : dy) * nbSign);
+    return;
+  }
 
   // FO-225b：主题 7 的卡带内横拖判给卡组相位，不再换页。
   // touchY0 是芯片坐标，必须和点按一样换算成画布坐标（TOUCH_FLIP_Y 会上下镜像）。
@@ -688,7 +777,10 @@ void dragMove(int dx, int dy, unsigned long now) {
     if (page >= 1) dragTarget = 0;
     else if (dragHoriz) dragTarget = dragSign < 0 ? 1 : 2;  // 右滑=吧唧(page1) / 另一侧=音乐；天气页槽位已让给吧唧
     else dragTarget = dragSign < 0 ? 3 : 4;         // ui.6 主页：上划 G 值速度页，下划胎压页（原来上下滑都是天气）
-    if (!slidePrepare(dragTarget)) return;
+    if (!slidePrepare(dragTarget)) {                     // musicA.184：失败=进入无缓冲滑动
+      if (nbSliding) nbPreview((dragHoriz ? dx : dy) * dragSign);
+      return;
+    }
     dragging = true;
     dragP = 0; dragV = 0; dragT = now;
   }
@@ -702,6 +794,10 @@ void dragMove(int dx, int dy, unsigned long now) {
 
 // 松手：拖过 30% 或者往前甩出去 → 顺势滑完；否则弹回
 void dragEnd() {
+  if (nbSliding) {                                     // musicA.184：无缓冲滑动松手
+    nbFinish(nbP > nbMax * 3 / 10);
+    return;
+  }
   // FO-225b：卡组手势松手 → ease-out 按格吸附；不足一格回弹，并吃掉本次点按。
   if (cfGesture) {
     cfGesture = false;
@@ -728,6 +824,11 @@ void dragEnd() {
 
 // 来电等情况：直接放弃拖动
 void dragAbort() {
+  if (nbSliding) {                                     // musicA.184：被打断时把搬走的画面画回来
+    nbSliding = false; sliding = false;
+    renderPage(page);
+    needFlush = true; frameIsMap = false;
+  }
   // FO-225b：来电 / 电源菜单等中途打断时，卡组手势也要干净复位
   if (cfGesture || cfSnap) {
     cfGesture = false; cfSnap = false; cfPhase = 0.0f; cfSwallowTap = false;
@@ -785,7 +886,10 @@ void showPageAnimated(int target, int sx, int sy) {
   dragHoriz = sx != 0 || sy == 0;
   dragSign = dragHoriz ? (sx ? sx : 1) : sy;
   dragTarget = target;
-  if (!slidePrepare(target)) { page = target; renderPage(target); needFlush = true; return; }
+  if (!slidePrepare(target)) {                         // musicA.184：自动换页也走无缓冲滑动
+    if (nbSliding) { nbFinish(true); return; }
+    page = target; renderPage(target); needFlush = true; return;
+  }
   dragging = true;
   slideAnimate(0, dragHoriz ? LCD_WIDTH : LCD_HEIGHT, 420);
   slideCommit();

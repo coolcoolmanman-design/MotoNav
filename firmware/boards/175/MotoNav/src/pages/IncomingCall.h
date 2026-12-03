@@ -68,6 +68,7 @@ void touchPoll() {
     if (!touchDown) {
       touchDown = true;
       touchHoldAt = now;
+      dragSwallow = false;              // musicA.184：新手势一律不吞（旧版 300ms 内再划会整段失灵）
       touchX0 = touchX1 = x[0]; touchY0 = touchY1 = y[0];
       pendingEvt = "T,P," + String(x[0]) + "," + String(y[0]);
       if (!powerMenuOn && page == 2 && !callOn && !pairOn) { musicPressed = musicButtonAt(x[0], y[0]); musicDirty = true; }
