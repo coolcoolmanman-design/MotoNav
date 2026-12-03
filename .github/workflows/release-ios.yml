@@ -141,9 +141,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    # .159 队列实证：macos-26 与 macos-15（arm64）容量不足，"job was not acquired by
-    # Runner of type hosted even after multiple attempts" 自动取消。改走 intel 队列。
-    runs-on: macos-15-intel
+    # .159 队列实证：macos-26/macOS-15 arm64 曾容量不足；macos-15-intel 是 Xcode 16（无 iOS 26
+    # SDK），AppTheme 的 Liquid Glass / tabBarMinimizeBehavior 编不过，只能回 macos-26。
+    # 排队被取消的另一半根因是人工补派互相触发 concurrency cancel——已改 cancel-in-progress:false。
+    runs-on: macos-26
     timeout-minutes: 45
     permissions:
       contents: write
