@@ -55,6 +55,8 @@ void touchPoll() {
   // 又没有新的 INT），下面的早退会把它永远留着 —— 之后每一次拖动都被 dragAbort() 掉，
   // 表现为「导航结束后怎么划都不换页」。800ms 内没有落指就当它作废。
   if (touchEat && !touchDown && !touchIrq && now - touchEatAt > 800) touchEat = false;
+  // musicA.183：换页后要等手指真正离开（连续 300ms 没有触点）才解除手势吞并
+  if (dragSwallow && now - touchLastSeen > 300) dragSwallow = false;
   if (!touchIrq && !touchDown && !callOn) return;
   if (now - lastPoll < 12) return;
   lastPoll = now;

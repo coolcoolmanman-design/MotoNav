@@ -93,6 +93,8 @@ void invalidateInfographCache();   // FO-209：离开/换底图时丢 Infograph 
 void drawRingTicks();
 extern bool touchDown;             // IncomingCall.h（HomePage animateCat 提前引用）
 extern bool dragging;              // PageNavigation.h
+extern bool dragSwallow;           // musicA.183：换页提交后吞掉同一次按住的后续手势
+extern unsigned long dragSwallowAt;
 void drawPairScreen();
 static float frand(float a, float b);
 void startArriveFx(bool wp);

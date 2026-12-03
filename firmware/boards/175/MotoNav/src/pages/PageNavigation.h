@@ -431,6 +431,11 @@ static void drawMusicSpinFrame() {
 bool dragging = false;
 int dragTarget = 0, dragSign = 1;
 bool dragHoriz = true;
+// musicA.183 划页乱跳：导航中 PSRAM 分不到滑动缓冲时会走 slidePrepare 的"立即切页"分支，
+// 而手指仍按着，下一帧 dragMove 又从新页面算出反向目标 → 副页↔主页每帧互跳。
+// 这里在每次换页完成后置位，直到这次按住的手指真正离开才解除：一次按住只换一次页。
+bool dragSwallow = false;
+unsigned long dragSwallowAt = 0;
 float dragP = 0, dragV = 0;                 // 新页面已经进来多少像素；速度（像素/毫秒）
 unsigned long dragT = 0;
 
@@ -473,6 +478,7 @@ bool slidePrepare(int target) {
                   (int)page, target);
     sliding = false; dragging = false;
     page = target; pageAt = millis();
+    dragSwallow = true; dragSwallowAt = millis();
     if (target == 2) {
       onWaitScreen = false; musicDirty = true; pendingEvt = "T,M,Q";
     } else if (target == 1) {
@@ -578,6 +584,7 @@ void slideCommit() {
   sliding = false; dragging = false;
   page = dragTarget;
   pageAt = millis();
+  dragSwallow = true; dragSwallowAt = millis();
   memcpy(gfx->getFramebuffer(), slideNew, BYTES);
   needFlush = true; frameIsMap = false;
   if (page == 2) {
@@ -639,6 +646,7 @@ void dragMove(int dx, int dy, unsigned long now) {
   float vx = dx, vy = dy;
   touchVectorToCanvas(vx, vy);
   dx = (int)lroundf(vx); dy = (int)lroundf(vy);
+  if (dragSwallow) return;                             // musicA.183：本次按住已换过页
 
   // FO-225b：主题 7 的卡带内横拖判给卡组相位，不再换页。
   // touchY0 是芯片坐标，必须和点按一样换算成画布坐标（TOUCH_FLIP_Y 会上下镜像）。
