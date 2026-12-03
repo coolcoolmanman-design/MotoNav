@@ -97,7 +97,7 @@ struct NavLiveActivityWidget: Widget {
             .widgetURL(URL(string: "motonav://nav"))
         } dynamicIsland: { ctx in
             let s = ctx.state
-            DynamicIsland {
+            return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     Image(systemName: turnSymbol(s.dir))
                         .font(.system(size: 30, weight: .semibold))
