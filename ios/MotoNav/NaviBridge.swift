@@ -1403,14 +1403,16 @@ extension NaviBridge {
             var mc: UInt32 = 0
             if let reqs = protocol_copyMethodDescriptionList(proto, true, true, &mc) {
                 for i in 0..<Int(mc) {
-                    let n = String(cString: sel_getName(reqs[i].name))
+                    guard let sel = reqs[i].name else { continue }
+                    let n = String(cString: sel_getName(sel))
                     if n.lowercased().contains("light") || n.lowercased().contains("signal") { out.append("req:" + n) }
                 }
             }
             mc = 0
             if let opts = protocol_copyMethodDescriptionList(proto, false, true, &mc) {
                 for i in 0..<Int(mc) {
-                    let n = String(cString: sel_getName(opts[i].name))
+                    guard let sel = opts[i].name else { continue }
+                    let n = String(cString: sel_getName(sel))
                     if n.lowercased().contains("light") || n.lowercased().contains("signal") { out.append("opt:" + n) }
                 }
             }
