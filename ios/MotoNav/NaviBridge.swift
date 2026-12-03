@@ -1305,20 +1305,47 @@ extension NaviBridge {
         CrossImageSender.send(img)
     }
 
-    /// 疑似灯态回调。SDK 若真有这个 selector 才会被调到；没有就是死代码，不影响任何逻辑。
-    @objc(driveManager:updateTrafficLights:)
-    func mnTrafficLights(_ m: AMapNaviDriveManager, lights: NSArray?) {
-        guard let lights = lights, lights.count > 0 else { return }
-        let desc = lights.map { obj -> String in
-            let mirror = Mirror(reflecting: obj)
-            let fields = mirror.children.compactMap { child -> String? in
-                guard let label = child.label else { return nil }
-                return "\(label)=\(child.value)"
+    /// 真实灯态回调：SDK 二进制里的 selector 是 driveManager:updateSignalLights:，
+    /// 参数是 AMapNaviSignalLight 数组（不是之前猜的 updateTrafficLights）。
+    /// 最小验证：收到就把对象全部字段（KVC + Mirror）落盘并显示在调试卡，确认有没有倒计时。
+    @objc(driveManager:updateSignalLights:)
+    func mnSignalLights(_ m: AMapNaviDriveManager, lights: NSArray?) {
+        let ts = DateFormatter(); ts.dateFormat = "HH:mm:ss"
+        let count = lights?.count ?? 0
+        var lines: [String] = ["[\(ts.string(from: Date()))] callback count=\(count)"]
+        if let lights = lights {
+            for (idx, obj) in lights.enumerated() {
+                var fields: [String] = []
+                // KVC 优先：OC 属性（countDown/lightStatus/remainTime 等）走这里
+                let mirror = Mirror(reflecting: obj)
+                let names = mirror.children.compactMap { $0.label } + ["countDown", "lightStatus", "remainTime",
+                    "status", "lightType", "distance", "dist", "remainDistance", "trafficLightStatus",
+                    "signalStatus", "countdown", "roadName", "id", "lightId"]
+                for name in Array(Set(names)).sorted() {
+                    var val: Any?
+                    if let v = mirror.children.first(where: { $0.label == name })?.value { val = v }
+                    else { val = (obj as AnyObject).value(forKey: name) }
+                    if let v = val { fields.append("\(name)=\(v)") }
+                }
+                lines.append("  [\(idx)] \(type(of: obj)): \(fields.joined(separator: ","))")
             }
-            return fields.isEmpty ? String(describing: type(of: obj)) : fields.joined(separator: ",")
-        }.joined(separator: " / ")
-        crossDebug = "灯态 " + desc
-        print("[TrafficLight] " + desc)
+        }
+        let text = lines.joined(separator: "\n")
+        crossDebug = "灯态 \(count)条 " + (lines.dropFirst().first ?? "")
+        print("[SignalLight] " + text)
+        appendSignalProbe(text)
+    }
+
+    /// 追加写 signal-probe.txt（观测回调时间序列；失败不影响导航）
+    private func appendSignalProbe(_ text: String) {
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let f = base.appendingPathComponent("signal-probe.txt")
+        let stamp = "--- \(text) ---\n"
+        if let old = try? String(contentsOf: f, encoding: .utf8) {
+            try? (old + stamp).write(to: f, atomically: true, encoding: .utf8)
+        } else {
+            try? stamp.write(to: f, atomically: true, encoding: .utf8)
+        }
     }
 
     private static func hasAlpha(_ image: UIImage) -> Bool {
@@ -1367,10 +1394,25 @@ extension NaviBridge {
         }
         if let proto = objc_getProtocol("AMapNaviDriveDataRepresentable") {
             for sel in ["driveManager:updateTrafficLights:", "driveManager:updateTrafficLight:",
-                        "driveManager:updateSignalLights:"] {
+                        "driveManager:updateSignalLights:", "driveManager:updateSignalLight:"] {
                 let opt = protocol_getMethodDescription(proto, NSSelectorFromString(sel), false, true).name != nil
                 let req = protocol_getMethodDescription(proto, NSSelectorFromString(sel), true, true).name != nil
                 out.append("\(sel)(\(opt ? "opt存在" : "opt无")/\(req ? "req存在" : "req无"))")
+            }
+            // 列全协议里含 light/signal 的方法，避免猜错 selector
+            var mc: UInt32 = 0
+            if let reqs = protocol_copyMethodDescriptionList(proto, true, true, &mc) {
+                for i in 0..<Int(mc) {
+                    let n = String(cString: sel_getName(reqs[i].name))
+                    if n.lowercased().contains("light") || n.lowercased().contains("signal") { out.append("req:" + n) }
+                }
+            }
+            mc = 0
+            if let opts = protocol_copyMethodDescriptionList(proto, false, true, &mc) {
+                for i in 0..<Int(mc) {
+                    let n = String(cString: sel_getName(opts[i].name))
+                    if n.lowercased().contains("light") || n.lowercased().contains("signal") { out.append("opt:" + n) }
+                }
             }
         }
         apiProbe = out.joined(separator: " | ")

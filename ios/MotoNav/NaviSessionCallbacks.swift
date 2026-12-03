@@ -143,10 +143,10 @@ final class NaviSessionCallbacks: NSObject {
         deliver { bridge in bridge.mnCrossHide(m) }
     }
 
-    // 疑似灯态回调：如果 SDK 里真有这个 selector，收到就能直接拿到倒计时（探测用，没有也不会有副作用）
-    @objc(driveManager:updateTrafficLights:)
-    func mnTrafficLights(_ m: AMapNaviDriveManager, lights: NSArray?) {
-        deliver { bridge in bridge.mnTrafficLights(m, lights: lights) }
+    // 真实灯态回调：SDK 二进制里确认 selector 是 driveManager:updateSignalLights:
+    @objc(driveManager:updateSignalLights:)
+    func mnSignalLights(_ m: AMapNaviDriveManager, lights: NSArray?) {
+        deliver { bridge in bridge.mnSignalLights(m, lights: lights) }
     }
 #endif
 }
