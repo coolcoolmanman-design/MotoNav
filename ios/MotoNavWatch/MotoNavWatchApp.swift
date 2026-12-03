@@ -1,0 +1,67 @@
+import SwiftUI
+
+@main
+struct MotoNavWatchApp: App {
+    @StateObject private var model = WatchNaviModel.shared
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(model)
+                .onAppear {
+                    model.activate()
+                    RuntimeKeeper.shared.start()
+                }
+        }
+    }
+}
+
+/// 三种状态：导航中 / 已到达 / 待机。整屏黑底，只有箭头和距离会亮。
+struct RootView: View {
+    @EnvironmentObject private var model: WatchNaviModel
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            switch model.state {
+            case "nav":
+                NaviWatchView(dir: model.dir, dist: model.dist, road: model.road)
+            case "arrive":
+                ArrivedView()
+            default:
+                IdleView()
+            }
+        }
+    }
+}
+
+private struct IdleView: View {
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "location.north.line")
+                .font(.system(size: 40, weight: .regular))
+                .foregroundStyle(Color(white: 0.45))
+            Text("MotoNav")
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .foregroundStyle(Color(white: 0.85))
+            Text("手机开始导航后显示")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(white: 0.5))
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 12)
+    }
+}
+
+private struct ArrivedView: View {
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 52, weight: .regular))
+                .foregroundStyle(Color(red: 0.29, green: 0.87, blue: 0.62))
+            Text("已到达")
+                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+        }
+    }
+}

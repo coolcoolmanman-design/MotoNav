@@ -2,6 +2,7 @@ import Foundation
 import ObjectiveC
 import CoreLocation
 import UIKit
+import WatchConnectivity
 
 /// 版本：跟随 App 版本（见 Config.swift）
 ///
@@ -38,6 +39,8 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published var uiDist = -1
     @Published var uiSpeed = 0
     @Published var uiRoad = ""
+    /// 手表端用：当前路段序号（同一方向连续两次转弯也能分开提醒）
+    private var curSeg = -1
     @Published var uiSuggestMin = 0                 // 更快路线能省几分钟（0 = 没有）
     @Published var uiRemainM = 0                    // iOS v0.6 剩余里程（米）、剩余时间（秒），首页显示
     @Published var uiRemainS = 0
@@ -446,6 +449,8 @@ final class NaviBridge: NSObject, ObservableObject {
         emulating = false
         info = text
         shownDir = ""; shownDist = -1
+        WatchNavBridge.shared.push(dir: "", dist: -1, road: "", seg: -1,
+                                   state: arrived ? "arrive" : "idle", force: true)
         clearSuggest()
         // ui.5：会话结束先丢掉导航瞬时帧的缓存/队列，再发行程统计与结束帧。
         // 顺序不能反：#O 也属瞬时帧，清完再发才不会被自己丢掉。
@@ -509,6 +514,8 @@ final class NaviBridge: NSObject, ObservableObject {
         // 值不变不写 @Published，避免 5Hz 推算空触发整页 SwiftUI 刷新
         if uiDir != dir { uiDir = dir }
         if uiDist != d { uiDist = d }
+        WatchNavBridge.shared.push(dir: dir, dist: d, road: uiRoad, seg: curSeg,
+                                   state: dir == "A" ? "arrive" : "nav")
         // Reserve wire A,0 for a real terminal callback, even when prediction reaches zero.
         let wireDir = ArrivalPolicy.wireDirection(dir)
         send(curAngle != nil ? "\(wireDir),\(d),\(curAngle!)" : "\(wireDir),\(d)")
@@ -1117,6 +1124,7 @@ extension NaviBridge {
         let icon = n.iconType.rawValue
         let dir = NaviBridge.iconToDir(icon)
         let step = n.currentSegmentIndex
+        curSeg = step
         curDir = dir
         // 路线变化（新规划、偏航重算）时把整条路线连同红绿灯发给小地图
         if let r = manager.naviRoute {
@@ -1363,4 +1371,43 @@ extension NaviBridge {
             try? apiProbe.data(using: .utf8)?.write(to: base.appendingPathComponent("signal-probe.txt"))
         }
     }
+}
+
+
+// MARK: - Apple Watch 联动
+
+/// 手机侧只做搬运：导航状态每秒一帧推进手表，箭头与震动都在表上本地跑。
+/// 用 applicationContext 而不是 sendMessage —— 手机锁屏/后台时也能送达，
+/// 手表错过中间帧也总能拿到最新一帧。
+final class WatchNavBridge: NSObject, WCSessionDelegate {
+    static let shared = WatchNavBridge()
+
+    private var session: WCSession?
+    private var lastAt = Date.distantPast
+    private var lastKey = ""
+
+    func start() {
+        guard session == nil, WCSession.isSupported() else { return }
+        let s = WCSession.default
+        s.delegate = self
+        s.activate()
+        session = s
+    }
+
+    func push(dir: String, dist: Int, road: String, seg: Int, state: String, force: Bool = false) {
+        if session == nil { start() }
+        guard let s = session, s.activationState == .activated, s.isPaired else { return }
+        let now = Date()
+        let key = "\(state)|\(dir)|\(seg)"
+        // 一秒一帧；换方向、换路口、进出导航立即发
+        guard force || key != lastKey || now.timeIntervalSince(lastAt) >= 1.0 else { return }
+        lastAt = now
+        lastKey = key
+        let payload: [String: Any] = ["state": state, "dir": dir, "dist": dist, "road": road, "seg": seg]
+        try? s.updateApplicationContext(payload)
+    }
+
+    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {}
+    func sessionDidBecomeInactive(_ session: WCSession) {}
+    func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 }

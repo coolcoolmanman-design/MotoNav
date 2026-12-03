@@ -1,0 +1,255 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1000000000000000000000A1 /* MotoNavWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B1 /* MotoNavWatchApp.swift */; };
+		1000000000000000000000A2 /* NaviWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B2 /* NaviWatchView.swift */; };
+		1000000000000000000000A3 /* WatchNaviModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B3 /* WatchNaviModel.swift */; };
+		1000000000000000000000A4 /* RuntimeKeeper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000B4 /* RuntimeKeeper.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		2000000000000000000000B1 /* MotoNavWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotoNavWatchApp.swift; sourceTree = "<group>"; };
+		2000000000000000000000B2 /* NaviWatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NaviWatchView.swift; sourceTree = "<group>"; };
+		2000000000000000000000B3 /* WatchNaviModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchNaviModel.swift; sourceTree = "<group>"; };
+		2000000000000000000000B4 /* RuntimeKeeper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuntimeKeeper.swift; sourceTree = "<group>"; };
+		2000000000000000000000B5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		2000000000000000000000BF /* MotoNavWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MotoNavWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5000000000000000000000E2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3000000000000000000000C1 = {
+			isa = PBXGroup;
+			children = (
+				3000000000000000000000C2 /* MotoNavWatch */,
+				3000000000000000000000C3 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3000000000000000000000C2 /* MotoNavWatch */ = {
+			isa = PBXGroup;
+			children = (
+				2000000000000000000000B1 /* MotoNavWatchApp.swift */,
+				2000000000000000000000B2 /* NaviWatchView.swift */,
+				2000000000000000000000B3 /* WatchNaviModel.swift */,
+				2000000000000000000000B4 /* RuntimeKeeper.swift */,
+				2000000000000000000000B5 /* Info.plist */,
+			);
+			path = MotoNavWatch;
+			sourceTree = "<group>";
+		};
+		3000000000000000000000C3 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				2000000000000000000000BF /* MotoNavWatch.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		4000000000000000000000D1 /* MotoNavWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6000000000000000000000F1 /* Build configuration list for PBXNativeTarget "MotoNavWatch" */;
+			buildPhases = (
+				5000000000000000000000E1 /* Sources */,
+				5000000000000000000000E2 /* Frameworks */,
+				5000000000000000000000E3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MotoNavWatch;
+			productName = MotoNavWatch;
+			productReference = 2000000000000000000000BF /* MotoNavWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		4000000000000000000000D2 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					4000000000000000000000D1 = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = 6000000000000000000000F2 /* Build configuration list for PBXProject "MotoNavWatch" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 3000000000000000000000C1;
+			productRefGroup = 3000000000000000000000C3 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				4000000000000000000000D1 /* MotoNavWatch */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		5000000000000000000000E3 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		5000000000000000000000E1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1000000000000000000000A1 /* MotoNavWatchApp.swift in Sources */,
+				1000000000000000000000A2 /* NaviWatchView.swift in Sources */,
+				1000000000000000000000A3 /* WatchNaviModel.swift in Sources */,
+				1000000000000000000000A4 /* RuntimeKeeper.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		700000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MotoNavWatch/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Debug;
+		};
+		700000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MotoNavWatch/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.watchkitapp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Release;
+		};
+		700000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = watchos;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Debug;
+		};
+		700000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = watchos;
+				SUPPORTED_PLATFORMS = "watchos watchsimulator";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				VALIDATE_PRODUCT = YES;
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		6000000000000000000000F1 /* Build configuration list for PBXNativeTarget "MotoNavWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				700000000000000000000001 /* Debug */,
+				700000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		6000000000000000000000F2 /* Build configuration list for PBXProject "MotoNavWatch" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				700000000000000000000003 /* Debug */,
+				700000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 4000000000000000000000D2 /* Project object */;
+}
