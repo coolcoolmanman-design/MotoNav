@@ -1,6 +1,9 @@
 # MotoNav iOS 版（版本见 MotoNav/Config.swift）
 # 高德导航（自带 3D 地图）+ 高德搜索
 platform :ios, '15.0'
+# ios/ 目录下现在有两个 xcodeproj（主 App + 独立 watchOS 工程），
+# 不指定的话 CocoaPods 会报 "Could not automatically select an Xcode project"。
+project 'MotoNav.xcodeproj'
 
 target 'MotoNav' do
   use_frameworks!
