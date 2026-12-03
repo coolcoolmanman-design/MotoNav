@@ -1457,6 +1457,7 @@ struct ContentView: View {
                 \(navi.laneRaw)
                 电子眼：\(navi.camRaw)
                 路口图：\(navi.crossDebug)
+                GPS诊断：\(navi.gpsDebug)
                 灯态API：\(navi.apiProbe)
                 巡航：\(navi.cruiseRaw)
                 \(navi.extraInfo)

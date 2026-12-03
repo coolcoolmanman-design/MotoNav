@@ -150,6 +150,24 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         lm.startUpdatingLocation()
     }
 
+    /// GPS 诊断：权限、精度档、最后一帧的位置和新鲜度。
+    var debugStatus: String {
+        let st: String
+        switch CLLocationManager.authorizationStatus() {
+        case .notDetermined: st = "未授权"
+        case .denied: st = "已拒绝"
+        case .restricted: st = "受限"
+        case .authorizedWhenInUse: st = "使用期间"
+        case .authorizedAlways: st = "始终"
+        @unknown default: st = "?"
+        }
+        if let c = location {
+            let age = Int(Date().timeIntervalSince(c.timestamp))
+            return "权限\(st) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) spd=\(String(format: "%.1f", max(0, c.speed)))"
+        }
+        return "权限\(st) 还没有任何定位帧"
+    }
+
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         location = locations.last
         if let l = locations.last { RideRecorder.shared.fix(l); WebMotorSession.shared.onFix(l) }

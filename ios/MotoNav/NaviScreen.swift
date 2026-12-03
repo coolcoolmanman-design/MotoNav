@@ -241,6 +241,15 @@ struct NaviScreen: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
+                    HStack(spacing: 4) {
+                        Image(systemName: "location.fill").font(.caption2.weight(.bold))
+                        Text("GPS").font(.caption.weight(.semibold))
+                        Spacer()
+                        Text(navi.gpsDebug)
+                            .font(.caption2.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                     .foregroundColor(AppTheme.hudSub)
                 }
                 .buttonStyle(.plain)
