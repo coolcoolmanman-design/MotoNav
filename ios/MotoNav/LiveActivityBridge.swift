@@ -17,7 +17,7 @@ struct NavAttributes: ActivityAttributes {
     }
 }
 
-@available(iOS 16.1, *)
+@available(iOS 16.2, *)
 private final class NavLiveActivityCore {
     static let shared = NavLiveActivityCore()
     private var activity: Activity<NavAttributes>?
@@ -63,7 +63,7 @@ private final class NavLiveActivityCore {
 enum NavLiveActivityBridge {
     static func update(dir: String, dist: Int, road: String, remainM: Int,
                        eta: Int, speed: Int, state: String) {
-        guard #available(iOS 16.1, *) else { return }
+        guard #available(iOS 16.2, *) else { return }
         NavLiveActivityCore.shared.update(dir: dir, dist: dist, road: road,
                                           remainM: remainM, eta: eta, speed: speed, state: state)
     }
