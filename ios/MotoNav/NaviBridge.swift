@@ -953,9 +953,13 @@ final class NaviBridge: NSObject, ObservableObject {
     /// 手机 GPS 的 CLLocation.speed 才是用户在手机上看到的那个数（网页路线模式一直用的就是它）。
     /// 定位过期 / 无有效速度时返回 nil，由调用方退回高德值。
     static func phoneGpsKmh() -> Int? {
-        guard let c = LocationService.shared.location, c.speed >= 0,
+        guard let c = LocationService.shared.location,
               abs(c.timestamp.timeIntervalSinceNow) < 8 else { return nil }
-        return Int((c.speed * 3.6).rounded())
+        // .160：CLLocation.speed 真机返回 -1（无效）时，用手机 GPS 位移推速兜底。
+        // 之前 guard c.speed >= 0 直接 return nil，再退回高德恒 0 的速度 = 全程 0。
+        if c.speed >= 0 { return Int((c.speed * 3.6).rounded()) }
+        let derived = LocationService.shared.derivedSpeedKmh
+        return derived >= 0 ? derived : nil
     }
 
     /// 巡航时的手机定位（WGS-84）→ 小地图位置、车速、测速牌跟踪
@@ -1202,7 +1206,15 @@ extension NaviBridge {
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
         let coord = l.coordinate.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "nil"
-        gpsLog("naviSpd=\(naviKmh) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(l.heading)) | " + LocationService.shared.debugStatus)
+        // .160 坐标交叉校验：手机 WGS-84 转 GCJ-02 后与高德导航坐标对比，
+        // 偏差 >200m 说明其中一路定位源在漂（正常应 <50m）。
+        var cross = "高德↔手机=无手机坐标"
+        if let pc = LocationService.shared.location, let nc = l.coordinate {
+            let g = MapGeo.wgsToGcj(pc.coordinate.latitude, pc.coordinate.longitude)
+            let delta = Self.distM(Double(nc.latitude), Double(nc.longitude), g.lat, g.lng)
+            cross = String(format: "高德↔手机=%.0fm", delta)
+        }
+        gpsLog("naviSpd=\(naviKmh) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(l.heading)) \(cross) | " + LocationService.shared.debugStatus)
         lastLocAt = Date()
         if let c = l.coordinate {
             myLat = Double(c.latitude); myLng = Double(c.longitude)

@@ -129,6 +129,14 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private let lm = CLLocationManager()
     @Published var location: CLLocation?
 
+    // .160 速度兜底：CLLocation.speed 在真机导航中可能是 -1（无效），
+    // 诊断里的 max(0, speed) 会把它伪装成 0.0，导航就永远显示 0。
+    // 用手机 GPS 相邻定点位移反推，窗口 0.7~3s、精度 <=60m、位移 >=2m，
+    // 且只在 1Hz 低频锚点上算，避免 .153 那种每帧抖动。
+    private var speedAnchor: CLLocation?
+    private(set) var derivedSpeedKmh = -1    // -1 = 没有有效位移样本
+    private var lastFixAt = Date.distantPast
+
     override init() {
         super.init()
         lm.delegate = self
@@ -163,14 +171,34 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         }
         if let c = location {
             let age = Int(Date().timeIntervalSince(c.timestamp))
-            return "权限\(st) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) spd=\(String(format: "%.1f", max(0, c.speed)))"
+            let raw = String(format: "%.1f", c.speed)
+            let rawText = c.speed < 0 ? "无效" : raw
+            return "权限\(st) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) 原始spd=\(rawText) 位移推速=\(derivedSpeedKmh < 0 ? "无" : "\(derivedSpeedKmh)")"
         }
         return "权限\(st) 还没有任何定位帧"
     }
 
+    /// .160：用手机 GPS 位移反推车速（km/h）。低速锚点 0.7~3s，
+    /// 精度 >60m 或位移 <2m 不计，避免静止抖动变成速度。
+    private func updateDerivedSpeed(_ c: CLLocation) {
+        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 60 else { return }
+        let now = c.timestamp
+        guard let a = speedAnchor else { speedAnchor = c; return }
+        let dt = now.timeIntervalSince(a.timestamp)
+        guard dt >= 0.7 else { return }               // 1Hz 更新，只取低频锚点
+        speedAnchor = c
+        if dt > 3.0 { derivedSpeedKmh = -1; return }   // 太久没帧 = 断流，不给旧速度
+        let d = c.distance(from: a)
+        guard d >= 2.0 else { derivedSpeedKmh = 0; return }
+        derivedSpeedKmh = min(300, Int((d / dt * 3.6).rounded()))
+    }
+
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         location = locations.last
-        if let l = locations.last { RideRecorder.shared.fix(l); WebMotorSession.shared.onFix(l) }
+        if let l = locations.last {
+            updateDerivedSpeed(l)
+            RideRecorder.shared.fix(l); WebMotorSession.shared.onFix(l)
+        }
         if NaviBridge.shared.cruising, let l = locations.last { NaviBridge.shared.onCruiseLocation(l) }
     }
 
