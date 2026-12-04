@@ -14,6 +14,7 @@ struct NavActivityAttributes: ActivityAttributes {
         var remainM: Int     // 全程剩余（米）
         var eta: String      // 预计到达 HH:mm
         var speed: Int       // 车速 km/h
+        var tp: String       // 胎压「前/后」bar，-- 表示无读数
     }
 }
 
@@ -76,6 +77,7 @@ private func bottomRow(_ s: NavActivityAttributes.ContentState) -> some View {
     }
     if !s.eta.isEmpty { items.append("\(s.eta) 到达") }
     if s.speed > 0 { items.append("\(s.speed) km/h") }
+    if !s.tp.isEmpty, s.tp != "--/--" { items.append("胎压 \(s.tp) bar") }
     return Text(items.joined(separator: " · "))
         .font(.system(size: 11, weight: .medium, design: .rounded))
         .foregroundStyle(Color(white: 0.72))

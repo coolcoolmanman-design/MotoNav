@@ -1467,6 +1467,11 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
     private var session: WCSession?
     private var lastAt = Date.distantPast
     private var lastKey = ""
+    /// 上一次发出的完整载荷：胎压单独推送时要在它基础上合并，避免把导航字段冲掉
+    /// （updateApplicationContext 是全量覆盖语义）。
+    private var lastPayload: [String: Any] = ["state": "idle"]
+    private var tpTimer: Timer?
+    private var lastTpKey = ""
 
     func start() {
         guard session == nil, WCSession.isSupported() else { return }
@@ -1474,6 +1479,41 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
         s.delegate = self
         s.activate()
         session = s
+        startTpTimer()
+    }
+
+    /// 胎压不是导航事件，导航中拿帧顺带发；停车待机时靠这个 30s 轮询补发。
+    private func startTpTimer() {
+        guard tpTimer == nil else { return }
+        tpTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.pushTpmsIfNeeded()
+        }
+    }
+
+    /// 前/后轮读数：kPa、温度、低压阈值、数据年龄（秒，-1 = 从没收到）。
+    private func tpFields() -> [String: Any] {
+        let t = TpmsManager.shared
+        let age = t.lastAdvAt.map { max(0, Int(Date().timeIntervalSince($0))) } ?? -1
+        return ["tpF": t.front?.kpa ?? -1,
+                "tpR": t.rear?.kpa ?? -1,
+                "tpTF": t.front?.tempC ?? -99,
+                "tpTR": t.rear?.tempC ?? -99,
+                "tpLow": t.lowKpa,
+                "tpAge": age]
+    }
+
+    /// 待机/导航都跑：读数变了、或从「新鲜」跨到「过期」才真发，避免 30s 无谓唤醒手表。
+    private func pushTpmsIfNeeded() {
+        guard let s = session, s.activationState == .activated, s.isPaired else { return }
+        let f = tpFields()
+        let fresh = (f["tpAge"] as? Int ?? -1)
+        let key = "\(f["tpF"] ?? -1)|\(f["tpR"] ?? -1)|\(fresh < 0 ? "none" : (fresh < 60 ? "ok" : "stale"))"
+        guard key != lastTpKey else { return }
+        lastTpKey = key
+        var payload = lastPayload
+        payload.merge(f) { _, new in new }
+        lastPayload = payload
+        try? s.updateApplicationContext(payload)
     }
 
     func push(dir: String, dist: Int, road: String, seg: Int, state: String,
@@ -1487,9 +1527,12 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
         guard force || key != lastKey || now.timeIntervalSince(lastAt) >= 1.0 else { return }
         lastAt = now
         lastKey = key
-        let payload: [String: Any] = ["state": state, "dir": dir, "dist": dist, "road": road, "seg": seg,
+        var payload: [String: Any] = ["state": state, "dir": dir, "dist": dist, "road": road, "seg": seg,
                                       "angle": angle, "remainM": remainM, "eta": eta,
                                       "speed": speed, "lights": lights]
+        payload.merge(tpFields()) { _, new in new }
+        lastPayload = payload
+        lastTpKey = ""     // 导航帧已经把胎压带上了，下一次轮询重新判断
         try? s.updateApplicationContext(payload)
     }
 

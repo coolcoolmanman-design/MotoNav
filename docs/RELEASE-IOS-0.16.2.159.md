@@ -1,8 +1,8 @@
 # MotoNav iOS 0.16.2.159
 
-## 课题：Watch 中成本三项功能合并交付
+## 课题：Watch 中成本功能（三项 + 胎压）合并交付
 
-本版一次交付三项之前预览确认的中成本扩展，全部围绕"抬腕即得、不用掏手机"：
+本版一次交付之前预览确认的中成本扩展，全部围绕"抬腕即得、不用掏手机"；并新增**胎压上手表**：
 
 ### 1. 箭头平滑旋转（Watch）
 - 主屏大箭头从离散方向图标改为按真实转角连续旋转（`angle` 已在手表数据里，之前只用于震动）。
@@ -23,10 +23,20 @@
 - 主 app `LiveActivityBridge.swift`：导航开始 request、1Hz 节流 update、结束/到达 immediate end；`NSSupportsLiveActivities` 已开。
 - 不需要额外手表端开发——锁屏活动自动出现在手表 Smart Stack。
 
+### 4. 胎压上手表 / 锁屏（新增）
+- 手机 `TpmsManager` 的前/后轮读数经 `WatchNavBridge` 一并推送：`tpF/tpR`(kPa)、`tpTF/tpTR`(°C)、`tpLow`(低压阈值)、`tpAge`(秒)。
+- 推送策略：导航中随帧带上；**待机时另起 30s 轮询**，只在读数变化或「新鲜↔过期」翻转时才真发（`updateApplicationContext` 是全量覆盖，故用 `lastPayload` 合并，避免冲掉导航字段）。
+- 手表：信息条轮播新增一档「胎压 2.3 / 2.5 bar」；任一轮低于阈值时信息条**钉住红色报警文案并震一次**（恢复后可再次提醒），不再轮播；待机页也常显胎压。
+- 表盘 Complication：待机（无导航）时改显示胎压（Circular/Rectangular/Inline），导航中仍优先路口信息。
+- Live Activity：锁屏卡底部与灵动岛展开态信息行加「胎压 2.3 / 2.5 bar」；超过 5 分钟无更新显示 `--`。
+- 数据陈旧判定 5 分钟（气嘴正常 30s~1min 一帧）。
+
 ### 验证步骤
 1. 手机开始导航 → 锁屏看灵动岛/锁屏卡；展开看完整信息；导航结束自动收起。
 2. 长按表盘 → 选模块化表盘 → 编辑 → 划到 complications → 加 MotoNav → 抬腕看箭头+距离。
 3. Watch 导航中观察箭头随实际转角连续转动。
+4. 胎压：确保手机 App 已配对气嘴并在收数据 → 手表信息条 2.5s 轮播里应出现「胎压 2.3 / 2.5 bar」；待机页也显示；给前轮放点气（或把阈值调高到当前值以上）验证红色报警 + 一次震动。
+5. 表盘待机（不导航）时，Complication 应显示胎压而不是上一次路口。
 
 ### 改动文件
 - Watch：`NaviWatchView.swift`（旋转）、`WatchComplication.swift`（新）、`WatchNaviModel.swift`（快照推送）、`Info.plist`（ClockKit 键）、手表 pbxproj（新源文件）。

@@ -27,7 +27,10 @@ struct RootView: View {
             case "nav":
                 NaviWatchView(dir: model.dir, dist: model.dist, road: model.road,
                               angle: model.angle, remainM: model.remainM, eta: model.eta,
-                              speed: model.speed, lights: model.lights)
+                              speed: model.speed, lights: model.lights,
+                              tpText: model.tpText,
+                              tpLow: model.tpFrontLow || model.tpRearLow,
+                              tpValid: model.tpAnyValid)
             case "arrive":
                 ArrivedView()
             default:
@@ -38,6 +41,8 @@ struct RootView: View {
 }
 
 private struct IdleView: View {
+    @EnvironmentObject private var model: WatchNaviModel
+
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: "location.north.line")
@@ -50,6 +55,17 @@ private struct IdleView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(Color(white: 0.5))
                 .multilineTextAlignment(.center)
+
+            // 胎压：待机也能抬腕看一眼（手机轮询 30s 补发，导航中随帧带上）。
+            if model.tpAnyValid {
+                let low = model.tpFrontLow || model.tpRearLow
+                Text("\(low ? "⚠ " : "")胎压 \(model.tpText) bar")
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .foregroundStyle(low ? Color(red: 1.0, green: 0.36, blue: 0.31)
+                                         : Color(red: 0.24, green: 0.86, blue: 0.52))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
 
             Button {
                 WatchNaviModel.shared.testHaptic()

@@ -15,6 +15,9 @@ final class ComplicationProvider: NSObject, CLKComplicationDataSource {
         var dist = -1
         var road = ""
         var angle = 0
+        /// 导航中为 true；待机时表盘该显示胎压而不是旧路口
+        var nav = false
+        var tp: String? = nil
     }
 
     private var snap: Snap {
@@ -25,22 +28,29 @@ final class ComplicationProvider: NSObject, CLKComplicationDataSource {
         s.dist = (d["dist"] as? NSNumber)?.intValue ?? -1
         s.road = (d["road"] as? String) ?? ""
         s.angle = (d["angle"] as? NSNumber)?.intValue ?? 0
+        s.nav = (d["nav"] as? NSNumber)?.boolValue ?? false
+        s.tp = d["tp"] as? String
         return s
     }
 
     // MARK: - 快照写入 + 时间线刷新（由 WatchNaviModel 调）
 
-    static func storeSnapshot(dir: String, dist: Int, road: String, angle: Int) {
-        UserDefaults.standard.set(["dir": dir, "dist": dist, "road": road, "angle": angle],
-                                  forKey: snapshotKey)
+    static func storeSnapshot(dir: String, dist: Int, road: String, angle: Int,
+                              nav: Bool, tp: String?) {
+        var d: [String: Any] = ["dir": dir, "dist": dist, "road": road, "angle": angle,
+                                "nav": nav]
+        if let tp = tp { d["tp"] = tp }
+        UserDefaults.standard.set(d, forKey: snapshotKey)
     }
 
     enum ComplicationSync {
         private static var lastReload = Date.distantPast
 
         /// 每帧存快照；时间线刷新限流到 5 秒一次（距离变化超过 50 米立即刷）。
-        static func push(dir: String, dist: Int, road: String, angle: Int, force: Bool = false) {
-            ComplicationProvider.storeSnapshot(dir: dir, dist: dist, road: road, angle: angle)
+        static func push(dir: String, dist: Int, road: String, angle: Int,
+                         nav: Bool = true, tp: String? = nil, force: Bool = false) {
+            ComplicationProvider.storeSnapshot(dir: dir, dist: dist, road: road, angle: angle,
+                                               nav: nav, tp: tp)
             let now = Date()
             guard force || now.timeIntervalSince(lastReload) >= 5.0 else { return }
             lastReload = now
@@ -76,13 +86,25 @@ final class ComplicationProvider: NSObject, CLKComplicationDataSource {
 
     private static func template(for family: CLKComplicationFamily, snap s: Snap) -> CLKComplicationTemplate? {
         let distText = amount(s.dist)
+        // 待机（没有导航）+ 有胎压读数时，表盘改显示胎压，别停在最后一次路口。
+        let tpText = s.tp.map { "\($0)" }
+        let showTp = !s.nav && (tpText?.isEmpty == false)
         switch family {
         case .accessoryCircular:
+            if showTp, let tp = tpText {
+                return CLKComplicationTemplateCircularSmallSimpleText(
+                    textProvider: CLKSimpleTextProvider(text: tp))
+            }
             guard let img = arrowImage(s.dir) else { return nil }
             return CLKComplicationTemplateCircularSmallStackImage(
                 topLineImageProvider: CLKImageProvider(oneLineImage: img),
                 bottomLineTextProvider: CLKSimpleTextProvider(text: distText))
         case .accessoryRectangular:
+            if showTp, let tp = tpText {
+                return CLKComplicationTemplateRectangularSmallStackLine1Line2(
+                    line1TextProvider: CLKSimpleTextProvider(text: "胎压 \(tp)"),
+                    line2TextProvider: CLKSimpleTextProvider(text: "bar · 前/后"))
+            }
             let arrow = s.dir == "S" ? "↑" : (s.dir == "L" ? "↰" : (s.dir == "R" ? "↱" : (s.dir == "U" ? "⤸" : "⇗")))
             return CLKComplicationTemplateRectangularSmallStackLine1Line2(
                 line1TextProvider: CLKSimpleTextProvider(text: "\(arrow) \(distText)"),
@@ -91,12 +113,13 @@ final class ComplicationProvider: NSObject, CLKComplicationDataSource {
             guard let img = arrowImage(s.dir) else { return nil }
             return CLKComplicationTemplateCornerCircularImage(
                 imageProvider: CLKFullColorImageProvider(fullColorImage: img),
-                textProvider: CLKSimpleTextProvider(text: distText))
+                textProvider: CLKSimpleTextProvider(text: showTp ? (tpText ?? distText) : distText))
         case .accessoryInline:
             guard let img = arrowImage(s.dir) else { return nil }
+            let text = showTp ? "胎压 \(tpText ?? "--")" : distText
             return CLKComplicationTemplateInlineImageText(
                 imageProvider: CLKImageProvider(oneLineImage: img),
-                textProvider: CLKSimpleTextProvider(text: distText))
+                textProvider: CLKSimpleTextProvider(text: text))
         default:
             return nil
         }
@@ -116,7 +139,7 @@ final class ComplicationProvider: NSObject, CLKComplicationDataSource {
     }
 
     func localizableSampleTemplate(for complication: CLKComplication) async -> CLKComplicationTemplate? {
-        let sample = Snap(dir: "R", dist: 180, road: "示例路口", angle: 90)
+        let sample = Snap(dir: "R", dist: 180, road: "示例路口", angle: 90, nav: true, tp: "2.3 / 2.5")
         return Self.template(for: complication.family, snap: sample)
     }
 

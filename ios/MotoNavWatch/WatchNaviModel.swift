@@ -19,6 +19,30 @@ final class WatchNaviModel: NSObject, ObservableObject {
     @Published private(set) var speed = 0
     @Published private(set) var lights = 0
 
+    // MARK: 胎压（手机 TpmsManager 推来；-1 = 没有该轮读数）
+    @Published private(set) var tpFrontKpa = -1
+    @Published private(set) var tpRearKpa = -1
+    @Published private(set) var tpLowKpa = 0
+    /// 距手机上次解出读数的秒数（-1 = 从没收到）
+    @Published private(set) var tpAge = -1
+    private var tpWarned = false
+
+    /// 读数可用：有值且不超过 5 分钟（气嘴一般 30s~1min 一帧，太久说明车没在附近）。
+    var tpFrontValid: Bool { tpFrontKpa > 0 && tpAge >= 0 && tpAge < 300 }
+    var tpRearValid: Bool { tpRearKpa > 0 && tpAge >= 0 && tpAge < 300 }
+    var tpAnyValid: Bool { tpFrontValid || tpRearValid }
+    /// 前轮胎压低于阈值（阈值来自手机设置，默认低压线）
+    var tpFrontLow: Bool { tpFrontValid && tpLowKpa > 0 && tpFrontKpa < tpLowKpa }
+    var tpRearLow: Bool { tpRearValid && tpLowKpa > 0 && tpRearKpa < tpLowKpa }
+
+    /// 「2.3 / 2.5 bar」：缺一侧显示 --。
+    var tpText: String {
+        func bar(_ kpa: Int, _ ok: Bool) -> String {
+            ok ? String(format: "%.1f", Double(kpa) / 100.0) : "--"
+        }
+        return "\(bar(tpFrontKpa, tpFrontValid)) / \(bar(tpRearKpa, tpRearValid))"
+    }
+
     /// 三层提醒：500 / 180 / 50 米。改成「距离降到阈值以下」的边沿触发，
     /// 不再依赖 dir（直行路口同样提醒），也不再靠 stage 累加（曾导致跳过阈值后永久静默）。
     private let thresholds = [500, 180, 50]
@@ -54,10 +78,18 @@ final class WatchNaviModel: NSObject, ObservableObject {
         eta = intVal(ctx["eta"])
         speed = intVal(ctx["speed"])
         lights = intVal(ctx["lights"])
+        // 胎压：手机每次推都带上；缺键（旧版手机）时保持上次值不动。
+        if ctx["tpF"] != nil { tpFrontKpa = intVal(ctx["tpF"]) }
+        if ctx["tpR"] != nil { tpRearKpa = intVal(ctx["tpR"]) }
+        if ctx["tpLow"] != nil { tpLowKpa = intVal(ctx["tpLow"]) }
+        if ctx["tpAge"] != nil { tpAge = intVal(ctx["tpAge"]) }
         pulseIfNeeded()
+        pulseTpIfNeeded()
         scheduleStale()
         // 表盘 Complication：每帧存快照，时间线刷新限流在 ComplicationSync 内部。
-        ComplicationProvider.ComplicationSync.push(dir: d, dist: m, road: r, angle: angle)
+        ComplicationProvider.ComplicationSync.push(dir: d, dist: m, road: r, angle: angle,
+                                                   nav: st == "nav",
+                                                   tp: tpAnyValid ? tpText : nil)
     }
 
     private func intVal(_ v: Any?) -> Int {
@@ -95,6 +127,15 @@ final class WatchNaviModel: NSObject, ObservableObject {
                 WKInterfaceDevice.current().play(.notification)
             }
         }
+    }
+
+    /// 胎压异常只提醒一次（进入低压状态那一刻），恢复后可以再次提醒。
+    private func pulseTpIfNeeded() {
+        let low = tpFrontLow || tpRearLow
+        guard low else { tpWarned = false; return }
+        guard !tpWarned else { return }
+        tpWarned = true
+        WKInterfaceDevice.current().play(.notification)
     }
 
     /// 手机断开或导航退出后 25 秒没有新帧就回到待机，避免停在最后一次路口不动。

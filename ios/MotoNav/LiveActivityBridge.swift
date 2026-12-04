@@ -14,6 +14,7 @@ struct NavAttributes: ActivityAttributes {
         var remainM: Int
         var eta: String
         var speed: Int
+        var tp: String
     }
 }
 
@@ -23,6 +24,17 @@ private final class NavLiveActivityCore {
     private var activity: Activity<NavAttributes>?
     private var lastAt = Date.distantPast
 
+    /// 胎压「前/后」bar 文本；任一轮没有读数或数据超过 5 分钟显示 --。
+    private func tpText() -> String {
+        let t = TpmsManager.shared
+        let age = t.lastAdvAt.map { Int(Date().timeIntervalSince($0)) } ?? -1
+        func bar(_ r: TpmsManager.Reading?) -> String {
+            guard let r = r, r.kpa > 0, age >= 0, age < 300 else { return "--" }
+            return String(format: "%.1f", Double(r.kpa) / 100.0)
+        }
+        return "\(bar(t.front))/\(bar(t.rear))"
+    }
+
     private func etaText(_ v: Int) -> String {
         v <= 0 ? "" : String(format: "%02d:%02d", v / 100, v % 100)
     }
@@ -31,7 +43,8 @@ private final class NavLiveActivityCore {
         guard state == "nav" else { end(arrived: state == "arrive"); return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let st = NavAttributes.ContentState(dir: dir, dist: dist, road: road,
-                                            remainM: remainM, eta: etaText(eta), speed: speed)
+                                            remainM: remainM, eta: etaText(eta), speed: speed,
+                                            tp: tpText())
         if let a = activity {
             let now = Date()
             guard now.timeIntervalSince(lastAt) >= 1.0 else { return }
@@ -52,7 +65,7 @@ private final class NavLiveActivityCore {
         activity = nil
         let st = NavAttributes.ContentState(dir: "A", dist: 0,
                                             road: arrived ? "已到达" : "导航结束",
-                                            remainM: 0, eta: "", speed: 0)
+                                            remainM: 0, eta: "", speed: 0, tp: "")
         Task {
             await a.end(ActivityContent(state: st, staleDate: nil), dismissalPolicy: .immediate)
         }

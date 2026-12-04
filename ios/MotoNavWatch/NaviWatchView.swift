@@ -13,6 +13,10 @@ struct NaviWatchView: View {
     let eta: Int
     let speed: Int
     let lights: Int
+    /// 胎压：文本「2.3 / 2.5」、是否偏低、是否有可用读数
+    let tpText: String
+    let tpLow: Bool
+    let tpValid: Bool
 
     @State private var tick = 0
     private let timer = Timer.publish(every: 2.5, on: .main, in: .common).autoconnect()
@@ -40,8 +44,15 @@ struct NaviWatchView: View {
         if eta > 0 { a.append(String(format: "%02d:%02d 到达", eta / 100, eta % 100)) }
         if speed > 0 { a.append("\(speed) km/h") }
         if lights > 0 { a.append("前方 \(lights) 个红绿灯") }
+        if tpValid { a.append("胎压 \(tpText) bar") }
         if angle != 0 { a.append("转弯 \(abs(angle))°") }
         return a.isEmpty ? ["导航中"] : a
+    }
+
+    /// 胎压偏低时信息条不再轮播，钉住报警文案，避免骑手刚好错过那一帧。
+    private var infoText: String {
+        if tpLow { return "⚠ 胎压偏低 \(tpText) bar" }
+        return infoItems[tick % max(1, infoItems.count)]
     }
 
     var body: some View {
@@ -86,13 +97,14 @@ struct NaviWatchView: View {
 
             Spacer().frame(height: 6)
 
-            Text(infoItems[tick % infoItems.count])
+            Text(infoText)
                 .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(Color(white: 0.72))
+                .foregroundStyle(tpLow ? Color(red: 1.0, green: 0.36, blue: 0.31) : Color(white: 0.72))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .frame(maxWidth: .infinity, minHeight: 16)
                 .onReceive(timer) { _ in
+                    guard !tpLow else { return }
                     withAnimation(.easeInOut(duration: 0.25)) {
                         tick = (tick + 1) % max(1, infoItems.count)
                     }
