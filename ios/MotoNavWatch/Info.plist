@@ -32,10 +32,9 @@
 	<string>$(PRODUCT_MODULE_NAME).ComplicationProvider</string>
 	<key>CLKComplicationSupportedFamilies</key>
 	<array>
-		<string>Circular</string>
-		<string>RectangularSmall</string>
-		<string>Corner</string>
-		<string>Inline</string>
+		<string>CLKComplicationFamilyGraphicCircular</string>
+		<string>CLKComplicationFamilyGraphicRectangular</string>
+		<string>CLKComplicationFamilyGraphicCorner</string>
 	</array>
 	<key>WKCompanionAppBundleIdentifier</key>
 	<string>com.example.motonav</string>
