@@ -23,6 +23,7 @@ private final class NavLiveActivityCore {
     static let shared = NavLiveActivityCore()
     private var activity: Activity<NavActivityAttributes>?
     private var lastAt = Date.distantPast
+    private var startedAt = Date.distantPast
 
     /// 胎压「前/后」bar 文本；任一轮没有读数或数据超过 5 分钟显示 --。
     private func tpText() -> String {
@@ -54,11 +55,12 @@ private final class NavLiveActivityCore {
             guard now.timeIntervalSince(lastAt) >= 1.0 else { return }
             lastAt = now
             Task { await a.update(ActivityContent(state: st, staleDate: nil)) }
-            NavLiveActivityBridge.diagText = "LA：运行中 ✓（已更新 \(Int(now.timeIntervalSince(a.startDate)))s）"
+            NavLiveActivityBridge.diagText = "LA：运行中 ✓（已启动 \(Int(now.timeIntervalSince(startedAt)))s）"
         } else {
             do {
                 activity = try Activity.request(attributes: NavActivityAttributes(),
                                                 content: ActivityContent(state: st, staleDate: nil))
+                startedAt = Date()
                 NavLiveActivityBridge.diagText = "LA：已启动 ✓ 看锁屏/灵动岛"
             } catch {
                 activity = nil
