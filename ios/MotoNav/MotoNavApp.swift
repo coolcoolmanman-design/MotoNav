@@ -80,6 +80,9 @@ struct MotoNavApp: App {
         // 启动自动连接也弹 AirPods 式动画（与手动连接同一套）
         ConnectAnimationCoordinator.shared.connectAutomatically()
         LocationService.shared.start()
+        // Watch 表盘胎压：App 一启动就激活 WCSession + 30s 胎压轮询。
+        // 之前只在第一次导航帧（push）时懒启动 → 待机看表盘胎压时 timer 根本不存在。
+        WatchNavBridge.shared.start()
         Settings.shared.startDayNight()                 // 夜间配色、亮度按日出日落自动切换（每分钟检查）
         NaviBridge.shared.attach()
     }

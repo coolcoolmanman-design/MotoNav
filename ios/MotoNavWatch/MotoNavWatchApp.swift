@@ -56,16 +56,23 @@ private struct IdleView: View {
                 .foregroundStyle(Color(white: 0.5))
                 .multilineTextAlignment(.center)
 
-            // 胎压：待机也能抬腕看一眼（手机轮询 30s 补发，导航中随帧带上）。
-            if model.tpAnyValid {
-                let low = model.tpFrontLow || model.tpRearLow
-                Text("\(low ? "⚠ " : "")胎压 \(model.tpText) bar")
-                    .font(.system(size: 12, weight: .medium, design: .rounded))
+            // 胎压：首页常驻显示（无数据也显示 --，让人一眼知道这个功能在）。
+            // 手机 App 一启动就开 30s 轮询推胎压；导航中随帧带上。
+            let low = model.tpFrontLow || model.tpRearLow
+            VStack(spacing: 2) {
+                Text("胎压")
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(Color(white: 0.42))
+                Text("\(low ? "⚠ " : "")\(model.tpText) bar")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded))
                     .foregroundStyle(low ? Color(red: 1.0, green: 0.36, blue: 0.31)
-                                         : Color(red: 0.24, green: 0.86, blue: 0.52))
+                                         : (model.tpAnyValid
+                                            ? Color(red: 0.24, green: 0.86, blue: 0.52)
+                                            : Color(white: 0.5)))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
+            .padding(.top, 4)
 
             Button {
                 WatchNaviModel.shared.testHaptic()

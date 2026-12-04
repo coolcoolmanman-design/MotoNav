@@ -1,6 +1,7 @@
 import Foundation
 import ClockKit
 import UIKit
+import WatchConnectivity
 
 /// 表盘 Complication（中成本 .159）：SwiftUI 生命周期 app 内实现 CLKComplicationDataSource，
 /// 不需要独立 widget 扩展 target，也不需要 App Group（数据源与主 app 同进程）。
@@ -33,7 +34,31 @@ final class ComplicationProvider: NSObject, CLKComplicationDataSource {
         s.angle = (d["angle"] as? NSNumber)?.intValue ?? 0
         s.nav = (d["nav"] as? NSNumber)?.boolValue ?? false
         s.tp = d["tp"] as? String
+        // .162 兜底：待机时手表 App 被系统挂起，didReceiveApplicationContext 不触发，
+        // 快照会停在旧值。表盘渲染时直接读系统缓存的最后一份手机推送补胎压/导航态。
+        if WCSession.isSupported() {
+            let ctx = WCSession.default.receivedApplicationContext
+            if let st = ctx["state"] as? String { s.nav = (st == "nav") }
+            let f = Self.ctxInt(ctx["tpF"])
+            let r = Self.ctxInt(ctx["tpR"])
+            let low = Self.ctxInt(ctx["tpLow"])
+            let age = Self.ctxInt(ctx["tpAge"])
+            let fresh = age >= 0 && age < 300
+            func ok(_ kpa: Int) -> Bool { kpa > 0 && fresh }
+            if ok(f) || ok(r) {
+                func bar(_ kpa: Int, _ good: Bool) -> String {
+                    good ? String(format: "%.1f", Double(kpa) / 100.0) : "--"
+                }
+                s.tp = "\(bar(f, ok(f))) / \(bar(r, ok(r)))"
+            }
+        }
         return s
+    }
+
+    private static func ctxInt(_ v: Any?) -> Int {
+        if let i = v as? Int { return i }
+        if let n = v as? NSNumber { return n.intValue }
+        return -1
     }
 
     // MARK: - 快照写入 + 时间线刷新（由 WatchNaviModel 调）
