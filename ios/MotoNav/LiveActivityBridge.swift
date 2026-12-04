@@ -6,7 +6,7 @@ import ActivityKit
 // Attributes 字段与 MotoNavWidget/MotoNavWidget.swift 内定义保持一致。
 
 /// 与手表推送共用一套数据；两个 target 各自独立定义，字段必须一致。
-struct NavAttributes: ActivityAttributes {
+struct NavActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         var dir: String
         var dist: Int
@@ -21,7 +21,7 @@ struct NavAttributes: ActivityAttributes {
 @available(iOS 16.2, *)
 private final class NavLiveActivityCore {
     static let shared = NavLiveActivityCore()
-    private var activity: Activity<NavAttributes>?
+    private var activity: Activity<NavActivityAttributes>?
     private var lastAt = Date.distantPast
 
     /// 胎压「前/后」bar 文本；任一轮没有读数或数据超过 5 分钟显示 --。
@@ -41,8 +41,12 @@ private final class NavLiveActivityCore {
 
     func update(dir: String, dist: Int, road: String, remainM: Int, eta: Int, speed: Int, state: String) {
         guard state == "nav" else { end(arrived: state == "arrive"); return }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let st = NavAttributes.ContentState(dir: dir, dist: dist, road: road,
+        let enabled = ActivityAuthorizationInfo().areActivitiesEnabled
+        guard enabled else {
+            NavLiveActivityBridge.diagText = "LA：系统未授权/低电量模式（areActivitiesEnabled=false）"
+            return
+        }
+        let st = NavActivityAttributes.ContentState(dir: dir, dist: dist, road: road,
                                             remainM: remainM, eta: etaText(eta), speed: speed,
                                             tp: tpText())
         if let a = activity {
@@ -50,12 +54,15 @@ private final class NavLiveActivityCore {
             guard now.timeIntervalSince(lastAt) >= 1.0 else { return }
             lastAt = now
             Task { await a.update(ActivityContent(state: st, staleDate: nil)) }
+            NavLiveActivityBridge.diagText = "LA：运行中 ✓（已更新 \(Int(now.timeIntervalSince(a.startDate)))s）"
         } else {
             do {
-                activity = try Activity.request(attributes: NavAttributes(),
+                activity = try Activity.request(attributes: NavActivityAttributes(),
                                                 content: ActivityContent(state: st, staleDate: nil))
+                NavLiveActivityBridge.diagText = "LA：已启动 ✓ 看锁屏/灵动岛"
             } catch {
                 activity = nil
+                NavLiveActivityBridge.diagText = "LA：启动失败 ✗ \(error.localizedDescription)"
             }
         }
     }
@@ -63,7 +70,7 @@ private final class NavLiveActivityCore {
     func end(arrived: Bool) {
         guard let a = activity else { return }
         activity = nil
-        let st = NavAttributes.ContentState(dir: "A", dist: 0,
+        let st = NavActivityAttributes.ContentState(dir: "A", dist: 0,
                                             road: arrived ? "已到达" : "导航结束",
                                             remainM: 0, eta: "", speed: 0, tp: "")
         Task {
@@ -74,6 +81,9 @@ private final class NavLiveActivityCore {
 
 /// 顶层入口：调用方无需关心系统版本（主 app 部署目标 15.0）。
 enum NavLiveActivityBridge {
+    /// 调试卡里显示 Live Activity 真实状态（类型名匹配 / 系统授权 / request 结果）。
+    static var diagText = "LA：等待导航（iOS 16.2+，锁屏/灵动岛）"
+
     static func update(dir: String, dist: Int, road: String, remainM: Int,
                        eta: Int, speed: Int, state: String) {
         guard #available(iOS 16.2, *) else { return }
