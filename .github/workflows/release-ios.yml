@@ -136,7 +136,7 @@ permissions:
   contents: write
 concurrency:
   # Cancel stale night-flash runs so CDN-skip workflow is not stuck behind a 504 retry loop.
-  group: motonav-public-release
+  group: motonav-public-release-v2
   # .159 队列实测：macos-26 拥堵 + 人工补派互相取消。关掉 cancel-in-progress，别自己掐自己。
   cancel-in-progress: false
 jobs:
