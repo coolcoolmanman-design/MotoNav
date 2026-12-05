@@ -135,6 +135,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     // 且只在 1Hz 低频锚点上算，避免 .153 那种每帧抖动。
     private var speedAnchor: CLLocation?
     private(set) var derivedSpeedKmh = -1    // -1 = 没有有效位移样本
+    private(set) var derivedSpeedAt = Date.distantPast
     private var lastFixAt = Date.distantPast
 
     override init() {
@@ -148,17 +149,22 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         lm.startUpdatingLocation()
     }
 
-    /// 巡航时打开：高精度、后台也继续
+    /// 巡航/真实导航时打开：高精度、后台持续（蓝条保活）
     func setPrecise(_ on: Bool) {
+        lm.stopUpdatingLocation()
         lm.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyHundredMeters
         lm.distanceFilter = kCLDistanceFilterNone
         lm.activityType = on ? (WebMotorSession.shared.running && WebMotorSession.shared.route?.request.bicycle == true ? .fitness : .automotiveNavigation) : .other
         lm.pausesLocationUpdatesAutomatically = !on
         lm.allowsBackgroundLocationUpdates = on
+        lm.showsBackgroundLocationIndicator = on
+        if on && CLLocationManager.authorizationStatus() == .authorizedWhenInUse {
+            lm.requestAlwaysAuthorization()
+        }
         lm.startUpdatingLocation()
     }
 
-    /// GPS 诊断：权限、精度档、最后一帧的位置和新鲜度。
+    /// GPS 诊断：权限、精确档、最后一帧的位置和新鲜度。
     var debugStatus: String {
         let st: String
         switch CLLocationManager.authorizationStatus() {
@@ -169,28 +175,43 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         case .authorizedAlways: st = "始终"
         @unknown default: st = "?"
         }
+        var accNote = ""
+        if #available(iOS 14.0, *), lm.accuracyAuthorization == .reducedAccuracy {
+            accNote = " ⚠️精确定位已关"
+        }
         if let c = location {
             let age = Int(Date().timeIntervalSince(c.timestamp))
             let raw = String(format: "%.1f", c.speed)
             let rawText = c.speed < 0 ? "无效" : raw
-            return "权限\(st) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) 原始spd=\(rawText) 位移推速=\(derivedSpeedKmh < 0 ? "无" : "\(derivedSpeedKmh)")"
+            let dText = (derivedSpeedKmh >= 0 && Date().timeIntervalSince(derivedSpeedAt) < 12) ? "\(derivedSpeedKmh)" : "无"
+            return "权限\(st)\(accNote) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) 原始spd=\(rawText) 位移推速=\(dText)"
         }
-        return "权限\(st) 还没有任何定位帧"
+        return "权限\(st)\(accNote) 还没有任何定位帧"
     }
 
-    /// .160：用手机 GPS 位移反推车速（km/h）。低速锚点 0.7~3s，
-    /// 精度 >60m 或位移 <2m 不计，避免静止抖动变成速度。
+    /// .163：用手机 GPS 位移反推车速（km/h）。窗口放宽至 0.7~12s、精度 <=100m，
+    /// 避免 iOS 节流到 4~5s 一帧时把位移推速直接清零成 -1。
     private func updateDerivedSpeed(_ c: CLLocation) {
-        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 60 else { return }
+        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100 else { return }
         let now = c.timestamp
         guard let a = speedAnchor else { speedAnchor = c; return }
         let dt = now.timeIntervalSince(a.timestamp)
-        guard dt >= 0.7 else { return }               // 1Hz 更新，只取低频锚点
+        guard dt >= 0.7 else { return }
         speedAnchor = c
-        if dt > 3.0 { derivedSpeedKmh = -1; return }   // 太久没帧 = 断流，不给旧速度
+        if dt > 12.0 { derivedSpeedKmh = -1; return }
         let d = c.distance(from: a)
-        guard d >= 2.0 else { derivedSpeedKmh = 0; return }
-        derivedSpeedKmh = min(300, Int((d / dt * 3.6).rounded()))
+        if d < 2.0 {
+            derivedSpeedKmh = 0
+            derivedSpeedAt = Date()
+            return
+        }
+        let rawKmh = min(300.0, d / dt * 3.6)
+        if derivedSpeedKmh > 0 && Date().timeIntervalSince(derivedSpeedAt) < 4.0 {
+            derivedSpeedKmh = Int((rawKmh * 0.65 + Double(derivedSpeedKmh) * 0.35).rounded())
+        } else {
+            derivedSpeedKmh = Int(rawKmh.rounded())
+        }
+        derivedSpeedAt = Date()
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -198,8 +219,12 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         if let l = locations.last {
             updateDerivedSpeed(l)
             RideRecorder.shared.fix(l); WebMotorSession.shared.onFix(l)
+            if NaviBridge.shared.cruising {
+                NaviBridge.shared.onCruiseLocation(l)
+            } else if NaviBridge.shared.navigating && !NaviBridge.shared.emulating {
+                NaviBridge.shared.onPhoneNavLocation(l)
+            }
         }
-        if NaviBridge.shared.cruising, let l = locations.last { NaviBridge.shared.onCruiseLocation(l) }
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {

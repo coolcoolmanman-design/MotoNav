@@ -954,12 +954,39 @@ final class NaviBridge: NSObject, ObservableObject {
     /// 定位过期 / 无有效速度时返回 nil，由调用方退回高德值。
     static func phoneGpsKmh() -> Int? {
         guard let c = LocationService.shared.location,
-              abs(c.timestamp.timeIntervalSinceNow) < 8 else { return nil }
-        // .160：CLLocation.speed 真机返回 -1（无效）时，用手机 GPS 位移推速兜底。
-        // 之前 guard c.speed >= 0 直接 return nil，再退回高德恒 0 的速度 = 全程 0。
+              abs(c.timestamp.timeIntervalSinceNow) < 12 else { return nil }
         if c.speed >= 0 { return Int((c.speed * 3.6).rounded()) }
         let derived = LocationService.shared.derivedSpeedKmh
-        return derived >= 0 ? derived : nil
+        if derived >= 0 && Date().timeIntervalSince(LocationService.shared.derivedSpeedAt) < 12 {
+            return derived
+        }
+        return nil
+    }
+
+    /// .163：真实导航中手机 GPS 直通兜底。
+    /// 1) 始终用手机 GPS 实时刷新车速（即使高德 mnLocation 断流 9s 也不归零）；
+    /// 2) 若高德 mnLocation 超过 2.5s 无帧，自动用手机 WGS84→GCJ02 接管圆屏定位与朝向。
+    private var lastNaviPos: (lat: Double, lng: Double, at: Date)?
+    func onPhoneNavLocation(_ l: CLLocation) {
+        guard navigating, !emulating, !cruising else { return }
+        guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100 else { return }
+        if let kmh = Self.phoneGpsKmh() {
+            speedKmhNow = kmh
+            speedMps = Double(kmh) / 3.6
+            if uiSpeed != kmh { uiSpeed = kmh }
+            let msg = "#v,\(kmh)"
+            if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
+        }
+        // 高德 mnLocation 超过 2.5s 没来帧：用手机 GPS 无缝兜底位置和朝向
+        if Date().timeIntervalSince(lastLocAt) > 2.5 {
+            let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
+            myLat = g.lat; myLng = g.lng
+            let brg = l.course >= 0 ? l.course : cruiseHeading
+            if l.course >= 0 { cruiseHeading = l.course }
+            ShareGuide.shared.onLocation(myLat, myLng)
+            MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: brg, kmh: speedKmhNow)
+            gpsLog("📱手机GPS接管(mn停\(Int(Date().timeIntervalSince(lastLocAt)))s) spd=\(speedKmhNow) 坐标=\(String(format: "%.5f,%.5f", myLat, myLng)) | " + LocationService.shared.debugStatus)
+        }
     }
 
     /// 巡航时的手机定位（WGS-84）→ 小地图位置、车速、测速牌跟踪
@@ -1199,9 +1226,25 @@ extension NaviBridge {
             gpsLog("❌丢帧 state=\(arrival.state) gen=\(arrival.generation) cruising=\(cruising) 有帧=\(l != nil) " + LocationService.shared.debugStatus)
             return
         }
-        // 车速取手机 GPS（= 手机上显示的那个速度）；模拟导航没有真实 GPS 速度，退回高德模拟值。
+        // 车速取手机 GPS（含位移推速）；两者皆无效时再用高德坐标位移兜底，确保行驶中不卡 0。
         let naviKmh = max(0, l.speed)
-        let kmh = emulating ? naviKmh : (Self.phoneGpsKmh() ?? naviKmh)
+        var naviDerived: Int? = nil
+        if let c = l.coordinate {
+            let now = Date()
+            if let prev = lastNaviPos {
+                let dt = now.timeIntervalSince(prev.at)
+                if dt >= 0.7 && dt <= 10.0 {
+                    let d = Self.distM(prev.lat, prev.lng, Double(c.latitude), Double(c.longitude))
+                    naviDerived = d >= 2.0 ? min(300, Int((d / dt * 3.6).rounded())) : 0
+                    lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+                } else if dt > 10.0 {
+                    lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+                }
+            } else {
+                lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+            }
+        }
+        let kmh = emulating ? naviKmh : (Self.phoneGpsKmh() ?? (naviKmh > 0 ? naviKmh : (naviDerived ?? 0)))
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }

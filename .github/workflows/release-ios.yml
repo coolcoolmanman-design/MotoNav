@@ -15,6 +15,7 @@ on:
     # Feature branches included so draft night-flash packs can build without workflow_dispatch ACL.
     branches:
       - main
+      - fix/ios-gps-speed-163
       - ios-v0.15.3
       - ios-v0.15.4
       - ios-v0.16.2.4-liquid
