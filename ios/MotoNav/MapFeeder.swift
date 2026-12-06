@@ -226,6 +226,11 @@ final class MapFeeder: ObservableObject {
         preparedCoords = []; preparedKey = ""; offlineStatus = "沿线下载已暂停，重新选择路线后继续"
         workToken.cancel(); requestSerial += 1; routeBuildSerial += 1; fetching = false
     }
+    /// 0.16.2.164：模拟导航结束后清掉模拟位姿与坐标系，避免后续规划/底图仍停留在模拟终点
+    func clearSimulatedState() {
+        pose = nil; frame = nil; confirmedCenter = nil
+        haveChunk = false; chunkBytes = nil; chunkStyle = nil; chunkAcked = false
+    }
     func resetChunk() {
         Settings.shared.syncBuildingContinuity()
         handoff.clear();confirmedCenter=nil;deferredRoofs=nil;upgradeBase=nil;lastRoofUpgradeProbe = .distantPast
@@ -618,7 +623,7 @@ final class MapFeeder: ObservableObject {
                         }
                     }
                     if buildings {
-                        let hybrid = try AmapSdkRaster.overlayBuildings(onto: basePacket, frame: f, shouldCancel: { token.isCancelled }, onBuildingStatus: { message in
+                        let hybrid = try AmapSdkRaster.overlayBuildings(onto: basePacket, frame: f, style: style, shouldCancel: { token.isCancelled }, onBuildingStatus: { message in
                             DispatchQueue.main.async {
                                 if serial == self.requestSerial && !token.isCancelled { self.buildingInfo = message }
                             }

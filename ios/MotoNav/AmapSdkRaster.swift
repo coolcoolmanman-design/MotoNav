@@ -89,14 +89,16 @@ enum AmapSdkRaster {
                     roofs[(ty * 600 + j) * n + tx * 600 + i] = 0xffff00ff
                 } }
             } }
-            let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n)
+            let isDayNightGlass = (style == 16)
+            let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isDayNightGlass)
             MapPipelineTrace.event("buildings-ready", ["job": job, "components": buildings.buildings, "pixels": buildings.roofPixels])
             guard AmapCapturePolicy.completed(buildings) else {
                 onBuildingStatus?("未取得建筑轮廓，保留普通底图并稍后重试")
                 return RasterResult(bytes: base, tiles: 5, fromCache: 0)
             }
             onBuildingStatus?("高德建筑：\(buildings.buildings) 片轮廓，\(buildings.roofPixels) 个建筑像素")
-            let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000 | RasterPacket.flag, idx: buildings.pixels)
+            let finalPixels = isDayNightGlass ? AmapBuildings.enhanceDayNightGlass(buildings.pixels, w: n, h: n) : buildings.pixels
+            let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000 | RasterPacket.flag, idx: finalPixels)
             guard RasterPacket.valid(packet) else { onBuildingStatus?("建筑地图数据超出限制，保留普通底图"); return RasterResult(bytes: base, tiles: 1, fromCache: 0) }
             return RasterResult(bytes: packet, tiles: 5, fromCache: 0)
         } catch MapProcessingError.cancelled { throw MapProcessingError.cancelled }
@@ -105,7 +107,7 @@ enum AmapSdkRaster {
 
     /// 把高德双截图建筑轮廓叠到已有底图包上（天地图 vec_w / 高德普通底图均可）。
     /// 调用方须在 App **前台**触发；锁屏勿调用（GPU 截图不可用）。
-    static func overlayBuildings(onto preparedBase: Data, frame f: MapGeo.Frame,
+    static func overlayBuildings(onto preparedBase: Data, frame f: MapGeo.Frame, style: Int = 1,
                                  shouldCancel: @escaping () -> Bool,
                                  onBuildingStatus: ((String) -> Void)? = nil) throws -> RasterResult {
         precondition(!Thread.isMainThread)
@@ -158,14 +160,16 @@ enum AmapSdkRaster {
                     roofs[(ty * 600 + j) * n + tx * 600 + i] = 0xffff00ff
                 } }
             } }
-            let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n)
+            let isDayNightGlass = (style == 16)
+            let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isDayNightGlass)
             MapPipelineTrace.event("hybrid-buildings-ready", ["job": job, "components": buildings.buildings, "pixels": buildings.roofPixels])
             guard AmapCapturePolicy.completed(buildings) else {
                 onBuildingStatus?("未取得建筑轮廓，保留天地图底图并稍后重试")
                 return RasterResult(bytes: preparedBase, tiles: 5, fromCache: 0)
             }
             onBuildingStatus?("高德建筑：\(buildings.buildings) 片轮廓，\(buildings.roofPixels) 个建筑像素（叠天地图）")
-            let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000 | RasterPacket.flag, idx: buildings.pixels)
+            let finalPixels = isDayNightGlass ? AmapBuildings.enhanceDayNightGlass(buildings.pixels, w: n, h: n) : buildings.pixels
+            let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000 | RasterPacket.flag, idx: finalPixels)
             guard RasterPacket.valid(packet) else {
                 onBuildingStatus?("建筑地图数据超出限制，保留天地图底图")
                 return RasterResult(bytes: preparedBase, tiles: 1, fromCache: 0)

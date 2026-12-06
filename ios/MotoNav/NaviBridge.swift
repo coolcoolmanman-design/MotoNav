@@ -241,12 +241,15 @@ final class NaviBridge: NSObject, ObservableObject {
 
     // MARK: - 路线和导航
 
-    /// 现在的位置（高德坐标）：导航定位优先，其次手机定位
+    /// 现在的位置（高德坐标）：导航/巡航中优先用导航定位；空闲时优先用手机实时 GPS（避免模拟导航结束后残留在模拟终点）
     func myPosition() -> (lat: Double, lng: Double)? {
+        if (navigating || cruising), !myLat.isNaN { return (myLat, myLng) }
+        if let l = LocationService.shared.location {
+            let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
+            return (g.lat, g.lng)
+        }
         if !myLat.isNaN { return (myLat, myLng) }
-        guard let l = LocationService.shared.location else { return nil }
-        let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
-        return (g.lat, g.lng)
+        return nil
     }
 
     /// 规划去 (lat, lng)（高德坐标）的路线。share 不为 nil 时按导入的高德分享路线走（沿路挑途经点，只要一条）；
@@ -445,6 +448,7 @@ final class NaviBridge: NSObject, ObservableObject {
 
     private func finish(_ msg: String, _ text: String, event: ArrivalPolicy.EndEvent? = nil) {
         let token = arrival.generation
+        let wasEmulating = emulating
         let arrived = msg == "A,0"
         if arrived {
             guard let event = event, arrival.complete(token, event: event) else { return }
@@ -453,6 +457,11 @@ final class NaviBridge: NSObject, ObservableObject {
         RideRecorder.shared.setRecordingEnabled(true)
         LocationService.shared.setPrecise(false)
         MapFeeder.shared.onNaviEnd()
+        if wasEmulating {
+            // 0.16.2.164：模拟导航结束立即清除模拟坐标与圆屏模拟位姿，恢复手机真实 GPS 定位
+            myLat = .nan; myLng = .nan; lastNaviPos = nil
+            MapFeeder.shared.clearSimulatedState()
+        }
         ShareGuide.shared.stop()
         tick?.invalidate(); tick = nil
         arriveSeq += 1
@@ -484,7 +493,7 @@ final class NaviBridge: NSObject, ObservableObject {
     }
 
     private func resetState() {
-        tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil
+        tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil; lastNaviPos = nil
         curDir = ""; curAngle = nil; angleKey = ""; lastRouteKey = ""
         baseDist = 0; speedMps = 0
         shownDir = ""; shownDist = -1; lastSent = ""

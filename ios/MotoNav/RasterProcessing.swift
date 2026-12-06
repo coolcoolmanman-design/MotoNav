@@ -23,7 +23,7 @@ enum RasterPacket {
         let building = u16(b, 14) == (2000 | flag)
         while pos < b.count && pixels < size * size {
             let v = Int(b[pos]); pos += 1
-            if v & 15 > (customPalette ? 15 : building ? 7 : 3) { return false }
+            if v & 15 > (customPalette ? 15 : building ? 12 : 3) { return false }
             var run = (v >> 4) + 1
             if v >> 4 == 15 {
                 guard pos < b.count else { return false }
@@ -60,7 +60,11 @@ enum RasterPacket {
         var p = 16
         while p < b.count {
             let v = b[p]
-            if v & 15 > 3 { b[p] = (v & 240) | (v & 2) }
+            let idx = v & 15
+            if idx > 3 {
+                let mapped: UInt8 = idx <= 7 ? (idx & 2) : (idx == 9 ? 1 : 0)
+                b[p] = (v & 240) | mapped
+            }
             p += v >> 4 == 15 ? 2 : 1
         }
         return Data(b)
@@ -204,7 +208,7 @@ enum AmapBuildings {
         let r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255
         return r >= 140 && b >= 140 && g * 2 < min(r, b)
     }
-    static func apply(_ raw: [UInt32], base: [UInt8], w: Int, h: Int) throws -> Result {
+    static func apply(_ raw: [UInt32], base: [UInt8], w: Int, h: Int, twoTier: Bool = false) throws -> Result {
         guard w > 0, h > 0, w * h == raw.count, raw.count == base.count else { throw MapProcessingError.invalid("楼块图尺寸不一致") }
         var mask = raw.map { marked($0) ? UInt8(1) : 0 }
         guard mask.filter({ $0 == 1 }).count <= raw.count / 2 else { throw MapProcessingError.invalid("建筑图层覆盖异常") }
@@ -223,16 +227,58 @@ enum AmapBuildings {
             let bw = maxX - minX + 1, bh = maxY - minY + 1
             let valid = component.count >= 6 && component.count <= raw.count / 8 && bw >= 2 && bh >= 2 && component.count * 8 >= bw * bh
             if valid { buildings += 1 }
-            for p in component { mask[p] = valid ? 3 : 4 }
+            // Option B 昼夜通透：大型楼体（≥160 像素 ≈ ≥640㎡）标记为高层(5)，中小建筑为常规(3)
+            let code: UInt8 = valid ? ((twoTier && component.count >= 160) ? 5 : 3) : 4
+            for p in component { mask[p] = code }
         }
         var out = base, count = 0
         for y in 0..<h { for x in 0..<w {
             let i = y * w + x
-            if mask[i] != 3 || (base[i] != 0 && base[i] != 2) { continue }
-            let edge = x == 0 || x + 1 == w || y == 0 || y + 1 == h || mask[i-1] != 3 || mask[i+1] != 3 || mask[i-w] != 3 || mask[i+w] != 3
-            out[i] = (edge ? 5 : 4) | (base[i] & 2); count += 1
+            let m = mask[i]
+            if (m != 3 && m != 5) || (base[i] != 0 && base[i] != 2) { continue }
+            let edge = x == 0 || x + 1 == w || y == 0 || y + 1 == h || mask[i-1] != m || mask[i+1] != m || mask[i-w] != m || mask[i+w] != m
+            out[i] = m == 5 ? (edge ? 12 : 11) : ((edge ? 5 : 4) | (base[i] & 2))
+            count += 1
         } }
         return Result(pixels: out, buildings: buildings, roofPixels: count)
+    }
+    /// Option B 昼夜通透瓦片增强（零额外带宽成本）：
+    /// - 8：道路外沿 1px 描边（消除斜路锯齿）
+    /// - 10：建筑向东南投射 2~3px 地面软阴影（高层 3px，常规 2px）
+    static func enhanceDayNightGlass(_ idx: [UInt8], w: Int, h: Int) -> [UInt8] {
+        guard w > 4, h > 4, idx.count == w * h else { return idx }
+        var out = idx
+        idx.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                // Pass 1：道路描边（idx 8）
+                for y in 1..<(h - 1) {
+                    let row = y * w
+                    for x in 1..<(w - 1) {
+                        let k = row + x
+                        if src[k] != 0 { continue }
+                        if src[k - 1] == 1 || src[k + 1] == 1 || src[k - w] == 1 || src[k + w] == 1 {
+                            dst[k] = 8
+                        }
+                    }
+                }
+                // Pass 2：建筑地面投影（idx 10，向东南偏移 2~3px，仅落在地面 0 上）
+                for y in 0..<(h - 3) {
+                    let row = y * w
+                    for x in 0..<(w - 3) {
+                        let c = src[row + x]
+                        if (c >= 4 && c <= 7) || c == 11 || c == 12 {
+                            let s2 = (y + 2) * w + (x + 2)
+                            if dst[s2] == 0 { dst[s2] = 10 }
+                            if c == 11 || c == 12 {
+                                let s3 = (y + 3) * w + (x + 3)
+                                if dst[s3] == 0 { dst[s3] = 10 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
     }
     /// Preserve known roofs in overlapping packets. This does not mark a partial layer complete.
     static func carry(_ incoming: Data, known: Data?) -> Data {

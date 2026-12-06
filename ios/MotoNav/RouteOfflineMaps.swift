@@ -120,7 +120,7 @@ final class RouteOfflineMaps {
                     }
                     DispatchQueue.main.async { if !self.token.isCancelled { self.baseReady[i] = true; self.onReady(node) } }
                     if includeBuildings {
-                        packet = try AmapSdkRaster.overlayBuildings(onto: base, frame: self.frame,
+                        packet = try AmapSdkRaster.overlayBuildings(onto: base, frame: self.frame, style: self.style,
                             shouldCancel: { self.token.isCancelled || job.isCancelled },
                             onBuildingStatus: { message in
                                 DispatchQueue.main.async { if !self.token.isCancelled { self.onStatus(message) } }
