@@ -100,6 +100,8 @@ object Wifi3DStreamHost {
     }
     private var curNightMode: Boolean? = null
     private var curThemeKey: String? = null
+    @Volatile private var isSatelliteMode = false
+    @Volatile private var adaptiveSatJpegQ = 52
 
     private var poseInit = false
     private var curLat = 0.0
@@ -296,7 +298,7 @@ object Wifi3DStreamHost {
         running = false
         val ctx = appContextRef
         WifiStreamLink.stop(sendExitCmd = true)
-        if (ctx != null) BleLink.resumeAfterWifi3d(ctx, 1800L)
+        if (ctx != null) BleLink.resumeAfterWifi3d(ctx, 2200L)
         mainHandler.post {
             mainHandler.removeCallbacks(cameraTicker)
             mainHandler.removeCallbacks(hudTicker)
@@ -334,7 +336,11 @@ object Wifi3DStreamHost {
         val m = aMap
         val mv = mapView
         val spec = Wifi3DPalette.specFor(night)
+        val sat = spec.mapType == AMap.MAP_TYPE_SATELLITE
+        isSatelliteMode = sat
+        if (sat) adaptiveSatJpegQ = 52
         m?.mapType = spec.mapType
+        m?.showBuildings(!sat)
         mv?.setLayerType(View.LAYER_TYPE_HARDWARE, spec.makeMapPaint())
         pendingRoutePoints?.let { if (m != null) drawRouteNow(m, it) }
     }
@@ -749,7 +755,7 @@ object Wifi3DStreamHost {
         val cam = CameraPosition.Builder()
             .target(LatLng(curLat, curLng))
             .zoom(curZoom)
-            .tilt(54f)
+            .tilt(if (isSatelliteMode) 46f else 54f)
             .bearing(curBearing)
             .build()
         m.moveCamera(CameraUpdateFactory.newCameraPosition(cam))
@@ -790,7 +796,26 @@ object Wifi3DStreamHost {
             }
 
             jpegOut.reset()
-            outBmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut)
+            if (isSatelliteMode) {
+                // v28 卫星模式动态控码率（保持 466×466 清晰度，稳控单帧在 22~34KB，彻底杜绝超 64KB 丢帧并提升 ESP32 解码帧率）
+                var q = adaptiveSatJpegQ.coerceIn(36, 58)
+                outBmp.compress(Bitmap.CompressFormat.JPEG, q, jpegOut)
+                val sz1 = jpegOut.size()
+                if (sz1 > 36_000) {
+                    q = (q - 12).coerceAtLeast(32)
+                    jpegOut.reset()
+                    outBmp.compress(Bitmap.CompressFormat.JPEG, q, jpegOut)
+                    if (jpegOut.size() > 60_000) {
+                        jpegOut.reset()
+                        outBmp.compress(Bitmap.CompressFormat.JPEG, 26, jpegOut)
+                    }
+                    adaptiveSatJpegQ = (adaptiveSatJpegQ - 4).coerceAtLeast(36)
+                } else if (sz1 < 20_000 && adaptiveSatJpegQ < 58) {
+                    adaptiveSatJpegQ += 2
+                }
+            } else {
+                outBmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut)
+            }
             WifiStreamLink.offerFrame(jpegOut.toByteArray())
         } finally {
             img.close()

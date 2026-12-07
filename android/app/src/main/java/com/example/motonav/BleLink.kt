@@ -244,27 +244,28 @@ object BleLink {
         }
     }
 
-    /** v21：退出 Wi-Fi 3D 推流后取消延迟暂停，等圆屏重启完（~2.8s）发起全新 BLE 扫描重连。 */
-    fun resumeAfterWifi3d(context: Context, delayMs: Long = 2800L) {
+    /** v28：退出 Wi-Fi 3D 推流后强制走全新 BLE 扫描重连（triedDirect=true 跳过盲直连，避免圆屏刚重启时直连挂死 12s 或 GATT 133）。 */
+    fun resumeAfterWifi3d(context: Context, delayMs: Long = 2200L) {
         appContext = context.applicationContext
         handler.post {
             handler.removeCallbacks(pauseWifiRunnable)
             handler.removeCallbacks(resendWifi3dRunnable)
+            handler.removeCallbacks(retryRunnable)
             wifiHandoffPending = false
             wifiPaused = false
-            handler.removeCallbacks(retryRunnable)
             stopScan()
             closeCurrent()
-            triedDirect = false
+            triedDirect = true
             lastState.remove("#WIFI3D")
             status = "圆屏正在重启恢复蓝牙…"
+            Wifi3DDebug.logEvent("WIFI", "退出推流，${delayMs}ms后全新扫描重连BLE")
             if (auto) {
                 handler.postDelayed(retryRunnable, delayMs)
             }
         }
     }
 
-    /** v21：用户手动点击「重新连接圆屏」时强制解除 wifiPaused 并清理卡住的旧 GATT/扫描状态，立即重新连接。 */
+    /** v28：用户手动点击「重新连接圆屏」时先释放旧 GATT 等 350ms 避开 GATT 133，再强制走全新 BLE 扫描秒连。 */
     fun forceReconnect(context: Context) {
         val appCtx = context.applicationContext
         appContext = appCtx
@@ -278,12 +279,14 @@ object BleLink {
             auto = true
             stopScan()
             closeCurrent()
-            triedDirect = false
+            triedDirect = true
             skipAddr = ""
             lastState.remove("#WIFI3D")
+            status = "正在重新搜索圆屏…"
+            Wifi3DDebug.logEvent("BLE", "手动重连：释放旧GATT，350ms后全新扫描")
             handler.removeCallbacks(heartbeat)
             handler.postDelayed(heartbeat, HEARTBEAT_MS)
-            connect(appCtx)
+            handler.postDelayed(retryRunnable, 350L)
         }
     }
 
@@ -538,6 +541,8 @@ object BleLink {
                 }
                 // Ordinary timeouts and missed callbacks do not prove the stored pairing is stale.
                 if (st == 5 || st == 15) checkStaleBond(g)
+                // GATT 133 / 8 / 19 常见于圆屏刚重启完蓝牙缓存失效，下次重连强制走全新扫描恢复
+                if (st == 133 || st == 8 || st == 19) triedDirect = true
                 failConnection(g, "连接断开（$st）")
             } else if (newState == BluetoothProfile.STATE_CONNECTED &&
                 session.move(g, Phase.CONNECTING, Phase.SERVICES, now(), 12000)) {

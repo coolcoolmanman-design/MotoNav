@@ -17,6 +17,8 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -43,6 +45,8 @@ object WifiStreamLink {
         private set
 
     private val running = AtomicBoolean(false)
+    @Volatile private var exiting = false
+    @Volatile private var exitLatch: CountDownLatch? = null
     private val latestJpeg = AtomicReference<ByteArray?>(null)
     private val cmdQueue = ConcurrentLinkedQueue<String>()
     private val pktQueue = ConcurrentLinkedQueue<Pair<ByteArray, ByteArray>>()
@@ -64,6 +68,8 @@ object WifiStreamLink {
         port: Int = DEFAULT_PORT
     ) {
         if (!running.compareAndSet(false, true)) return
+        exiting = false
+        exitLatch = null
         cmdQueue.clear()
         pktQueue.clear()
         latestJpeg.set(null)
@@ -111,10 +117,21 @@ object WifiStreamLink {
     }
 
     fun stop(sendExitCmd: Boolean = true) {
-        if (sendExitCmd && connected) {
+        if (sendExitCmd && connected && running.get()) {
+            // v28：立即停止推 JPEG 帧，优先把 #WIFI3D,0 完整刷入 TCP 并留足缓冲时间让圆屏读取重启回 BLE
+            val latch = CountDownLatch(1)
+            exitLatch = latch
+            exiting = true
+            latestJpeg.set(null)
             sendCommand("#WIFI3D,0")
-            try { Thread.sleep(120) } catch (_: InterruptedException) {}
+            val flushed = try { latch.await(650L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { false }
+            Wifi3DDebug.logEvent("WIFI", "下发 #WIFI3D,0 退出推流 (flushed=$flushed)")
+            if (flushed) {
+                try { Thread.sleep(180L) } catch (_: InterruptedException) {}
+            }
         }
+        exiting = false
+        exitLatch = null
         if (!running.compareAndSet(true, false)) return
         connected = false
         status = "已停止"
@@ -320,6 +337,13 @@ object WifiStreamLink {
                         out.write(hdr.array(), 0, 8)
                         out.write(bytes)
                         out.flush()
+                        if (cmd == "#WIFI3D,0") {
+                            exitLatch?.countDown()
+                        }
+                    }
+                    if (exiting) {
+                        try { Thread.sleep(40) } catch (_: InterruptedException) { break }
+                        continue
                     }
                     // Flush any instant cover ("CVR\0") or text bitmap ("IMG\0") packets
                     while (true) {
