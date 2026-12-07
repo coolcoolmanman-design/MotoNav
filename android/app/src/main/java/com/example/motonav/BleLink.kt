@@ -193,39 +193,53 @@ object BleLink {
         closeCurrent()
         triedDirect = false
         status = "Wi-Fi 3D 推流中（蓝牙已暂停）"
+        Wifi3DDebug.logEvent("WIFI", "BLE已释放，2.4GHz通道让给Wi-Fi推流")
+    }
+
+    private fun writeWifi3dNow(tag: String) {
+        val payload = "#WIFI3D,1".toByteArray(Charsets.UTF_8)
+        var ok = false
+        synchronized(lock) {
+            queue.clear()
+            bulkQ.clear()
+            writing = false
+            if (ready && gatt != null && rxChar != null) {
+                ok = writeNow(payload)
+                if (ok) {
+                    writing = true
+                    writeStartedAt = now()
+                    lastWriteAt = writeStartedAt
+                    sentCount++
+                    lastSentMsg = "#WIFI3D,1"
+                    lastSentAt = writeStartedAt
+                }
+            }
+        }
+        Wifi3DDebug.logEvent("WIFI", "$tag #WIFI3D,1 -> ok=$ok (ready=$ready verified=$verified)")
     }
 
     private val resendWifi3dRunnable = Runnable {
         if (!wifiHandoffPending || !ready) return@Runnable
-        synchronized(lock) {
-            queue.clear()
-            bulkQ.clear()
-            queue.addFirst(Out("#WIFI3D", "#WIFI3D,1".toByteArray(Charsets.UTF_8)))
-        }
-        pump()
+        writeWifi3dNow("BLE补发")
     }
 
     /**
-     * v22：独占蓝牙通道下发 #WIFI3D,1 切换圆屏到 Wi-Fi 热点模式：
-     * 1) 立即清空并屏蔽一切普通 BLE 导航/图片/地图包，杜绝圆屏误入 BLE 导航；
-     * 2) 置顶立即发送 #WIFI3D,1，并在 +250ms 补发一次防 WRITE_TYPE_NO_RESPONSE 丢包；
-     * 3) 1400ms 后优雅释放蓝牙 GATT，把 2.4GHz 通道完全让给 Wi-Fi 3D 推流。
+     * v23：独占蓝牙通道下发 #WIFI3D,1 切换圆屏到 Wi-Fi 热点模式：
+     * 1) 同步立置 wifiHandoffPending=true，屏蔽同一帧 startNavi 触发的普通 BLE 导航/图片/地图包；
+     * 2) 清空队列并重置 writing=false，直接底层写入 #WIFI3D,1 并记录真实写回结果，+300ms 补发一次；
+     * 3) 若圆屏收到后主动断链重启进热点，立即切入 wifiPaused 不触发重连；否则 delayCloseMs 后释放 GATT。
      */
-    fun enterWifi3dMode(delayCloseMs: Long = 1400L) {
+    fun enterWifi3dMode(delayCloseMs: Long = 1500L) {
+        wifiHandoffPending = true
+        wifiPaused = false
         handler.post {
             handler.removeCallbacks(pauseWifiRunnable)
             handler.removeCallbacks(resendWifi3dRunnable)
             handler.removeCallbacks(retryRunnable)
             wifiHandoffPending = true
             wifiPaused = false
-            synchronized(lock) {
-                queue.clear()
-                bulkQ.clear()
-                queue.addFirst(Out("#WIFI3D", "#WIFI3D,1".toByteArray(Charsets.UTF_8)))
-            }
-            Wifi3DDebug.logEvent("WIFI", "BLE独占下发 #WIFI3D,1 (ready=$ready verified=$verified)")
-            pump()
-            handler.postDelayed(resendWifi3dRunnable, 250L)
+            writeWifi3dNow("BLE独占下发")
+            handler.postDelayed(resendWifi3dRunnable, 300L)
             handler.postDelayed(pauseWifiRunnable, delayCloseMs)
         }
     }
@@ -509,6 +523,17 @@ object BleLink {
         override fun onConnectionStateChange(g: BluetoothGatt, st: Int, newState: Int) = onCurrent(g) {
             trace("connection status=$st state=$newState")
             if (st != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
+                if (wifiHandoffPending || wifiPaused) {
+                    handler.removeCallbacks(pauseWifiRunnable)
+                    handler.removeCallbacks(resendWifi3dRunnable)
+                    wifiHandoffPending = false
+                    wifiPaused = true
+                    closeCurrent()
+                    triedDirect = false
+                    status = "Wi-Fi 3D 推流中（圆屏已切换热点）"
+                    Wifi3DDebug.logEvent("WIFI", "圆屏BLE已断开(st=$st)，已切入Wi-Fi热点模式")
+                    return@onCurrent
+                }
                 // Ordinary timeouts and missed callbacks do not prove the stored pairing is stale.
                 if (st == 5 || st == 15) checkStaleBond(g)
                 failConnection(g, "连接断开（$st）")

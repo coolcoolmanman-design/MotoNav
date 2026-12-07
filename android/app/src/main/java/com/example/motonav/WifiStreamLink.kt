@@ -5,8 +5,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import java.io.BufferedOutputStream
 import java.net.InetSocketAddress
@@ -49,6 +52,9 @@ object WifiStreamLink {
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var boundNetwork: Network? = null
     private var worker: Thread? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var retryCount = 0
+    private var retryRunnable: Runnable? = null
 
     fun start(
         context: Context,
@@ -61,9 +67,16 @@ object WifiStreamLink {
         cmdQueue.clear()
         pktQueue.clear()
         latestJpeg.set(null)
+        retryCount = 0
         val appCtx = context.applicationContext
-        status = "正在连接圆屏热点 $ssid…"
-        requestHotspotNetwork(appCtx, ssid, pass)
+        status = "等待圆屏开启热点 $ssid…"
+        Wifi3DDebug.lastWifiEvent = "启动Wi-Fi推流(1.2s后请求热点 $ssid)"
+        Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
+
+        // 先检查手机是否已经手动连上圆屏热点；否则延迟 1.2s 等圆屏收到 #WIFI3D,1 并拉起 SoftAP 后再发起请求，避免首轮扫描扑空
+        if (!tryBindExistingHotspot(appCtx, ssid)) {
+            scheduleHotspotRequest(appCtx, ssid, pass, 1200L)
+        }
 
         worker = Thread({ runLoop(host, port) }, "motonav-wifi-stream").apply {
             isDaemon = true
@@ -108,6 +121,8 @@ object WifiStreamLink {
         synchronized(signal) { signal.notifyAll() }
         worker?.interrupt()
         worker = null
+        retryRunnable?.let { mainHandler.removeCallbacks(it) }
+        retryRunnable = null
         releaseHotspotNetwork()
         latestJpeg.set(null)
         cmdQueue.clear()
@@ -120,13 +135,62 @@ object WifiStreamLink {
         synchronized(signal) { signal.notify() }
     }
 
+    private fun tryBindExistingHotspot(context: Context, ssid: String): Boolean {
+        return try {
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm = manager
+            @Suppress("DEPRECATION")
+            val nets = manager.allNetworks
+            for (n in nets) {
+                val caps = manager.getNetworkCapabilities(n) ?: continue
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+                val wi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps.transportInfo as? WifiInfo else null
+                val curSsid = wi?.ssid?.trim('"') ?: ""
+                if (curSsid == ssid) {
+                    boundNetwork = n
+                    status = "已复用圆屏热点 $ssid，正在连 TCP…"
+                    Wifi3DDebug.lastWifiEvent = "复用已连热点 $ssid"
+                    Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
+                    synchronized(signal) { signal.notifyAll() }
+                    return true
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun scheduleHotspotRequest(context: Context, ssid: String, pass: String, delayMs: Long) {
+        retryRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (!running.get()) return@Runnable
+            if (boundNetwork != null || tryBindExistingHotspot(context, ssid)) return@Runnable
+            requestHotspotNetwork(context, ssid, pass)
+        }
+        retryRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
     private fun requestHotspotNetwork(context: Context, ssid: String, pass: String) {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         cm = manager
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             status = "Android 10 以下请手动连热点 $ssid"
+            Wifi3DDebug.lastWifiEvent = status
+            Wifi3DDebug.logEvent("WIFI", status)
             return
         }
+        // 清理上一次未完成的回调，防止泄漏
+        netCallback?.let { old ->
+            try { manager.unregisterNetworkCallback(old) } catch (_: Exception) {}
+            netCallback = null
+        }
+        retryCount++
+        status = "正在连接圆屏热点 $ssid（第${retryCount}次）…"
+        Wifi3DDebug.lastWifiEvent = "请求热点 $ssid (第${retryCount}次)"
+        Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
+
         val specifier = WifiNetworkSpecifier.Builder()
             .setSsid(ssid)
             .setWpa2Passphrase(pass)
@@ -140,26 +204,44 @@ object WifiStreamLink {
             override fun onAvailable(network: Network) {
                 boundNetwork = network
                 status = "热点已连接，正在连 TCP…"
+                Wifi3DDebug.lastWifiEvent = "热点已连接 $ssid"
+                Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
                 synchronized(signal) { signal.notifyAll() }
             }
             override fun onUnavailable() {
                 boundNetwork = null
                 connected = false
-                status = "找不到圆屏热点 $ssid"
+                status = "找不到圆屏热点 $ssid，3秒后重试…"
+                Wifi3DDebug.lastWifiEvent = "onUnavailable 找不到热点 $ssid (第${retryCount}次)"
+                Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
+                if (running.get() && retryCount < 8) {
+                    scheduleHotspotRequest(context, ssid, pass, 3000L)
+                }
             }
             override fun onLost(network: Network) {
                 if (boundNetwork == network) {
                     boundNetwork = null
                     connected = false
-                    status = "圆屏热点已断开，等待重连…"
+                    status = "圆屏热点已断开，正在重连…"
+                    Wifi3DDebug.lastWifiEvent = "onLost 圆屏热点断开"
+                    Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
+                    if (running.get()) {
+                        scheduleHotspotRequest(context, ssid, pass, 2000L)
+                    }
                 }
             }
         }
         netCallback = cb
         try {
-            manager.requestNetwork(request, cb)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.requestNetwork(request, cb, 25_000)
+            } else {
+                manager.requestNetwork(request, cb)
+            }
         } catch (e: Exception) {
             status = "请求热点失败：${e.message}"
+            Wifi3DDebug.lastWifiEvent = "requestNetwork异常: ${e.message}"
+            Wifi3DDebug.logEvent("WIFI_ERR", Wifi3DDebug.lastWifiEvent)
         }
     }
 

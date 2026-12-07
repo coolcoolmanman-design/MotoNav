@@ -26,9 +26,15 @@ import org.json.JSONArray
  *    waiting stationary (0 km/h) at a red light keeps counting down smoothly without freezing.
  */
 object AmapAutoTrafficReceiver {
-    private const val PKG_AMAP_AUTO = "com.autonavi.amapauto"
+    private val KNOWN_AMAP_PKGS = listOf(
+        "com.autonavi.amapauto",
+        "com.autonavi.amapautp",        // 星月轨全透明版 / 共存版车机高德包名
+        "com.autonavi.amapauto.lite"
+    )
+    @Volatile private var detectedPkg: String? = null
     private const val ACTION_SEND = "AUTONAVI_STANDARD_BROADCAST_SEND"
     private const val ACTION_RECV = "AUTONAVI_STANDARD_BROADCAST_RECV"
+    private const val ACTION_HOUGE_LIGHT = "com.houge.light.LIGHT_DISTANCE_UPDATE"
     private const val PREFS_NAME = "motonav"
     private const val KEY_LINK_MODE = "amap_auto_link_mode"
     private const val KEY_COLOR_SCHEME = "amap_auto_lights_scheme"
@@ -171,6 +177,12 @@ object AmapAutoTrafficReceiver {
             val extras = intent?.extras ?: return
             val now = SystemClock.elapsedRealtime()
             lastBroadcastAt = now
+
+            if (intent.action == ACTION_HOUGE_LIGHT) {
+                handleHougeLight(extras, now)
+                return
+            }
+
             val keyType = extras.getInt("KEY_TYPE", -1)
 
             if (keyType == 60073) {
@@ -183,6 +195,46 @@ object AmapAutoTrafficReceiver {
                 lastDebug = "BC KEY_TYPE=$keyType $summary"
                 Wifi3DDebug.recordBroadcast(keyType, summary)
             }
+        }
+    }
+
+    /**
+     * v23：直接兼容「星月轨全透明版 V9.5.0.600066」内置 hougeLight (liblight.so) 广播：
+     * Action: com.houge.light.LIGHT_DISTANCE_UPDATE
+     * Extras: light_status (1=红, 2=绿, 3=黄, 4=黄闪), light_dir (0/2=直行, 1=左转, 3=右转, 4=掉头),
+     *         light_countdown (秒), light_dist (米)
+     */
+    @Synchronized
+    private fun handleHougeLight(extras: Bundle, now: Long) {
+        val rawStatus = firstSignedInt(extras, "light_status", "EXTRA_LIGHT_STATUS")
+        val rawDir = firstSignedInt(extras, "light_dir", "EXTRA_LIGHT_DIR")
+        val sec = firstPositiveInt(extras, "light_countdown", "EXTRA_LIGHT_COUNTDOWN")
+        val dist = firstSignedInt(extras, "light_dist", "EXTRA_LIGHT_DIST")
+
+        val col = when (rawStatus) {
+            1 -> 1          // 红灯
+            2 -> 2          // 绿灯
+            3, 4 -> 3       // 黄灯 / 黄闪
+            else -> 0
+        }
+        val slot = when (rawDir) {
+            1, 4 -> DIR_LEFT
+            3 -> DIR_RIGHT
+            0, 2 -> DIR_STRAIGHT
+            else -> DIR_STRAIGHT
+        }
+        val summary = "dir=$rawDir(${dirTag(slot)}) st=$rawStatus(${colorTag(col)}) sec=${sec}s dist=${dist}m"
+        lastDebug = "HOUGE $summary"
+        Wifi3DDebug.recordBroadcast(60074, "hougeLight $summary")
+
+        if (col in 1..3 && sec > 0) {
+            cruiseClocks[slot].update(col, sec, now)
+            hasCruiseSnapshot = true
+            singleClock.update(col, sec, now)
+            last60073Valid = "星月轨多灯 $summary"
+            Wifi3DDebug.logEvent("LIGHT", "houge $summary")
+        } else if (rawStatus == 0 && sec <= 0) {
+            cruiseClocks[slot].clear()
         }
     }
 
@@ -387,15 +439,15 @@ object AmapAutoTrafficReceiver {
             Wifi3DDebug.amapAutoSyncLog = "车机联动已关闭"
             return
         }
-        if (!isAmapAutoInstalled(appCtx)) {
-            Wifi3DDebug.amapAutoSyncLog = "未安装高德车机版 (com.autonavi.amapauto)"
+        val pkg = resolveAmapAutoPackage(appCtx)
+        if (pkg == null && lastBroadcastAt == 0L) {
+            Wifi3DDebug.amapAutoSyncLog = "未安装高德车机版 (amapauto/amapautp)"
             return
         }
         val mode = linkMode
         sendAmapCommandsForMode(appCtx, mode, destLat, destLng, destName)
 
         // 检查高德车机版是否已在后台存活；若冷启动未运行，自动唤醒并立即切回 MotoNav
-        val now = SystemClock.elapsedRealtime()
         tryStartAutoBackgroundService(appCtx)
         mainHandler.postDelayed({
             val alive = (SystemClock.elapsedRealtime() - lastBroadcastAt) < 15_000L
@@ -416,21 +468,23 @@ object AmapAutoTrafficReceiver {
     }
 
     private fun tryStartAutoBackgroundService(appCtx: Context) {
+        val pkg = resolveAmapAutoPackage(appCtx) ?: return
         val services = listOf(
             "com.autonavi.amapauto.background.AutoBackgroundService",
             "com.autonavi.amapauto.service.AutoService"
         )
         for (cls in services) {
             try {
-                val si = Intent().setClassName(PKG_AMAP_AUTO, cls)
+                val si = Intent().setClassName(pkg, cls)
                 appCtx.startService(si)
             } catch (_: Throwable) {}
         }
     }
 
     private fun sendBroadcastToAmap(appCtx: Context, block: Intent.() -> Unit) {
+        val pkg = resolveAmapAutoPackage(appCtx)
         val intent = Intent(ACTION_RECV).apply {
-            setPackage(PKG_AMAP_AUTO)
+            if (pkg != null) setPackage(pkg)
             addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
             putExtra("SOURCE_APP", "MotoNav")
             block()
@@ -501,7 +555,8 @@ object AmapAutoTrafficReceiver {
         returnToNav: Boolean
     ) {
         try {
-            val launch = appCtx.packageManager.getLaunchIntentForPackage(PKG_AMAP_AUTO) ?: return
+            val pkg = resolveAmapAutoPackage(appCtx) ?: return
+            val launch = appCtx.packageManager.getLaunchIntentForPackage(pkg) ?: return
             lastColdWakeAt = SystemClock.elapsedRealtime()
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
             appCtx.startActivity(launch)
@@ -545,12 +600,35 @@ object AmapAutoTrafficReceiver {
         clearAllLights()
     }
 
-    fun isAmapAutoInstalled(context: Context): Boolean = try {
-        context.packageManager.getPackageInfo(PKG_AMAP_AUTO, 0)
-        true
-    } catch (_: Exception) {
-        false
+    fun resolveAmapAutoPackage(context: Context): String? {
+        detectedPkg?.let { cached ->
+            try {
+                context.packageManager.getPackageInfo(cached, 0)
+                return cached
+            } catch (_: Exception) {
+                detectedPkg = null
+            }
+        }
+        for (pkg in KNOWN_AMAP_PKGS) {
+            try {
+                context.packageManager.getPackageInfo(pkg, 0)
+                detectedPkg = pkg
+                return pkg
+            } catch (_: Exception) {}
+        }
+        try {
+            val list = context.packageManager.queryBroadcastReceivers(Intent(ACTION_RECV), 0)
+            val found = list.firstOrNull()?.activityInfo?.packageName
+            if (!found.isNullOrBlank()) {
+                detectedPkg = found
+                return found
+            }
+        } catch (_: Exception) {}
+        return null
     }
+
+    fun isAmapAutoInstalled(context: Context): Boolean =
+        resolveAmapAutoPackage(context) != null || lastBroadcastAt > 0L
 
     private fun firstPositiveInt(b: Bundle, vararg keys: String): Int {
         for (k in keys) {
@@ -587,7 +665,9 @@ object AmapAutoTrafficReceiver {
         colorScheme = prefs.getInt(KEY_COLOR_SCHEME, SCHEME_AUTO).coerceIn(0, 2)
         if (registered) return
         registered = true
-        val filter = IntentFilter(ACTION_SEND)
+        val filter = IntentFilter(ACTION_SEND).apply {
+            addAction(ACTION_HOUGE_LIGHT)
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 appCtx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)

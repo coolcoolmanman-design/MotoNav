@@ -708,7 +708,8 @@ class NavActivity : AppCompatActivity() {
         val crossShowing = B.modeCrossActive || lastMirroredCross != null
         mapStatus.visibility = if (crossShowing) View.GONE else View.VISIBLE
         if (!crossShowing) {
-            mapStatus.text = MapFeeder.loadingStatus() + "\n" + if (emulate) "模拟导航 · 不记录轨迹" else RideRecorder.status()
+            val wifiLine = if (WifiStreamLink.connected) "Wi-Fi 3D: 已连接 ${WifiStreamLink.sentFps}fps" else "Wi-Fi 3D: ${WifiStreamLink.status}"
+            mapStatus.text = wifiLine + "\n" + if (emulate) "模拟导航 · 不记录轨迹" else RideRecorder.status()
         }
         if (crossShowing != crossLayoutShifted) {
             updateCrossViewportLayout()

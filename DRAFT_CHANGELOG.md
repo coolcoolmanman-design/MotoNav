@@ -1,4 +1,13 @@
-# MotoNav Android Wi-Fi 3D v22（修复开始导航误入 BLE 导航导致未进 Wi-Fi 推流 + v21/v20 全量修复）
+# MotoNav Android Wi-Fi 3D v23（修复 Wi-Fi 推流切入与热点重连 + 适配星月轨全透明版包名与多向红绿灯广播）
+
+## v23 核心修复与适配
+- **修复「规划开始导航后停在待机页、进不了 Wi-Fi 3D 推流」**：
+  - `BleLink.enterWifi3dMode()` 改为同步立置 `wifiHandoffPending=true` 并清空队列、强制复位 `writing=false` 直接底层写入 `#WIFI3D,1`（记录真实写回 `ok` 结果并在 +300ms 补发一次）；圆屏收到后主动断链重启时直接切入 `wifiPaused` 不触发无谓重连；
+  - `WifiStreamLink` 改为在 `#WIFI3D,1` 下发 **1.2 秒后再发起系统热点连接请求**（给 ESP32-S3 留足重启拉起 `MotoNav-Stream` SoftAP 的时间，避免首轮扫描扑空），优先复用已连上的 `MotoNav-Stream` 热点，并在 `onUnavailable`/`onLost` 时**自动重试**（不再永久死掉），全链路事件写入调试日志并在导航页顶部实时显示当前 Wi-Fi 推流状态；
+- **修复「已装高德车机版却显示未安装」**：实测星月轨全透明版（V9.5.0.600066）使用共存包名 `com.autonavi.amapautp`，现已在 `AndroidManifest.xml` `<queries>` 及 `AmapAutoTrafficReceiver` 中自动识别 `com.autonavi.amapauto` / `com.autonavi.amapautp` / `com.autonavi.amapauto.lite` 与动态广播接收器，后台静默唤醒与静音指令正式生效；
+- **原生抓取高德星月轨全透明版内置多向红绿灯广播**：新增监听 `com.houge.light.LIGHT_DISTANCE_UPDATE`（`light_status` `1`=红/`2`=绿/`3`=黄/`4`=黄闪，`light_dir` `1`=左转/`0,2`=直行/`3`=右转/`4`=掉头，`light_countdown`、`light_dist`），自动汇聚左转 / 直行 / 右转全部方向读秒到圆屏三向灯卡，无需另找车机版安装包。
+
+---
 
 ## v22 修复要点
 - **独占蓝牙通道下发 `#WIFI3D,1`**：新增 `BleLink.enterWifi3dMode()`，点击开始导航瞬间立即清空并屏蔽一切普通 BLE 导航/图片/地图包，将 `#WIFI3D,1` 置顶并在 +250ms 补发一次防无应答丢包，杜绝圆屏先收到 `L,300` 误入 BLE 导航，1.4 秒后再优雅释放蓝牙进入 Wi-Fi 3D 推流；
@@ -34,5 +43,5 @@
 - **免手动开 2 个 App**：开始导航时自动静默唤醒高德车机版后台服务并静音、保持巡航电子狗多灯态；若检测到车机版冷启动未运行，自动无动画拉起并通过 `10031` 退后台指令在 0.9 秒内自动切回 MotoNav（可在「地图 Key」页切换联动模式或一键测试唤醒）。
 
 ## 附件说明
-- `MotoNav-Wifi3D-v22-release.apk`：安卓正式签名安装包
-- `MotoNav-Wifi3D-v22-source.tar.gz`：本次 v22 完整源码包
+- `MotoNav-Wifi3D-v23-release.apk`：安卓正式签名安装包
+- `MotoNav-Wifi3D-v23-source.tar.gz`：本次 v23 完整源码包

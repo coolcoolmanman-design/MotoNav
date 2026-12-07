@@ -33,7 +33,12 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <intent>
+            <action android:name="AUTONAVI_STANDARD_BROADCAST_RECV" />
+        </intent>
         <package android:name="com.autonavi.amapauto" />
+        <package android:name="com.autonavi.amapautp" />
+        <package android:name="com.autonavi.amapauto.lite" />
         <package android:name="com.autonavi.minimap" />
     </queries>
     <!-- v6.2 android:name=".MotoNavApp"：启动时先把 App 里填的高德 key 交给高德 SDK -->
