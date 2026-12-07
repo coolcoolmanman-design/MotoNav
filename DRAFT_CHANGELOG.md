@@ -1,6 +1,12 @@
-# MotoNav Android Wi-Fi 3D v21（紧急修复规划路线断连 / 手动重连失效 / Wi-Fi 推流未拉起 + v20 实测全量修复）
+# MotoNav Android Wi-Fi 3D v22（修复开始导航误入 BLE 导航导致未进 Wi-Fi 推流 + v21/v20 全量修复）
 
-## v21 紧急修复（蓝牙与 Wi-Fi 3D 切换链路）
+## v22 修复要点
+- **独占蓝牙通道下发 `#WIFI3D,1`**：新增 `BleLink.enterWifi3dMode()`，点击开始导航瞬间立即清空并屏蔽一切普通 BLE 导航/图片/地图包，将 `#WIFI3D,1` 置顶并在 +250ms 补发一次防无应答丢包，杜绝圆屏先收到 `L,300` 误入 BLE 导航，1.4 秒后再优雅释放蓝牙进入 Wi-Fi 3D 推流；
+- **记录 3D 启动异常到调试面板**：不再静默吞掉 `Wifi3DStreamHost.start()` 异常。
+
+---
+
+## v21 修复（蓝牙与 Wi-Fi 3D 切换链路）
 - **修复「一规划路线就断开蓝牙且圆屏不进 Wi-Fi 推流」**：将 `#WIFI3D,1` 下发、`BleLink.pauseForWifi3dDelayed` 与 `Wifi3DStreamHost.start` 从路线规划阶段调用的 `NaviBridge.attach()` 移出，改为仅在真正点击开始导航（`NaviBridge.beginNavigation()`）时触发；同时将 BLE 断开延时从 `300ms` 放宽至 `900ms`，确保 `#WIFI3D,1` 先完整写入圆屏后再优雅释放蓝牙，路线规划、比选方案或取消返回不再断开圆屏；
 - **修复「断开状态下手动点重新连接连不上」**：新增 `BleLink.forceReconnect()` 绑定到「重新连接圆屏」按钮，强制解除残留 `wifiPaused` 锁定、取消延迟任务并清理半开 GATT/扫描状态，随时一键秒连。
 
@@ -28,5 +34,5 @@
 - **免手动开 2 个 App**：开始导航时自动静默唤醒高德车机版后台服务并静音、保持巡航电子狗多灯态；若检测到车机版冷启动未运行，自动无动画拉起并通过 `10031` 退后台指令在 0.9 秒内自动切回 MotoNav（可在「地图 Key」页切换联动模式或一键测试唤醒）。
 
 ## 附件说明
-- `MotoNav-Wifi3D-v21-release.apk`：安卓正式签名安装包
-- `MotoNav-Wifi3D-v21-source.tar.gz`：本次 v21 完整源码包
+- `MotoNav-Wifi3D-v22-release.apk`：安卓正式签名安装包
+- `MotoNav-Wifi3D-v22-source.tar.gz`：本次 v22 完整源码包

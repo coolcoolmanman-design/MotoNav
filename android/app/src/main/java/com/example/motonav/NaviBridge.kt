@@ -204,8 +204,7 @@ object NaviBridge {
             android.util.Log.i("MotoNavArrival","begin session=${arrivalSession.generation()} simulation=$emulate")
             val c = appContext
             if (c != null) {
-                BleLink.sendEvent("#WIFI3D,1")
-                BleLink.pauseForWifi3dDelayed(900L)
+                BleLink.enterWifi3dMode(1400L)
                 Wifi3DStreamHost.start(c)
             }
         }

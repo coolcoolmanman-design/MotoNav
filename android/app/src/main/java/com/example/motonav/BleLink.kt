@@ -147,6 +147,7 @@ object BleLink {
     private val lastImg = HashMap<Int, Img?>()
     private val imgId = IntArray(16)               // v17 12 → 16：音乐歌词用到 slot 12（与固件对齐），防越界闪退
     @Volatile private var wifiPaused = false        // v18：Wi-Fi 3D 推流期间暂停 BLE 后台重连，避免 GATT 栈卡死
+    @Volatile private var wifiHandoffPending = false // v22：正在独占发送 #WIFI3D,1，屏蔽一切普通 BLE 导航/地图包防抢占
 
     // ---- 给界面看的统计 ----
     @Volatile var sentCount = 0
@@ -176,6 +177,7 @@ object BleLink {
     fun stopAuto() {
         auto = false
         wifiPaused = false
+        wifiHandoffPending = false
         handler.removeCallbacksAndMessages(null)
         stopScan()
         closeCurrent()
@@ -184,6 +186,7 @@ object BleLink {
     }
 
     private val pauseWifiRunnable = Runnable {
+        wifiHandoffPending = false
         wifiPaused = true
         handler.removeCallbacks(retryRunnable)
         stopScan()
@@ -192,10 +195,39 @@ object BleLink {
         status = "Wi-Fi 3D 推流中（蓝牙已暂停）"
     }
 
-    /** v21：进入 Wi-Fi 3D 推流时延迟干净关闭 BLE（默认 900ms 确保 #WIFI3D,1 先通过 GATT 写完送达圆屏）。 */
-    fun pauseForWifi3dDelayed(delayMs: Long = 900L) {
-        handler.removeCallbacks(pauseWifiRunnable)
-        handler.postDelayed(pauseWifiRunnable, delayMs)
+    private val resendWifi3dRunnable = Runnable {
+        if (!wifiHandoffPending || !ready) return@Runnable
+        synchronized(lock) {
+            queue.clear()
+            bulkQ.clear()
+            queue.addFirst(Out("#WIFI3D", "#WIFI3D,1".toByteArray(Charsets.UTF_8)))
+        }
+        pump()
+    }
+
+    /**
+     * v22：独占蓝牙通道下发 #WIFI3D,1 切换圆屏到 Wi-Fi 热点模式：
+     * 1) 立即清空并屏蔽一切普通 BLE 导航/图片/地图包，杜绝圆屏误入 BLE 导航；
+     * 2) 置顶立即发送 #WIFI3D,1，并在 +250ms 补发一次防 WRITE_TYPE_NO_RESPONSE 丢包；
+     * 3) 1400ms 后优雅释放蓝牙 GATT，把 2.4GHz 通道完全让给 Wi-Fi 3D 推流。
+     */
+    fun enterWifi3dMode(delayCloseMs: Long = 1400L) {
+        handler.post {
+            handler.removeCallbacks(pauseWifiRunnable)
+            handler.removeCallbacks(resendWifi3dRunnable)
+            handler.removeCallbacks(retryRunnable)
+            wifiHandoffPending = true
+            wifiPaused = false
+            synchronized(lock) {
+                queue.clear()
+                bulkQ.clear()
+                queue.addFirst(Out("#WIFI3D", "#WIFI3D,1".toByteArray(Charsets.UTF_8)))
+            }
+            Wifi3DDebug.logEvent("WIFI", "BLE独占下发 #WIFI3D,1 (ready=$ready verified=$verified)")
+            pump()
+            handler.postDelayed(resendWifi3dRunnable, 250L)
+            handler.postDelayed(pauseWifiRunnable, delayCloseMs)
+        }
     }
 
     /** v21：退出 Wi-Fi 3D 推流后取消延迟暂停，等圆屏重启完（~2.8s）发起全新 BLE 扫描重连。 */
@@ -203,6 +235,8 @@ object BleLink {
         appContext = context.applicationContext
         handler.post {
             handler.removeCallbacks(pauseWifiRunnable)
+            handler.removeCallbacks(resendWifi3dRunnable)
+            wifiHandoffPending = false
             wifiPaused = false
             handler.removeCallbacks(retryRunnable)
             stopScan()
@@ -223,7 +257,9 @@ object BleLink {
         registerBondWatch(appCtx)
         handler.post {
             handler.removeCallbacks(pauseWifiRunnable)
+            handler.removeCallbacks(resendWifi3dRunnable)
             handler.removeCallbacks(retryRunnable)
+            wifiHandoffPending = false
             wifiPaused = false
             auto = true
             stopScan()
@@ -638,6 +674,7 @@ object BleLink {
 
     /** 发送一条文字消息（导航、车速、测速、车道、亮度、心跳） */
     fun send(msg: String) {
+        if (wifiHandoffPending || wifiPaused) return
         val k = keyOf(msg)
         synchronized(lock) {
             if (msg == "C") {
@@ -656,6 +693,7 @@ object BleLink {
 
     /** v7.9 发一次性的事件（到达统计、途经点）：不记进“重连补发”，免得重连后又放一遍特效 */
     fun sendEvent(msg: String) {
+        if ((wifiHandoffPending || wifiPaused) && msg != "#WIFI3D,1") return
         synchronized(lock) { enqueue("EV" + msg.take(2), msg.toByteArray(Charsets.UTF_8)) }   // 先后顺序无所谓：圆屏放特效 0.9 秒后才显示统计
         pump()
     }
@@ -671,6 +709,7 @@ object BleLink {
     }
 
     fun sendImage(slot: Int, w: Int, h: Int, data: ByteArray) {
+        if (wifiHandoffPending || wifiPaused) return
         val img = Img(w, h, data)
         synchronized(lock) {
             lastImg[slot] = img
@@ -680,10 +719,11 @@ object BleLink {
     }
 
     /**
-     * v2.0 发送一份大块数据（地图块/路线）。同类型还没发完的旧数据直接作废。
+     * v20 发送一份大块数据（地图块/路线）。同类型还没发完的旧数据直接作废。
      * 每片：'M' 类型 编号 总片数(2) 片序号(2) 总字节(4) 偏移(4) + 数据
      */
     fun sendBulk(type: Int, id: Int, data: ByteArray) {
+        if (wifiHandoffPending || wifiPaused) return
         synchronized(lock) {
             bulkQ.removeAll { it.type == type }
             if (!ready) return

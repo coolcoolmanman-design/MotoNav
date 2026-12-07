@@ -245,7 +245,9 @@ object Wifi3DStreamHost {
                 mainHandler.removeCallbacks(hudTicker)
                 mainHandler.postDelayed(cameraTicker, CAMERA_TICK_MS)
                 mainHandler.postDelayed(hudTicker, HUD_TICK_MS)
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
+                Wifi3DDebug.lastWifiEvent = "3D启动异常: ${e.javaClass.simpleName}: ${e.message}"
+                Wifi3DDebug.logEvent("WIFI_ERR", Wifi3DDebug.lastWifiEvent)
                 stop()
             }
         }
