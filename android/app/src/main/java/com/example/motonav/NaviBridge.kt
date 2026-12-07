@@ -867,13 +867,31 @@ object NaviBridge {
                     "showLaneInfo" -> onLaneInfo(args)
                     "hideLaneInfo" -> onLaneHide()
                     "showCross" -> {
-                        modeCrossActive = false
                         val cross = args?.getOrNull(0) as? AMapNaviCross
-                        val bmp = cross?.bitmap ?: try { args?.getOrNull(0)?.javaClass?.getMethod("getBitmap")?.invoke(args[0]) as? android.graphics.Bitmap } catch (_: Exception) { null }
+                        var bmp = cross?.bitmap ?: try {
+                            args?.getOrNull(0)?.javaClass?.getMethod("getBitmap")?.invoke(args[0]) as? android.graphics.Bitmap
+                        } catch (_: Exception) { null }
+                        if (bmp == null) {
+                            val raw = try {
+                                (args?.getOrNull(0)?.javaClass?.getMethod("getBuffer")?.invoke(args[0]) as? ByteArray)
+                                    ?: (args?.getOrNull(0)?.javaClass?.getMethod("getPicBuf1")?.invoke(args[0]) as? ByteArray)
+                            } catch (_: Exception) { null }
+                            if (raw != null && raw.isNotEmpty()) {
+                                bmp = try { android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size) } catch (_: Exception) { null }
+                            }
+                        }
                         Wifi3DDebug.showCrossCount++
-                        Wifi3DDebug.lastShowCross = if (bmp != null) "${bmp.width}x${bmp.height}" else "bmp=null (${args?.getOrNull(0)?.javaClass?.simpleName})"
-                        Wifi3DDebug.logEvent("CROSS", "showCross ${Wifi3DDebug.lastShowCross}")
-                        if (bmp != null) Wifi3DStreamHost.setCrossImage(bmp)
+                        if (bmp != null) {
+                            modeCrossActive = false
+                            Wifi3DDebug.lastShowCross = "${bmp.width}x${bmp.height}"
+                            Wifi3DDebug.logEvent("CROSS", "showCross ${Wifi3DDebug.lastShowCross}")
+                            Wifi3DStreamHost.setCrossImage(bmp)
+                        } else {
+                            // 高德 SDK 10.x 部分实景路口图直接绘制在 AMapNaviView 内部而不返回 bitmap，启用 TextureView 镜像兜底
+                            modeCrossActive = true
+                            Wifi3DDebug.lastShowCross = "bmp=null (${args?.getOrNull(0)?.javaClass?.simpleName}) -> 镜像兜底"
+                            Wifi3DDebug.logEvent("CROSS", "showCross ${Wifi3DDebug.lastShowCross}")
+                        }
                     }
                     "showModeCross" -> {
                         modeCrossActive = true

@@ -59,10 +59,10 @@ object Wifi3DStreamHost {
     private const val STREAM_SIDE = 466       // Native 1:1 466x466 sharpness (zero upscale blur!)
     private const val MAP_VIEW_H = 546        // Hides bottom AMap watermark outside 466 circle
     private const val CAR_SCREEN_Y = 326
-    private const val CAMERA_TICK_MS = 40L    // 25 Hz smooth camera interpolation
+    private const val CAMERA_TICK_MS = 33L    // 30 Hz smooth camera interpolation
     private const val HUD_TICK_MS = 250L      // 4 Hz live HUD tick (keeps countdown ticking while parked!)
-    private const val TARGET_FRAME_MS = 50L   // ~20 fps cap
-    private const val JPEG_QUALITY = 76
+    private const val TARGET_FRAME_MS = 38L   // Avoids 60Hz vsync aliasing (50ms dropped to 66.7ms=15fps; 38ms -> steady ~20fps!)
+    private const val JPEG_QUALITY = 70       // Crisp on 466px AMOLED, ~25% smaller JPEG -> faster ESP32-S3 decode
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var encodeThread: HandlerThread? = null
@@ -114,7 +114,8 @@ object Wifi3DStreamHost {
 
     private var reusableRowBuf: Bitmap? = null
     private var streamBmp: Bitmap? = null
-    private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var streamCanvas: Canvas? = null
+    private val copyPaint = Paint()           // 1:1 466x466 crop needs no bilinear filter overhead
     private val srcFullRect = Rect(0, 0, SIDE, SIDE)
     private val dstStreamRect = Rect(0, 0, STREAM_SIDE, STREAM_SIDE)
     private val jpegOut = ByteArrayOutputStream(24 * 1024)
@@ -274,7 +275,7 @@ object Wifi3DStreamHost {
         running = false
         val ctx = appContextRef
         WifiStreamLink.stop(sendExitCmd = true)
-        if (ctx != null) BleLink.resumeAfterWifi3d(ctx, 2800L)
+        if (ctx != null) BleLink.resumeAfterWifi3d(ctx, 1800L)
         mainHandler.post {
             mainHandler.removeCallbacks(cameraTicker)
             mainHandler.removeCallbacks(hudTicker)
@@ -300,7 +301,7 @@ object Wifi3DStreamHost {
             encodeThread?.quitSafely()
             encodeThread = null; encodeHandler = null
             reusableRowBuf?.recycle(); reusableRowBuf = null
-            streamBmp?.recycle(); streamBmp = null
+            streamBmp?.recycle(); streamBmp = null; streamCanvas = null
         }
     }
 
@@ -750,10 +751,17 @@ object Wifi3DStreamHost {
                 }
             srcBmp.copyPixelsFromBuffer(buf)
 
-            val outBmp = streamBmp ?: Bitmap.createBitmap(STREAM_SIDE, STREAM_SIDE, Bitmap.Config.ARGB_8888).also {
-                streamBmp = it
+            val outBmp: Bitmap
+            if (paddedW == SIDE && STREAM_SIDE == SIDE) {
+                outBmp = srcBmp
+            } else {
+                outBmp = streamBmp ?: Bitmap.createBitmap(STREAM_SIDE, STREAM_SIDE, Bitmap.Config.ARGB_8888).also {
+                    streamBmp = it
+                    streamCanvas = Canvas(it)
+                }
+                val cv = streamCanvas ?: Canvas(outBmp).also { streamCanvas = it }
+                cv.drawBitmap(srcBmp, srcFullRect, dstStreamRect, copyPaint)
             }
-            Canvas(outBmp).drawBitmap(srcBmp, srcFullRect, dstStreamRect, scalePaint)
 
             jpegOut.reset()
             outBmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut)

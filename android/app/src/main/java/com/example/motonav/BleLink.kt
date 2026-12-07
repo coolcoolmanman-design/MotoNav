@@ -468,6 +468,8 @@ object BleLink {
             status = "已连接（高速模式，数据包 ${maxWrite()} 字节）"
             resendAll()
             sendEvent("#HM,0")
+            // 重连/退出 Wi-Fi 3D 后 1.5s 再补发一次时钟，防止刚协商完 MTU/PHY 时首条 #TIME 无应答丢包导致圆屏不显示时间
+            handler.postDelayed({ syncClock(force = true) }, 1500L)
         }
     }
 
@@ -635,13 +637,19 @@ object BleLink {
             queue.clear()
             bulkQ.clear()
             writing = false
-            // 亮度放最前面，然后是导航和其他状态
+            // 亮度与时钟放最前面，确保圆屏重启重连 BLE 后第一时间恢复时间显示
             lastState["#b"]?.let { enqueue("#b", it.toByteArray()) }
-            for ((k, v) in lastState) if (k != "#b") enqueue(k, v.toByteArray())
+            val ms = System.currentTimeMillis()
+            val utcSec = ms / 1000L
+            val tzOff = java.util.TimeZone.getDefault().getOffset(ms) / 1000
+            val timeMsg = "#TIME,$utcSec,$tzOff"
+            lastState["#TIME"] = timeMsg
+            lastClockSyncAt = now()
+            enqueue("#TIME", timeMsg.toByteArray(Charsets.UTF_8))
+            for ((k, v) in lastState) if (k != "#b" && k != "#TIME") enqueue(k, v.toByteArray())
             for ((slot, img) in lastImg) enqueueImage(slot, img)
         }
         pump()
-        syncClock(force = true)
         Weather.request()
         MusicBridge.syncSettings()
         MusicBridge.refresh(true)

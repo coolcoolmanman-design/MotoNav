@@ -279,7 +279,10 @@ object WifiStreamLink {
                 Wifi3DDebug.lastWifiEvent = "TCP已连接 $host:$port"
                 Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
 
-                // Sync music style/metadata/cover immediately over zero-latency Wi-Fi TCP!
+                // Sync clock + music style/metadata/cover immediately over zero-latency Wi-Fi TCP!
+                val nowMs = System.currentTimeMillis()
+                val tzOff = java.util.TimeZone.getDefault().getOffset(nowMs) / 1000
+                sendCommand("#TIME,${nowMs / 1000L},$tzOff")
                 MusicBridge.syncSettings()
                 MusicBridge.refresh(true)
                 CoverBridge.resendLast()
@@ -293,7 +296,10 @@ object WifiStreamLink {
                             val line = br.readLine() ?: break
                             val p = line.trim().split(",")
                             if (p.size >= 3 && p[0] == "T" && p[1] == "M") {
+                                Wifi3DDebug.logEvent("MUSIC", "Wi-Fi上行触控 ${p[2]}")
                                 MusicBridge.onScreenEvent(p[2], p.drop(3).joinToString(","))
+                            } else if (p.size >= 2 && p[0] == "T") {
+                                CallWatcher.onScreenTouch(p)
                             }
                         }
                     } catch (_: Exception) {}

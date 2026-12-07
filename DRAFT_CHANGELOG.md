@@ -1,4 +1,17 @@
-# MotoNav Android Wi-Fi 3D v24（恢复锁屏持续显示路口放大图 + 修正共存版车机高德状态显示）
+# MotoNav Android Wi-Fi 3D v25（466px 帧率优化至 ~18-20fps + 重连秒恢复时钟 + showCross 兜底 + Wi-Fi 音乐触控日志）
+
+## v25 核心优化与修复
+- **保持 466×466 清晰度并提升推流帧率（15fps → ~18–20fps）**：
+  - 将 `TARGET_FRAME_MS` 从 `50ms` 改为 `38ms`（彻底消除卡在 60Hz 刷新边界掉到 `66.7ms = 15fps` 的现象），相机平滑插值同步提至 `30Hz`；
+  - `JPEG_QUALITY` 调至 `70`（466px AMOLED 视觉无损，JPEG 体积减小 ~25%，显著降低 ESP32-S3 软解与 Wi-Fi 传输耗时），复用 `Canvas` 消除每帧对象分配与无谓双线性重采样；
+- **修复退出导航重连 BLE 后圆屏时间不显示**：
+  - `BleLink.resendAll()` 将 `#TIME` 时钟指令置顶排在亮度之后第一时间下发，并在认证完成 `+1.5s` 再补发一次防 MTU/PHY 切换丢包；同时将退出 Wi-Fi 3D 后的 BLE 重连延迟从 `2.8s` 缩短至 `1.8s`；
+- **修复高德 SDK 10.x `showCross(bmp=null)` 实景路口图丢失**：
+  - `showCross` 回调优先解析 `getBitmap()` 与 `getBuffer()`/`getPicBuf1()` 原始字节（锁屏亦可直接解码显示）；若均为空则自动启用 `TextureView` 镜像兜底（不再被误置 `modeCrossActive=false` 屏蔽）；
+- **Wi-Fi 推流状态音乐控制核查与增强**：
+  - 确认 Wi-Fi TCP 通道已完整支持歌名/歌手/歌词（`IMG\0`）、128×128 封面（`CVR\0`）、样式偏好（`#MS`/`#MBG`/`#ML`/`#RC`）及全双工上行切歌/暂停（`T,M,P/N/T`）；新增连接时同步 `#TIME`、来电触控转发与 `[MUSIC]` 触控事件调试日志。
+
+---
 
 ## v24 核心修复
 - **恢复锁屏持续显示路口放大图**：
@@ -51,5 +64,5 @@
 - **免手动开 2 个 App**：开始导航时自动静默唤醒高德车机版后台服务并静音、保持巡航电子狗多灯态；若检测到车机版冷启动未运行，自动无动画拉起并通过 `10031` 退后台指令在 0.9 秒内自动切回 MotoNav（可在「地图 Key」页切换联动模式或一键测试唤醒）。
 
 ## 附件说明
-- `MotoNav-Wifi3D-v24-release.apk`：安卓正式签名安装包
-- `MotoNav-Wifi3D-v24-source.tar.gz`：本次 v24 完整源码包
+- `MotoNav-Wifi3D-v25-release.apk`：安卓正式签名安装包
+- `MotoNav-Wifi3D-v25-source.tar.gz`：本次 v25 完整源码包

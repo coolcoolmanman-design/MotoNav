@@ -100,10 +100,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="wifi-3d-draft-v24"
-          TITLE="MotoNav Android Wi-Fi 3D v24 (Draft)"
-          OUT_APK="/tmp/MotoNav-Wifi3D-v24-release.apk"
-          SRC_TAR="/tmp/MotoNav-Wifi3D-v24-source.tar.gz"
+          TAG="wifi-3d-draft-v25"
+          TITLE="MotoNav Android Wi-Fi 3D v25 (Draft)"
+          OUT_APK="/tmp/MotoNav-Wifi3D-v25-release.apk"
+          SRC_TAR="/tmp/MotoNav-Wifi3D-v25-source.tar.gz"
           cp "$APK_PATH" "$OUT_APK"
           tar --exclude='.git' --exclude='android/keystore' --exclude='android/app/build' --exclude='android/.gradle' -czf "$SRC_TAR" android DRAFT_CHANGELOG.md .github
           gh release delete "$TAG" --yes 2>/dev/null || true
