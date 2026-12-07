@@ -351,7 +351,7 @@ class RoundHudOverlayView(context: Context) : View(context) {
             if (hasMulti) {
                 drawHorizontalThreeCircleMultiLight(canvas, multi, spec, compact = false)
                 if (state.camLimit > 0) {
-                    drawSpeedLimitBadge(canvas, 382f, 316f, state.camLimit, radius = 21f)
+                    drawSpeedLimitBadge(canvas, 382f, 322f, state.camLimit, radius = 21f)
                 }
             } else {
                 if (hasSingle) {
@@ -649,11 +649,12 @@ class RoundHudOverlayView(context: Context) : View(context) {
     }
 
     /**
-     * v26 精修「并排三圆环·读秒在圈内」多向信号灯胶囊（替换原有竖排卡片）：
+     * v27 精修 A「大箭头顶置并排三圆环·读秒在圈内」多向信号灯胶囊：
      * - 磨砂玻璃圆角胶囊 + 顶部极细高光描边（跟随当前 3D 配色方案）
      * - 左转 / 直行 / 右转三枚独立圆环并排展示：
-     *   - 激活态：上方精致迷你方向箭头（同灯色）+ 柔和外发光 + 饱和实心灯圆 + 圈内高对比粗体读秒数字
-     *   - 无数据态：暗灰圆环 + 居中淡灰方向箭头，三灯位始终工整对齐
+     *   - 上方加粗大号方向箭头（~17px / 紧凑 14.5px），骑行距离一眼可辨
+     *   - 激活态：柔和外发光 + 饱和实心灯圆（直径 34px / 紧凑 29px）+ 圈内高对比粗体大读秒
+     *   - 无数据态：暗灰圆环 + 居中淡灰圆点，三灯位始终工整对齐
      */
     private fun drawHorizontalThreeCircleMultiLight(
         canvas: Canvas,
@@ -664,31 +665,31 @@ class RoundHudOverlayView(context: Context) : View(context) {
         val cols = lights.take(3)
         if (cols.isEmpty()) return
 
-        val circleR = if (compact) 13.5f else 15.5f
-        val stepX = if (compact) 36f else 41f
-        val padX = if (compact) 10f else 11f
+        val circleR = if (compact) 14.5f else 17.0f
+        val stepX = if (compact) 38f else 44f
+        val padX = if (compact) 11f else 13f
         val cardW = padX * 2f + (cols.size - 1) * stepX + circleR * 2f
-        val cardH = if (compact) 48f else 56f
-        val right = if (compact) 416f else 428f
+        val cardH = if (compact) 58f else 68f
+        val right = if (compact) 418f else 430f
         val left = right - cardW
-        val top = if (compact) 286f else 222f
+        val top = if (compact) 280f else 216f
         val rect = RectF(left, top, right, top + cardH)
-        val corner = cardH / 2f
+        val corner = if (compact) 19f else 22f
 
         // 1. Frosted dark glass capsule + palette border + subtle top glass sheen
         canvas.drawRoundRect(rect, corner, corner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = (spec.badgeFill and 0x00FFFFFF) or 0xE6000000.toInt()
+            color = (spec.badgeFill and 0x00FFFFFF) or 0xE8000000.toInt()
         })
         canvas.drawRoundRect(rect, corner, corner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = 1.8f; color = spec.badgeStroke
+            style = Paint.Style.STROKE; strokeWidth = 1.9f; color = spec.badgeStroke
         })
         canvas.drawLine(
-            left + corner * 0.7f, top + 1.8f, right - corner * 0.7f, top + 1.8f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x44FFFFFF; strokeWidth = 1.1f }
+            left + corner * 0.8f, top + 1.8f, right - corner * 0.8f, top + 1.8f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x48FFFFFF; strokeWidth = 1.2f }
         )
 
-        val circleCy = top + cardH - circleR - (if (compact) 5.5f else 6.5f)
-        val arrowCy = top + (if (compact) 9.5f else 11.5f)
+        val arrowCy = top + (if (compact) 13.0f else 15.5f)
+        val circleCy = top + cardH - circleR - (if (compact) 6.5f else 7.5f)
 
         val numP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
@@ -704,32 +705,32 @@ class RoundHudOverlayView(context: Context) : View(context) {
             val active = item.color in 1..3 && item.seconds > 0
             val col = lightColorInt(item.color)
 
-            // Crisp mini direction arrow above circle (colored when active, muted when inactive)
+            // Large bold directional arrow cleanly centered above circle (~17px normal / 14.5px compact)
             canvas.save()
             canvas.translate(cxCircle, arrowCy)
-            val aScale = if (compact) 0.44f else 0.50f
+            val aScale = if (compact) 0.78f else 0.92f
             canvas.scale(aScale, aScale)
-            drawDirSignalArrow(canvas, item.dir, 0f, 0f, if (active) col else 0x888EA0AC.toInt())
+            drawDirSignalArrow(canvas, item.dir, 0f, 0f, if (active) col else 0x999EB2C0.toInt())
             canvas.restore()
 
             if (active) {
                 // Soft outer glow halo
-                haloP.color = (col and 0x00FFFFFF) or 0x40000000
-                canvas.drawCircle(cxCircle, circleCy, circleR + 3.2f, haloP)
+                haloP.color = (col and 0x00FFFFFF) or 0x44000000
+                canvas.drawCircle(cxCircle, circleCy, circleR + 3.5f, haloP)
 
                 // Vibrant filled signal circle
                 fillP.color = col
                 canvas.drawCircle(cxCircle, circleCy, circleR, fillP)
 
                 // Crisp inner bevel rim for glass depth
-                rimP.color = 0x66FFFFFF
+                rimP.color = 0x70FFFFFF
                 canvas.drawCircle(cxCircle, circleCy, circleR - 0.8f, rimP)
 
-                // High-contrast countdown digits centered inside the circle
+                // High-contrast bold countdown digits centered inside the circle
                 val secStr = item.seconds.coerceAtMost(999).toString()
                 val baseSize = when {
-                    secStr.length >= 3 -> if (compact) 11.5f else 13f
-                    else -> if (compact) 15f else 17.5f
+                    secStr.length >= 3 -> if (compact) 12.5f else 14.5f
+                    else -> if (compact) 16.5f else 19.5f
                 }
                 numP.textSize = baseSize
                 if (item.color == 3) {
@@ -742,17 +743,13 @@ class RoundHudOverlayView(context: Context) : View(context) {
                 val baseline = circleCy - (numP.descent() + numP.ascent()) / 2f
                 canvas.drawText(secStr, cxCircle, baseline, numP)
             } else {
-                // Inactive slot: muted dark slate circle with centered dim direction arrow
+                // Inactive slot: muted dark slate circle with clean centered dot (arrow already clearly above)
                 fillP.color = 0xAA3A4852.toInt()
                 canvas.drawCircle(cxCircle, circleCy, circleR - 0.5f, fillP)
-                rimP.color = 0x449EB0BC
+                rimP.color = 0x509EB0BC
                 canvas.drawCircle(cxCircle, circleCy, circleR - 0.5f, rimP)
-                canvas.save()
-                canvas.translate(cxCircle, circleCy)
-                val innerScale = if (compact) 0.52f else 0.58f
-                canvas.scale(innerScale, innerScale)
-                drawDirSignalArrow(canvas, item.dir, 0f, 0f, 0xBB9CB0BC.toInt())
-                canvas.restore()
+                fillP.color = 0xB8B4C6D2.toInt()
+                canvas.drawCircle(cxCircle, circleCy, if (compact) 3.4f else 4.0f, fillP)
             }
         }
     }

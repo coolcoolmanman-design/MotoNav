@@ -334,7 +334,7 @@ object Wifi3DStreamHost {
         val m = aMap
         val mv = mapView
         val spec = Wifi3DPalette.specFor(night)
-        m?.mapType = if (night) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
+        m?.mapType = spec.mapType
         mv?.setLayerType(View.LAYER_TYPE_HARDWARE, spec.makeMapPaint())
         pendingRoutePoints?.let { if (m != null) drawRouteNow(m, it) }
     }
