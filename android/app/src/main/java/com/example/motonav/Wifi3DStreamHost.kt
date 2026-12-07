@@ -99,6 +99,7 @@ object Wifi3DStreamHost {
         stopNow()
     }
     private var curNightMode: Boolean? = null
+    private var curThemeKey: String? = null
 
     private var poseInit = false
     private var curLat = 0.0
@@ -167,9 +168,27 @@ object Wifi3DStreamHost {
         }
     }
 
-    private fun isNightNow(): Boolean {
-        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        return h >= 19 || h < 6
+    private fun isNightNow(): Boolean = when (MapFeeder.nightMode) {
+        MapFeeder.NIGHT_OFF -> false
+        MapFeeder.NIGHT_ON -> true
+        else -> {
+            val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            h >= 19 || h < 6
+        }
+    }
+
+    /** Called when user changes day/night mode or 3D minimap palette in settings. */
+    fun refreshTheme() {
+        if (!running) return
+        mainHandler.post {
+            if (!running) return@post
+            val night = isNightNow()
+            curThemeKey = null
+            applyDayNight(night)
+            val fresh = NaviBridge.buildCurrentHudState()
+            val effTotal = if (trafficTotalM > 0) trafficTotalM else routeTotalM.toInt()
+            hudView?.update(fresh.copy(isNight = night, trafficSegs = trafficSegs, routeTotalM = effTotal))
+        }
     }
 
     fun start(context: Context) {
@@ -177,8 +196,10 @@ object Wifi3DStreamHost {
         running = true
         poseInit = false
         curNightMode = null
+        curThemeKey = null
         val appCtx = context.applicationContext
         appContextRef = appCtx
+        Wifi3DPalette.load(appCtx)
         AmapAutoTrafficReceiver.register(appCtx)
         WifiStreamLink.start(appCtx)
 
@@ -306,12 +327,15 @@ object Wifi3DStreamHost {
     }
 
     private fun applyDayNight(night: Boolean) {
-        if (curNightMode == night) return
+        val key = "${if (night) 1 else 0}:${Wifi3DPalette.dayIndex}:${Wifi3DPalette.nightIndex}"
+        if (curNightMode == night && curThemeKey == key) return
         curNightMode = night
+        curThemeKey = key
         val m = aMap
         val mv = mapView
+        val spec = Wifi3DPalette.specFor(night)
         m?.mapType = if (night) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
-        mv?.setLayerType(View.LAYER_TYPE_HARDWARE, if (night) nightMapPaint else dayMapPaint)
+        mv?.setLayerType(View.LAYER_TYPE_HARDWARE, spec.makeMapPaint())
         pendingRoutePoints?.let { if (m != null) drawRouteNow(m, it) }
     }
 
@@ -561,12 +585,14 @@ object Wifi3DStreamHost {
         clearRoutePolylines()
         if (points.size < 2) return
         val night = curNightMode == true
+        val spec = Wifi3DPalette.specFor(night)
         lastTraveledRedrawM = curTraveledM
-        val greyDone = if (night) 0xFF4A5C68.toInt() else 0xFF8C9CA8.toInt()
+        val greyDone = spec.traveledColor
+        val wScale = spec.routeWidthScale
 
         routeOutline = m.addPolyline(
-            PolylineOptions().addAll(points).width(21f)
-                .color(if (night) 0xD808141E.toInt() else 0xCC0D202C.toInt()).zIndex(10f)
+            PolylineOptions().addAll(points).width(21f * wScale)
+                .color(spec.routeOutlineColor).zIndex(10f)
         )
 
         val hasCum = routeCumM.size == points.size && routeTotalM > 1.0
@@ -579,7 +605,7 @@ object Wifi3DStreamHost {
         fun flushRun() {
             if (hasRun && runPts.size >= 2) {
                 m.addPolyline(
-                    PolylineOptions().addAll(runPts).width(14f).color(curColor).zIndex(11f)
+                    PolylineOptions().addAll(runPts).width(14f * wScale).color(curColor).zIndex(11f)
                 )?.let { routeLines.add(it) }
             }
             runPts.clear()

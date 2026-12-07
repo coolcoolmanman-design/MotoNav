@@ -855,12 +855,44 @@ class MainActivity : AppCompatActivity() {
         // v2.8 夜间配色
         card.addView(subhead("夜间配色"))
         card.addView(segmented(listOf(MapFeeder.NIGHT_AUTO to "自动", MapFeeder.NIGHT_OFF to "白天", MapFeeder.NIGHT_ON to "夜间"),
-            { MapFeeder.nightMode }) { MapFeeder.setNightMode(it) })
+            { MapFeeder.nightMode }) { MapFeeder.setNightMode(it); Wifi3DStreamHost.refreshTheme() })
         val nightSub = note("")
         card.addView(nightSub)
         refreshers += {
             nightSub.text = "现在：" + (if (MapFeeder.nightNow) "夜间" else "白天") +
                 (if (MapFeeder.nightMode == MapFeeder.NIGHT_AUTO) "（按日出日落自动切换）" else "")
+        }
+
+        // v26：Wi-Fi 3D 推流小地图独立昼/夜配色切换（7 套方案，白天夜间可各自选择）
+        Wifi3DPalette.load(this)
+        card.addView(divider(top = 10))
+        card.addView(subhead("Wi-Fi 3D 小地图配色（昼/夜可分别选择）", top = 8))
+        val dayPalSub = label("", 12f, SUB)
+        card.addView(settingRow("白天 3D 配色", null, textLink("选择") {
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("选择白天 3D 小地图配色")
+                .setSingleChoiceItems(Wifi3DPalette.NAMES.toTypedArray(), Wifi3DPalette.dayIndex) { dialog, which ->
+                    Wifi3DPalette.setDay(this, which)
+                    dayPalSub.text = Wifi3DPalette.dayName()
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null).show()
+        }, dayPalSub))
+        card.addView(divider())
+        val nightPalSub = label("", 12f, SUB)
+        card.addView(settingRow("夜间 3D 配色", null, textLink("选择") {
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("选择夜间 3D 小地图配色")
+                .setSingleChoiceItems(Wifi3DPalette.NAMES.toTypedArray(), Wifi3DPalette.nightIndex) { dialog, which ->
+                    Wifi3DPalette.setNight(this, which)
+                    nightPalSub.text = Wifi3DPalette.nightName()
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null).show()
+        }, nightPalSub))
+        refreshers += {
+            dayPalSub.text = Wifi3DPalette.dayName()
+            nightPalSub.text = Wifi3DPalette.nightName()
         }
         card.addView(divider(top = 12))
         // v8.0 行程环

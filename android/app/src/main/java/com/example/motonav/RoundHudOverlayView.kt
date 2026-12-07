@@ -76,31 +76,21 @@ class RoundHudOverlayView(context: Context) : View(context) {
     private val cy = side / 2f
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
 
-    private val dayTopScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = LinearGradient(
+    private var cachedScrimSpec: Wifi3DPalette.ThemeSpec? = null
+    private val topScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val botScrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private fun ensureScrims(spec: Wifi3DPalette.ThemeSpec) {
+        if (cachedScrimSpec === spec) return
+        cachedScrimSpec = spec
+        topScrimPaint.shader = LinearGradient(
             0f, 0f, 0f, 178f,
-            intArrayOf(0xEB052834.toInt(), 0xB0093C4C.toInt(), 0x380D4F62, 0x000D4F62),
-            floatArrayOf(0f, 0.36f, 0.72f, 1f), Shader.TileMode.CLAMP
+            spec.topScrimColors,
+            floatArrayOf(0f, 0.38f, 0.73f, 1f), Shader.TileMode.CLAMP
         )
-    }
-    private val nightTopScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = LinearGradient(
-            0f, 0f, 0f, 178f,
-            intArrayOf(0xF502080C.toInt(), 0xC804121A.toInt(), 0x4004141D, 0x0004141D),
-            floatArrayOf(0f, 0.40f, 0.74f, 1f), Shader.TileMode.CLAMP
-        )
-    }
-    private val dayBotScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = LinearGradient(
+        botScrimPaint.shader = LinearGradient(
             0f, 305f, 0f, side,
-            intArrayOf(0x00052A36, 0x7A052A36, 0xD8042430.toInt(), 0xF5021820.toInt()),
-            floatArrayOf(0f, 0.35f, 0.70f, 1f), Shader.TileMode.CLAMP
-        )
-    }
-    private val nightBotScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = LinearGradient(
-            0f, 305f, 0f, side,
-            intArrayOf(0x0002080C, 0x88020A10.toInt(), 0xE202090E.toInt(), 0xFA000407.toInt()),
+            spec.botScrimColors,
             floatArrayOf(0f, 0.35f, 0.70f, 1f), Shader.TileMode.CLAMP
         )
     }
@@ -171,14 +161,16 @@ class RoundHudOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val night = state.isNight
+        val spec = Wifi3DPalette.specFor(night)
+        ensureScrims(spec)
         val cross = crossBitmap
         val hasCross = (cross != null || modeCrossActive)
-        badgeFill.color = if (night) 0xCC0D232E.toInt() else 0xB8185066.toInt()
-        badgeStroke.color = if (night) 0xAA6AB4C8.toInt() else 0xCC9EEBF8.toInt()
+        badgeFill.color = spec.badgeFill
+        badgeStroke.color = spec.badgeStroke
 
         // 1. Top & bottom scrims (stop top scrim above crossImgRect when junction card is visible)
-        canvas.drawRect(0f, 0f, side, if (hasCross) 88f else 178f, if (night) nightTopScrim else dayTopScrim)
-        canvas.drawRect(0f, 305f, side, side, if (night) nightBotScrim else dayBotScrim)
+        canvas.drawRect(0f, 0f, side, if (hasCross) 88f else 178f, topScrimPaint)
+        canvas.drawRect(0f, 305f, side, side, botScrimPaint)
 
         // 2. On-route traffic light icon (when approaching a signal within 300m)
         if (!hasCross && state.lightDistM in 1..300) {
@@ -186,9 +178,9 @@ class RoundHudOverlayView(context: Context) : View(context) {
             drawRouteTrafficLight(canvas, cx, ly)
         }
 
-        // 3. Blue/white car chevron cursor pinned at (233, 326)
+        // 3. Car chevron cursor pinned at (233, 326) using active palette colors
         if (!hasCross) {
-            drawCarCursor(canvas, cx, 326f, night)
+            drawCarCursor(canvas, cx, 326f, spec)
         }
 
         // 4. Dual concentric arcs:
@@ -252,7 +244,7 @@ class RoundHudOverlayView(context: Context) : View(context) {
             val cardClip = Path().apply { addRoundRect(cardRect, 16f, 16f, Path.Direction.CW) }
             canvas.save()
             canvas.clipPath(cardClip)
-            canvas.drawColor(if (night) 0xEE07161E.toInt() else 0xEE0D2836.toInt())
+            canvas.drawColor(spec.cardBg)
             if (cross != null && !cross.isRecycled) {
                 canvas.drawBitmap(
                     cross,
@@ -265,17 +257,17 @@ class RoundHudOverlayView(context: Context) : View(context) {
                 val stripTop = crossImgRect.bottom
                 canvas.drawRect(
                     cardRect.left, stripTop, cardRect.right, cardRect.bottom,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (night) 0xF204121A.toInt() else 0xEC06202C.toInt() }
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = spec.laneStripBg }
                 )
                 canvas.drawLine(
                     cardRect.left, stripTop, cardRect.right, stripTop,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x667CFBFF; strokeWidth = 1.2f }
+                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (spec.accentCore and 0x00FFFFFF) or 0x66000000; strokeWidth = 1.2f }
                 )
                 drawLaneBar(canvas, state.lanes, cx, stripTop + 3f, night, scale = 0.68f)
             }
             canvas.restore()
             val borderP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE; strokeWidth = 2.5f; color = 0xCC7CFBFF.toInt()
+                style = Paint.Style.STROKE; strokeWidth = 2.5f; color = (spec.accentCore and 0x00FFFFFF) or 0xCC000000.toInt()
             }
             canvas.drawRoundRect(cardRect, 16f, 16f, borderP)
         } else {
@@ -342,7 +334,7 @@ class RoundHudOverlayView(context: Context) : View(context) {
         canvas.drawText(state.speedKmh.coerceAtLeast(0).toString(), sx, sy + (if (hasCross) 4f else 5f), textPaint)
         textPaint.textScaleX = 1f
         textPaint.textSize = if (hasCross) 10.5f else 12.5f
-        textPaint.color = 0xDDE0F8FF.toInt()
+        textPaint.color = spec.subTextColor
         canvas.drawText("km/h", sx, sy + (if (hasCross) 16f else 20f), textPaint)
         textPaint.color = Color.WHITE
 
@@ -357,9 +349,9 @@ class RoundHudOverlayView(context: Context) : View(context) {
         val hasSingle = state.lightSec > 0 && state.lightColor in 1..3
         if (!hasCross) {
             if (hasMulti) {
-                drawMultiLightCard(canvas, multi, night)
+                drawHorizontalThreeCircleMultiLight(canvas, multi, spec, compact = false)
                 if (state.camLimit > 0) {
-                    drawSpeedLimitBadge(canvas, 372f, 336f, state.camLimit, radius = 21f)
+                    drawSpeedLimitBadge(canvas, 382f, 316f, state.camLimit, radius = 21f)
                 }
             } else {
                 if (hasSingle) {
@@ -376,12 +368,12 @@ class RoundHudOverlayView(context: Context) : View(context) {
             }
         } else {
             // Junction enlargement active: place speed limit next to speed badge on left if traffic light is shown,
-            // and render multi-light horizontal capsule or single-light ring cleanly below-right of cardRect!
+            // and render compact 3-circle horizontal capsule cleanly below-right of cardRect!
             if (hasMulti) {
                 if (state.camLimit > 0) {
                     drawSpeedLimitBadge(canvas, 130f, 312f, state.camLimit, radius = 20f)
                 }
-                drawCompactHorizontalMultiLightCard(canvas, multi, night)
+                drawHorizontalThreeCircleMultiLight(canvas, multi, spec, compact = true)
             } else if (hasSingle) {
                 if (state.camLimit > 0) {
                     drawSpeedLimitBadge(canvas, 130f, 312f, state.camLimit, radius = 20f)
@@ -526,9 +518,10 @@ class RoundHudOverlayView(context: Context) : View(context) {
         } else {
             0.03f
         }
+        val spec = Wifi3DPalette.specFor(night)
         val isNearTurn = dir != "S" && effectiveDist in 0..stageNearM
-        val innerGlowCol = if (isNearTurn) 0x66FF9F0A else 0x5054F2FF
-        val innerCoreCol = if (isNearTurn) 0xFFFFB340.toInt() else 0xFF7CFBFF.toInt()
+        val innerGlowCol = if (isNearTurn) 0x66FF9F0A else spec.accentGlow
+        val innerCoreCol = if (isNearTurn) 0xFFFFB340.toInt() else spec.accentCore
         val innerSweep = totalSweep * turnFrac
 
         if (inTurnZone) {
@@ -655,115 +648,111 @@ class RoundHudOverlayView(context: Context) : View(context) {
         else -> 0xFF6E7F8A.toInt() // Muted grey
     }
 
-    private fun drawMultiLightCard(
-        canvas: Canvas,
-        lights: List<AmapAutoTrafficReceiver.DirLight>,
-        night: Boolean
-    ) {
-        val rows = lights.take(3)
-        val rowH = 34f
-        val padV = 8f
-        val cardW = 82f
-        val cardH = rows.size * rowH + padV * 2f
-        val right = 424f
-        val left = right - cardW
-        val top = 245f - cardH / 2f
-        val rect = RectF(left, top, right, top + cardH)
-
-        // Frosted dark glass card
-        canvas.drawRoundRect(rect, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (night) 0xD8111D24.toInt() else 0xCC182B36.toInt()
-        })
-        canvas.drawRoundRect(rect, 16f, 16f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = 1.6f
-            color = if (night) 0x6680C6D8 else 0x88A0E4F4.toInt()
-        })
-
-        val numP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = 23f
-            textAlign = Paint.Align.CENTER
-            textScaleX = 0.90f
-            setShadowLayer(4f, 0f, 1f, 0xCC000000.toInt())
-        }
-        val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = 0xFF6E7F8A.toInt()
-        }
-
-        rows.forEachIndexed { idx, item ->
-            val ry = top + padV + idx * rowH + rowH / 2f
-            val col = lightColorInt(item.color)
-            drawDirSignalArrow(canvas, item.dir, left + 22f, ry, col)
-            if (item.color in 1..3 && item.seconds > 0) {
-                numP.color = col
-                canvas.drawText(item.seconds.toString(), left + 57f, ry + 8f, numP)
-            } else {
-                canvas.drawCircle(left + 57f, ry, 3.2f, dotP)
-            }
-        }
-    }
-
     /**
-     * 路口放大图激活时置顶绘制在放大图右下侧的横向紧凑三向信号灯胶囊（左转 / 直行 / 右转），
-     * 不遮挡放大图画面、不与左侧车速/限速牌和底部路名重叠。
+     * v26 精修「并排三圆环·读秒在圈内」多向信号灯胶囊（替换原有竖排卡片）：
+     * - 磨砂玻璃圆角胶囊 + 顶部极细高光描边（跟随当前 3D 配色方案）
+     * - 左转 / 直行 / 右转三枚独立圆环并排展示：
+     *   - 激活态：上方精致迷你方向箭头（同灯色）+ 柔和外发光 + 饱和实心灯圆 + 圈内高对比粗体读秒数字
+     *   - 无数据态：暗灰圆环 + 居中淡灰方向箭头，三灯位始终工整对齐
      */
-    private fun drawCompactHorizontalMultiLightCard(
+    private fun drawHorizontalThreeCircleMultiLight(
         canvas: Canvas,
         lights: List<AmapAutoTrafficReceiver.DirLight>,
-        night: Boolean
+        spec: Wifi3DPalette.ThemeSpec,
+        compact: Boolean
     ) {
         val cols = lights.take(3)
         if (cols.isEmpty()) return
-        val cellW = 62f
-        val padH = 6f
-        val cardW = cols.size * cellW + padH * 2f
-        val cardH = 38f
-        val right = 410f
-        val left = right - cardW
-        val top = 290f
-        val rect = RectF(left, top, right, top + cardH)
 
-        canvas.drawRoundRect(rect, 15f, 15f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (night) 0xEC0E1B22.toInt() else 0xE6142A36.toInt()
+        val circleR = if (compact) 13.5f else 15.5f
+        val stepX = if (compact) 36f else 41f
+        val padX = if (compact) 10f else 11f
+        val cardW = padX * 2f + (cols.size - 1) * stepX + circleR * 2f
+        val cardH = if (compact) 48f else 56f
+        val right = if (compact) 416f else 428f
+        val left = right - cardW
+        val top = if (compact) 286f else 222f
+        val rect = RectF(left, top, right, top + cardH)
+        val corner = cardH / 2f
+
+        // 1. Frosted dark glass capsule + palette border + subtle top glass sheen
+        canvas.drawRoundRect(rect, corner, corner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (spec.badgeFill and 0x00FFFFFF) or 0xE6000000.toInt()
         })
-        canvas.drawRoundRect(rect, 15f, 15f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = 1.6f
-            color = if (night) 0x8880C6D8.toInt() else 0xAAA0E4F4.toInt()
+        canvas.drawRoundRect(rect, corner, corner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.8f; color = spec.badgeStroke
         })
+        canvas.drawLine(
+            left + corner * 0.7f, top + 1.8f, right - corner * 0.7f, top + 1.8f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x44FFFFFF; strokeWidth = 1.1f }
+        )
+
+        val circleCy = top + cardH - circleR - (if (compact) 5.5f else 6.5f)
+        val arrowCy = top + (if (compact) 9.5f else 11.5f)
 
         val numP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textSize = 19.5f
-            textAlign = Paint.Align.LEFT
-            textScaleX = 0.88f
-            setShadowLayer(3f, 0f, 1f, 0xCC000000.toInt())
+            textAlign = Paint.Align.CENTER
+            textScaleX = 0.90f
         }
-        val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = 0xFF6E7F8A.toInt()
-        }
+        val haloP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.4f }
 
         cols.forEachIndexed { idx, item ->
-            val cxCell = left + padH + idx * cellW
-            val midY = top + cardH / 2f
-            if (idx > 0) {
-                canvas.drawLine(
-                    cxCell, top + 8f, cxCell, top + cardH - 8f,
-                    Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33FFFFFF; strokeWidth = 1f }
-                )
-            }
+            val cxCircle = left + padX + circleR + idx * stepX
+            val active = item.color in 1..3 && item.seconds > 0
             val col = lightColorInt(item.color)
+
+            // Crisp mini direction arrow above circle (colored when active, muted when inactive)
             canvas.save()
-            canvas.translate(cxCell + 15f, midY)
-            canvas.scale(0.82f, 0.82f)
-            drawDirSignalArrow(canvas, item.dir, 0f, 0f, col)
+            canvas.translate(cxCircle, arrowCy)
+            val aScale = if (compact) 0.44f else 0.50f
+            canvas.scale(aScale, aScale)
+            drawDirSignalArrow(canvas, item.dir, 0f, 0f, if (active) col else 0x888EA0AC.toInt())
             canvas.restore()
-            if (item.color in 1..3 && item.seconds > 0) {
-                numP.color = col
-                canvas.drawText(item.seconds.toString(), cxCell + 28f, midY + 7f, numP)
+
+            if (active) {
+                // Soft outer glow halo
+                haloP.color = (col and 0x00FFFFFF) or 0x40000000
+                canvas.drawCircle(cxCircle, circleCy, circleR + 3.2f, haloP)
+
+                // Vibrant filled signal circle
+                fillP.color = col
+                canvas.drawCircle(cxCircle, circleCy, circleR, fillP)
+
+                // Crisp inner bevel rim for glass depth
+                rimP.color = 0x66FFFFFF
+                canvas.drawCircle(cxCircle, circleCy, circleR - 0.8f, rimP)
+
+                // High-contrast countdown digits centered inside the circle
+                val secStr = item.seconds.coerceAtMost(999).toString()
+                val baseSize = when {
+                    secStr.length >= 3 -> if (compact) 11.5f else 13f
+                    else -> if (compact) 15f else 17.5f
+                }
+                numP.textSize = baseSize
+                if (item.color == 3) {
+                    numP.color = 0xFF1A1604.toInt()
+                    numP.clearShadowLayer()
+                } else {
+                    numP.color = Color.WHITE
+                    numP.setShadowLayer(2.5f, 0f, 1f, 0x88000000.toInt())
+                }
+                val baseline = circleCy - (numP.descent() + numP.ascent()) / 2f
+                canvas.drawText(secStr, cxCircle, baseline, numP)
             } else {
-                canvas.drawCircle(cxCell + 38f, midY, 3f, dotP)
+                // Inactive slot: muted dark slate circle with centered dim direction arrow
+                fillP.color = 0xAA3A4852.toInt()
+                canvas.drawCircle(cxCircle, circleCy, circleR - 0.5f, fillP)
+                rimP.color = 0x449EB0BC
+                canvas.drawCircle(cxCircle, circleCy, circleR - 0.5f, rimP)
+                canvas.save()
+                canvas.translate(cxCircle, circleCy)
+                val innerScale = if (compact) 0.52f else 0.58f
+                canvas.scale(innerScale, innerScale)
+                drawDirSignalArrow(canvas, item.dir, 0f, 0f, 0xBB9CB0BC.toInt())
+                canvas.restore()
             }
         }
     }
@@ -937,7 +926,7 @@ class RoundHudOverlayView(context: Context) : View(context) {
         canvas.drawText(limit.toString(), x, y + 7f * s, p)
     }
 
-    private fun drawCarCursor(canvas: Canvas, x: Float, y: Float, night: Boolean) {
+    private fun drawCarCursor(canvas: Canvas, x: Float, y: Float, spec: Wifi3DPalette.ThemeSpec) {
         val p = Path().apply {
             moveTo(x, y - 20f)
             lineTo(x + 15f, y + 11f)
@@ -946,11 +935,12 @@ class RoundHudOverlayView(context: Context) : View(context) {
             close()
         }
         val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (night) 0xFFFFFFFF.toInt() else 0xFF1982F5.toInt()
+            color = spec.carFill
+            setShadowLayer(8f, 0f, 3f, 0x99000000.toInt())
         }
         val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = 2.8f
-            color = if (night) 0xFF0A2430.toInt() else Color.WHITE
+            style = Paint.Style.STROKE; strokeWidth = 2.8f; strokeJoin = Paint.Join.ROUND
+            color = spec.carStroke
         }
         canvas.drawPath(p, fill)
         canvas.drawPath(p, edge)
