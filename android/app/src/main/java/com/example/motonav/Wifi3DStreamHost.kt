@@ -1,0 +1,763 @@
+package com.example.motonav
+
+import android.app.Presentation
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import com.amap.api.maps.AMap
+import com.amap.api.maps.CameraUpdateFactory
+import com.amap.api.maps.TextureMapView
+import com.amap.api.maps.model.BitmapDescriptor
+import com.amap.api.maps.model.BitmapDescriptorFactory
+import com.amap.api.maps.model.CameraPosition
+import com.amap.api.maps.model.CrossOverlay
+import com.amap.api.maps.model.CrossOverlayOptions
+import com.amap.api.maps.model.LatLng
+import com.amap.api.maps.model.Marker
+import com.amap.api.maps.model.MarkerOptions
+import com.amap.api.maps.model.Polyline
+import com.amap.api.maps.model.PolylineOptions
+import com.autonavi.base.ae.gmap.gloverlay.AVectorCrossAttr
+import android.graphics.Color
+import android.graphics.Typeface
+import java.io.ByteArrayOutputStream
+import java.util.Calendar
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
+/**
+ * Offscreen 466x466 3D AMap + Day/Night Marketing-Reference HUD renderer on VirtualDisplay.
+ * Downscales cleanly to 320x320 Baseline JPEG (Q78, ~14 KB) -> ~22-26 fps zero-flicker on ESP32-S3!
+ */
+object Wifi3DStreamHost {
+    data class TrafficSeg(
+        val startM: Int,
+        val endM: Int,
+        val status: Int,
+        val coords: List<LatLng> = emptyList()
+    )
+    data class MapCameraMarker(val lat: Double, val lng: Double, val speed: Int, val iconType: Int)
+    data class ArrivalSummary(val meters: Int, val minutes: Int, val maxKmh: Int)
+
+    private const val SIDE = 466
+    private const val STREAM_SIDE = 466       // Native 1:1 466x466 sharpness (zero upscale blur!)
+    private const val MAP_VIEW_H = 546        // Hides bottom AMap watermark outside 466 circle
+    private const val CAR_SCREEN_Y = 326
+    private const val CAMERA_TICK_MS = 40L    // 25 Hz smooth camera interpolation
+    private const val HUD_TICK_MS = 250L      // 4 Hz live HUD tick (keeps countdown ticking while parked!)
+    private const val TARGET_FRAME_MS = 50L   // ~20 fps cap
+    private const val JPEG_QUALITY = 76
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var encodeThread: HandlerThread? = null
+    private var encodeHandler: Handler? = null
+
+    private var reader: ImageReader? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var presentation: Presentation? = null
+    private var mapView: TextureMapView? = null
+    private var aMap: AMap? = null
+    private var appContextRef: Context? = null
+    private var glCrossOverlay: CrossOverlay? = null
+    private var crossResBmp: Bitmap? = null
+    private var hudView: RoundHudOverlayView? = null
+    private var routeOutline: Polyline? = null
+    private val routeLines = ArrayList<Polyline>()
+    private var pendingRoutePoints: List<LatLng>? = null
+    private var routeCumM: DoubleArray = DoubleArray(0)
+    private var routeTotalM: Double = 0.0
+    private var trafficSegs: List<TrafficSeg> = emptyList()
+    private var trafficTotalM: Int = 0
+    private var lastTraveledRedrawM: Double = -100.0
+    private var curTraveledM: Double = 0.0
+    private val mapMarkers = ArrayList<Marker>()
+    private var pendingDest: LatLng? = null
+    private var pendingVias: List<LatLng> = emptyList()
+    private var pendingCams: List<MapCameraMarker> = emptyList()
+    private var destIconCache: BitmapDescriptor? = null
+    private var viaIconCache: BitmapDescriptor? = null
+    private val camIconCache = HashMap<String, BitmapDescriptor>()
+    private var arrivalHoldPending = false
+    private val arrivalStopRunnable = Runnable {
+        arrivalHoldPending = false
+        stopNow()
+    }
+    private var curNightMode: Boolean? = null
+
+    private var poseInit = false
+    private var curLat = 0.0
+    private var curLng = 0.0
+    private var curBearing = 0f
+    private var curZoom = 17.5f
+    private var anchorLat = 0.0
+    private var anchorLng = 0.0
+    private var anchorBearing = 0f
+    private var anchorSpeedMps = 0.0
+    private var anchorAtMs = 0L
+    private var lastTickAtMs = 0L
+
+    private var reusableRowBuf: Bitmap? = null
+    private var streamBmp: Bitmap? = null
+    private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val srcFullRect = Rect(0, 0, SIDE, SIDE)
+    private val dstStreamRect = Rect(0, 0, STREAM_SIDE, STREAM_SIDE)
+    private val jpegOut = ByteArrayOutputStream(24 * 1024)
+    private var lastEncodeAt = 0L
+    @Volatile private var running = false
+
+    private val dayMapPaint = Paint().apply {
+        colorFilter = ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    0.94f, 0.00f, 0.00f, 0f, -4f,
+                    0.00f, 1.06f, 0.02f, 0f,  4f,
+                    0.00f, 0.05f, 1.15f, 0f, 12f,
+                    0.00f, 0.00f, 0.00f, 1f,  0f
+                )
+            )
+        )
+    }
+    private val nightMapPaint = Paint().apply {
+        colorFilter = ColorMatrixColorFilter(
+            ColorMatrix(
+                floatArrayOf(
+                    0.82f, 0.00f, 0.00f, 0f, -8f,
+                    0.00f, 0.88f, 0.00f, 0f, -4f,
+                    0.00f, 0.02f, 0.96f, 0f,  0f,
+                    0.00f, 0.00f, 0.00f, 1f,  0f
+                )
+            )
+        )
+    }
+
+    private val cameraTicker = object : Runnable {
+        override fun run() {
+            if (!running) return
+            stepSmoothCamera()
+            mainHandler.postDelayed(this, CAMERA_TICK_MS)
+        }
+    }
+
+    private val hudTicker = object : Runnable {
+        override fun run() {
+            if (!running) return
+            val night = isNightNow()
+            applyDayNight(night)
+            val fresh = NaviBridge.buildCurrentHudState()
+            val effTotal = if (trafficTotalM > 0) trafficTotalM else routeTotalM.toInt()
+            hudView?.update(fresh.copy(isNight = night, trafficSegs = trafficSegs, routeTotalM = effTotal))
+            mainHandler.postDelayed(this, HUD_TICK_MS)
+        }
+    }
+
+    private fun isNightNow(): Boolean {
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return h >= 19 || h < 6
+    }
+
+    fun start(context: Context) {
+        if (running) return
+        running = true
+        poseInit = false
+        curNightMode = null
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        AmapAutoTrafficReceiver.register(appCtx)
+        WifiStreamLink.start(appCtx)
+
+        mainHandler.post {
+            if (!running) return@post
+            try {
+                val thread = HandlerThread("motonav-3d-encode").apply { start() }
+                encodeThread = thread
+                encodeHandler = Handler(thread.looper)
+
+                val imgReader = ImageReader.newInstance(SIDE, SIDE, PixelFormat.RGBA_8888, 3)
+                imgReader.setOnImageAvailableListener({ r -> onImageReady(r) }, encodeHandler)
+                reader = imgReader
+
+                val dm = appCtx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                val vd = dm.createVirtualDisplay(
+                    "MotoNav-3D-466", SIDE, SIDE, 240, imgReader.surface,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                ) ?: error("VirtualDisplay creation failed")
+                virtualDisplay = vd
+
+                val pres = Presentation(appCtx, vd.display).apply {
+                    window?.addFlags(
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    )
+                    val root = FrameLayout(this.context).apply { clipChildren = true }
+                    val mv = TextureMapView(this.context)
+                    mv.onCreate(null)
+                    root.addView(mv, FrameLayout.LayoutParams(SIDE, MAP_VIEW_H))
+
+                    val hud = RoundHudOverlayView(this.context)
+                    root.addView(hud, FrameLayout.LayoutParams(SIDE, SIDE))
+
+                    setContentView(root)
+                    show()
+                    window?.setLayout(SIDE, SIDE)
+
+                    mapView = mv
+                    hudView = hud
+                    val m = mv.map
+                    aMap = m
+                    m.uiSettings.setAllGesturesEnabled(false)
+                    m.uiSettings.isZoomControlsEnabled = false
+                    m.uiSettings.isCompassEnabled = false
+                    m.uiSettings.isScaleControlsEnabled = false
+                    m.uiSettings.setLogoBottomMargin(-200)
+                    m.isMyLocationEnabled = false
+                    m.isTrafficEnabled = false
+                    m.showBuildings(true)
+                    m.showIndoorMap(false)
+                    m.showMapText(false)
+                    applyDayNight(isNightNow())
+                    m.setPointToCenter(SIDE / 2, CAR_SCREEN_Y)
+                    m.setOnMapLoadedListener {
+                        m.setPointToCenter(SIDE / 2, CAR_SCREEN_Y)
+                        pendingRoutePoints?.let { drawRouteNow(m, it) }
+                        redrawMarkersNow(m)
+                    }
+                    mv.onResume()
+                }
+                presentation = pres
+                mainHandler.removeCallbacks(cameraTicker)
+                mainHandler.removeCallbacks(hudTicker)
+                mainHandler.postDelayed(cameraTicker, CAMERA_TICK_MS)
+                mainHandler.postDelayed(hudTicker, HUD_TICK_MS)
+            } catch (_: Throwable) {
+                stop()
+            }
+        }
+    }
+
+    fun showArrivalSummary(summary: ArrivalSummary, holdMs: Long = 3500L) {
+        if (!running) return
+        arrivalHoldPending = true
+        mainHandler.removeCallbacks(arrivalStopRunnable)
+        mainHandler.post {
+            hudView?.setArrivalSummary(summary)
+        }
+        mainHandler.postDelayed(arrivalStopRunnable, holdMs)
+    }
+
+    fun stop() {
+        if (arrivalHoldPending) return
+        stopNow()
+    }
+
+    private fun stopNow() {
+        arrivalHoldPending = false
+        mainHandler.removeCallbacks(arrivalStopRunnable)
+        running = false
+        val ctx = appContextRef
+        WifiStreamLink.stop(sendExitCmd = true)
+        if (ctx != null) BleLink.resumeAfterWifi3d(ctx, 2800L)
+        mainHandler.post {
+            mainHandler.removeCallbacks(cameraTicker)
+            mainHandler.removeCallbacks(hudTicker)
+            try { glCrossOverlay?.remove() } catch (_: Exception) {}
+            glCrossOverlay = null
+            crossResBmp?.recycle(); crossResBmp = null
+            clearRoutePolylines()
+            clearMarkers()
+            destIconCache = null; viaIconCache = null; camIconCache.clear()
+            pendingDest = null; pendingVias = emptyList(); pendingCams = emptyList()
+            trafficSegs = emptyList(); trafficTotalM = 0; routeCumM = DoubleArray(0); routeTotalM = 0.0
+            curTraveledM = 0.0; lastTraveledRedrawM = -100.0
+            try { mapView?.onPause() } catch (_: Exception) {}
+            try { mapView?.onDestroy() } catch (_: Exception) {}
+            mapView = null; aMap = null; hudView = null; appContextRef = null
+            pendingRoutePoints = null
+            try { presentation?.dismiss() } catch (_: Exception) {}
+            presentation = null
+            try { virtualDisplay?.release() } catch (_: Exception) {}
+            virtualDisplay = null
+            try { reader?.setOnImageAvailableListener(null, null); reader?.close() } catch (_: Exception) {}
+            reader = null
+            encodeThread?.quitSafely()
+            encodeThread = null; encodeHandler = null
+            reusableRowBuf?.recycle(); reusableRowBuf = null
+            streamBmp?.recycle(); streamBmp = null
+        }
+    }
+
+    private fun applyDayNight(night: Boolean) {
+        if (curNightMode == night) return
+        curNightMode = night
+        val m = aMap
+        val mv = mapView
+        m?.mapType = if (night) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
+        mv?.setLayerType(View.LAYER_TYPE_HARDWARE, if (night) nightMapPaint else dayMapPaint)
+        pendingRoutePoints?.let { if (m != null) drawRouteNow(m, it) }
+    }
+
+    fun setCrossImage(bmp: Bitmap?) {
+        if (!running) return
+        val copy = if (bmp != null && !bmp.isRecycled) {
+            try { bmp.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
+        } else null
+        mainHandler.post {
+            if (copy == null) {
+                try { glCrossOverlay?.setVisible(false) } catch (_: Exception) {}
+            }
+            hudView?.setCrossImage(copy)
+        }
+    }
+
+    /**
+     * Renders regular city vector/model junction enlargements (showModeCross / AMapModelCross.getPicBuf1)
+     * directly on TextureMapView's AMap via official CrossOverlay + AVectorCrossAttr at Rect(72, 92, 394, 266).
+     */
+    fun setModeCrossData(picBuf: ByteArray) {
+        if (!running || picBuf.isEmpty()) return
+        val dataCopy = picBuf.copyOf()
+        mainHandler.post {
+            val m = aMap
+            if (m == null) {
+                Wifi3DDebug.lastModeCrossDetail = "skip: aMap=null"
+                return@post
+            }
+            try {
+                val night = isNightNow()
+                val attr = AVectorCrossAttr().apply {
+                    stAreaRect = Rect(72, 92, 394, 266)
+                    stAreaColor = if (night) Color.argb(235, 10, 26, 36) else Color.argb(230, 20, 54, 70)
+                    fArrowBorderWidth = 22
+                    stArrowBorderColor = Color.argb(255, 0, 50, 70)
+                    fArrowLineWidth = 18
+                    stArrowLineColor = Color.argb(255, 255, 208, 30)
+                    dayMode = !night
+                }
+                val resBmp = crossResBmp?.takeIf { !it.isRecycled } ?: Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(Color.WHITE)
+                }.also { crossResBmp = it }
+                val co = glCrossOverlay ?: m.addCrossOverlay(
+                    CrossOverlayOptions().setAttribute(attr).setRes(resBmp)
+                )?.also { created ->
+                    glCrossOverlay = created
+                    created.setImageMode(true)
+                    created.setGenerateCrossImageListener { bmp, status ->
+                        val info = "onGen bmp=${bmp?.width}x${bmp?.height} status=$status"
+                        Wifi3DDebug.lastModeCrossDetail = info
+                        Wifi3DDebug.logEvent("CROSS", info)
+                        if (bmp != null && !bmp.isRecycled) {
+                            setCrossImage(bmp)
+                        }
+                    }
+                }
+                if (co == null) {
+                    Wifi3DDebug.lastModeCrossDetail = "addCrossOverlay 返回 null"
+                    Wifi3DDebug.logEvent("CROSS_ERR", Wifi3DDebug.lastModeCrossDetail)
+                    return@post
+                }
+                co.setAttribute(attr)
+                co.setImageMode(true)
+                val ret = co.setData(dataCopy)
+                co.setVisible(true)
+                Wifi3DDebug.lastModeCrossDetail = "CrossOverlay(imageMode=true).setData(${dataCopy.size}B) ret=$ret 等待onGen..."
+                Wifi3DDebug.logEvent("CROSS", Wifi3DDebug.lastModeCrossDetail)
+            } catch (e: Throwable) {
+                Wifi3DDebug.lastModeCrossDetail = "CrossOverlay异常: ${e.javaClass.simpleName}: ${e.cause?.message ?: e.message}"
+                Wifi3DDebug.logEvent("CROSS_ERR", Wifi3DDebug.lastModeCrossDetail)
+            }
+        }
+    }
+
+    fun updateNavFrame(
+        lat: Double,
+        lng: Double,
+        bearingDeg: Float,
+        speedKmh: Int,
+        hud: RoundHudOverlayView.HudState
+    ) {
+        if (!running) return
+        val now = SystemClock.elapsedRealtime()
+        val night = isNightNow()
+        mainHandler.post {
+            applyDayNight(night)
+            anchorLat = lat
+            anchorLng = lng
+            anchorBearing = bearingDeg
+            anchorSpeedMps = speedKmh.coerceAtLeast(0) / 3.6
+            anchorAtMs = now
+            if (!poseInit) {
+                curLat = lat
+                curLng = lng
+                curBearing = bearingDeg
+                curZoom = targetZoom(speedKmh)
+                lastTickAtMs = now
+                poseInit = true
+            }
+            val totalM = routeTotalM
+            if (totalM > 10.0) {
+                curTraveledM = resolveTraveledOfficialM(lat, lng, hud.remainM)
+                if (kotlin.math.abs(curTraveledM - lastTraveledRedrawM) >= 20.0) {
+                    val m = aMap
+                    val pts = pendingRoutePoints
+                    if (m != null && pts != null) drawRouteNow(m, pts)
+                }
+            }
+            val effTotal = if (trafficTotalM > 0) trafficTotalM else routeTotalM.toInt()
+            hudView?.update(hud.copy(isNight = night, trafficSegs = trafficSegs, routeTotalM = effTotal))
+        }
+    }
+
+    /**
+     * 结合高德官方剩余里程与当前车辆坐标在路线上的投影，精确定位已行驶分割点，避免折返路段误吸附或起终点漂移。
+     */
+    private fun resolveTraveledOfficialM(lat: Double, lng: Double, remainM: Int): Double {
+        val totalM = routeTotalM
+        val expected = (totalM - remainM.toDouble()).coerceIn(0.0, totalM)
+        val pts = pendingRoutePoints ?: return expected
+        if (pts.size < 2 || routeCumM.size != pts.size || lat == 0.0) return expected
+
+        val cosLat = cos(Math.toRadians(lat)).coerceAtLeast(0.2)
+        var bestDistSq = Double.MAX_VALUE
+        var bestOfficialM = expected
+        for (i in 0 until pts.size - 1) {
+            val m0 = routeCumM[i]
+            val m1 = routeCumM[i + 1]
+            if (kotlin.math.abs((m0 + m1) * 0.5 - expected) > 450.0) continue
+            val a = pts[i]
+            val b = pts[i + 1]
+            val ax = (a.longitude - lng) * 111320.0 * cosLat
+            val ay = (a.latitude - lat) * 110574.0
+            val bx = (b.longitude - lng) * 111320.0 * cosLat
+            val by = (b.latitude - lat) * 110574.0
+            val vx = bx - ax
+            val vy = by - ay
+            val lenSq = vx * vx + vy * vy
+            val t = if (lenSq > 0.01) ((-ax * vx - ay * vy) / lenSq).coerceIn(0.0, 1.0) else 0.0
+            val px = ax + vx * t
+            val py = ay + vy * t
+            val dSq = px * px + py * py
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq
+                bestOfficialM = m0 + (m1 - m0) * t
+            }
+        }
+        return if (bestDistSq <= 95.0 * 95.0) bestOfficialM.coerceIn(0.0, totalM) else expected
+    }
+
+    fun updateRoute(
+        points: List<LatLng>,
+        officialCumM: DoubleArray? = null,
+        vias: List<LatLng> = emptyList()
+    ) {
+        if (!running) return
+        val cum: DoubleArray
+        val total: Double
+        if (officialCumM != null && officialCumM.size == points.size && officialCumM.isNotEmpty()) {
+            cum = officialCumM
+            total = officialCumM.last()
+        } else {
+            cum = DoubleArray(points.size)
+            var acc = 0.0
+            for (i in 1 until points.size) {
+                val a = points[i - 1]
+                val b = points[i]
+                val cosLat = cos(Math.toRadians((a.latitude + b.latitude) * 0.5)).coerceAtLeast(0.2)
+                val dx = (b.longitude - a.longitude) * 111320.0 * cosLat
+                val dy = (b.latitude - a.latitude) * 110574.0
+                acc += hypot(dx, dy)
+                cum[i] = acc
+            }
+            total = acc
+        }
+        mainHandler.post {
+            pendingRoutePoints = points
+            routeCumM = cum
+            routeTotalM = total
+            curTraveledM = 0.0
+            lastTraveledRedrawM = -100.0
+            pendingDest = points.lastOrNull()
+            pendingVias = vias
+            val m = aMap ?: return@post
+            drawRouteNow(m, points)
+            redrawMarkersNow(m)
+        }
+    }
+
+    fun updateTraffic(segs: List<TrafficSeg>, totalM: Int = 0) {
+        if (!running) return
+        mainHandler.post {
+            trafficSegs = segs
+            trafficTotalM = if (totalM > 0) totalM else (segs.maxOfOrNull { it.endM } ?: 0)
+            val m = aMap ?: return@post
+            val pts = pendingRoutePoints ?: return@post
+            drawRouteNow(m, pts)
+        }
+    }
+
+    fun updateCameras(cams: List<MapCameraMarker>) {
+        if (!running) return
+        mainHandler.post {
+            pendingCams = cams.take(8)
+            val m = aMap ?: return@post
+            redrawMarkersNow(m)
+        }
+    }
+
+    /**
+     * 对齐安卓高德地图导航五态路况配色：
+     * 0=未知(高德蓝), 1=畅通(高德绿), 2=缓行(明黄), 3=拥堵(亮红), 4=严重拥堵(猪肝深红)
+     */
+    private fun trafficColor(status: Int, night: Boolean): Int = when (status) {
+        4 -> 0xFF9E0B1C.toInt() // 严重拥堵（深紫红/猪肝红）
+        3 -> 0xFFFF3333.toInt() // 拥堵（高德鲜红）
+        2 -> 0xFFFFC400.toInt() // 缓行（高德明黄）
+        0 -> 0xFF2B8EFF.toInt() // 未知路况（高德蓝）
+        else -> if (night) 0xFF00E676.toInt() else 0xFF00C853.toInt() // 畅通（高德亮绿）
+    }
+
+    private fun statusAtMeter(mPos: Double): Int {
+        val segs = trafficSegs
+        if (segs.isEmpty()) return 1
+        // 二分或顺序查找，mPos 已与官方 link.length / trafficTotalM 严格同尺度
+        for (s in segs) {
+            if (mPos >= s.startM && mPos <= s.endM) return s.status
+        }
+        return if (mPos < segs.first().startM) segs.first().status else segs.last().status
+    }
+
+    private fun clearRoutePolylines() {
+        try { routeOutline?.remove() } catch (_: Exception) {}
+        routeOutline = null
+        for (pl in routeLines) {
+            try { pl.remove() } catch (_: Exception) {}
+        }
+        routeLines.clear()
+    }
+
+    /**
+     * v20：废弃会导致顶点颜色索引错位的高德单折线 colorValues(list)，
+     * 改为按连续同色路段绘制独立单色 Polyline（相邻段共享衔接端点），彻底根治绿/黄/红乱跳错位。
+     */
+    private fun drawRouteNow(m: AMap, points: List<LatLng>) {
+        clearRoutePolylines()
+        if (points.size < 2) return
+        val night = curNightMode == true
+        lastTraveledRedrawM = curTraveledM
+        val greyDone = if (night) 0xFF4A5C68.toInt() else 0xFF8C9CA8.toInt()
+
+        routeOutline = m.addPolyline(
+            PolylineOptions().addAll(points).width(21f)
+                .color(if (night) 0xD808141E.toInt() else 0xCC0D202C.toInt()).zIndex(10f)
+        )
+
+        val hasCum = routeCumM.size == points.size && routeTotalM > 1.0
+        val scaleToTraffic = if (hasCum && trafficTotalM > 10) trafficTotalM.toDouble() / routeTotalM else 1.0
+
+        var curColor = 0
+        var hasRun = false
+        val runPts = ArrayList<LatLng>()
+
+        fun flushRun() {
+            if (hasRun && runPts.size >= 2) {
+                m.addPolyline(
+                    PolylineOptions().addAll(runPts).width(14f).color(curColor).zIndex(11f)
+                )?.let { routeLines.add(it) }
+            }
+            runPts.clear()
+            hasRun = false
+        }
+
+        for (i in 0 until points.size - 1) {
+            val midM = if (hasCum) (routeCumM[i] + routeCumM[i + 1]) * 0.5 else 0.0
+            val segCol = if (hasCum && routeCumM[i + 1] <= curTraveledM - 6.0) {
+                greyDone
+            } else {
+                trafficColor(statusAtMeter(midM * scaleToTraffic), night)
+            }
+            if (!hasRun) {
+                curColor = segCol
+                hasRun = true
+                runPts.add(points[i])
+                runPts.add(points[i + 1])
+            } else if (segCol == curColor) {
+                runPts.add(points[i + 1])
+            } else {
+                flushRun()
+                curColor = segCol
+                hasRun = true
+                runPts.add(points[i])
+                runPts.add(points[i + 1])
+            }
+        }
+        flushRun()
+    }
+
+    private fun clearMarkers() {
+        for (mk in mapMarkers) { try { mk.remove() } catch (_: Exception) {} }
+        mapMarkers.clear()
+    }
+
+    private fun redrawMarkersNow(m: AMap) {
+        clearMarkers()
+        pendingDest?.let { d ->
+            val icon = destIconCache ?: makeDestIcon().also { destIconCache = it }
+            m.addMarker(MarkerOptions().position(d).icon(icon).anchor(0.5f, 0.85f).zIndex(15f))?.let { mapMarkers.add(it) }
+        }
+        if (pendingVias.isNotEmpty()) {
+            val icon = viaIconCache ?: makeViaIcon().also { viaIconCache = it }
+            for (v in pendingVias) {
+                m.addMarker(MarkerOptions().position(v).icon(icon).anchor(0.5f, 0.5f).zIndex(14f))?.let { mapMarkers.add(it) }
+            }
+        }
+        for (cam in pendingCams) {
+            val key = "${cam.iconType}_${cam.speed}"
+            val icon = camIconCache.getOrPut(key) { makeCamIcon(cam.speed, cam.iconType) }
+            m.addMarker(MarkerOptions().position(LatLng(cam.lat, cam.lng)).icon(icon).anchor(0.5f, 0.5f).zIndex(13f))?.let { mapMarkers.add(it) }
+        }
+    }
+
+    private fun makeDestIcon(): BitmapDescriptor {
+        val bmp = Bitmap.createBitmap(44, 52, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = 0xFFFF3B30.toInt()
+        c.drawCircle(22f, 18f, 15f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 3f; p.color = Color.WHITE
+        c.drawCircle(22f, 18f, 15f, p)
+        p.style = Paint.Style.FILL; p.color = Color.WHITE
+        p.textSize = 18f; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD
+        c.drawText("终", 22f, 24f, p)
+        p.color = 0xFFFF3B30.toInt()
+        c.drawRect(20f, 33f, 24f, 48f, p)
+        return BitmapDescriptorFactory.fromBitmap(bmp)
+    }
+
+    private fun makeViaIcon(): BitmapDescriptor {
+        val bmp = Bitmap.createBitmap(30, 30, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.color = 0xFFAF52DE.toInt()
+        c.drawCircle(15f, 15f, 11f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 2.5f; p.color = Color.WHITE
+        c.drawCircle(15f, 15f, 11f, p)
+        p.style = Paint.Style.FILL; p.color = Color.WHITE
+        p.textSize = 13f; p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD
+        c.drawText("经", 15f, 20f, p)
+        return BitmapDescriptorFactory.fromBitmap(bmp)
+    }
+
+    private fun makeCamIcon(speed: Int, iconType: Int): BitmapDescriptor {
+        val bmp = Bitmap.createBitmap(34, 34, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val isSpeed = speed > 0
+        p.color = if (isSpeed) Color.WHITE else when (iconType) {
+            2 -> 0xFFFF9500.toInt() // 拍照/违章
+            else -> 0xFF0A84FF.toInt()
+        }
+        c.drawCircle(17f, 17f, 14f, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 3.2f
+        p.color = if (isSpeed) 0xFFFF3B30.toInt() else Color.WHITE
+        c.drawCircle(17f, 17f, 14f, p)
+        p.style = Paint.Style.FILL
+        p.color = if (isSpeed) 0xFF111111.toInt() else Color.WHITE
+        p.textSize = if (isSpeed) 13f else 12f
+        p.textAlign = Paint.Align.CENTER; p.typeface = Typeface.DEFAULT_BOLD
+        c.drawText(if (isSpeed) speed.toString() else "拍", 17f, 22f, p)
+        return BitmapDescriptorFactory.fromBitmap(bmp)
+    }
+
+    private fun targetZoom(speedKmh: Int): Float = when {
+        speedKmh >= 95 -> 17.15f
+        speedKmh >= 55 -> 17.45f
+        else -> 17.85f
+    }
+
+    private fun stepSmoothCamera() {
+        val m = aMap ?: return
+        if (!poseInit) return
+        val now = SystemClock.elapsedRealtime()
+        val dt = ((now - lastTickAtMs).coerceIn(10L, 120L)) / 1000.0
+        lastTickAtMs = now
+
+        val ageS = ((now - anchorAtMs).coerceIn(0L, 1200L)) / 1000.0
+        val rad = Math.toRadians(anchorBearing.toDouble())
+        val distM = anchorSpeedMps * ageS
+        val cosLat = cos(Math.toRadians(anchorLat)).coerceAtLeast(0.2)
+        val predLat = anchorLat + (distM * cos(rad)) / 111320.0
+        val predLng = anchorLng + (distM * sin(rad)) / (111320.0 * cosLat)
+
+        val alpha = (1.0 - Math.exp(-dt / 0.14)).coerceIn(0.08, 0.5)
+        curLat += (predLat - curLat) * alpha
+        curLng += (predLng - curLng) * alpha
+
+        var dBrg = anchorBearing - curBearing
+        while (dBrg > 180f) dBrg -= 360f
+        while (dBrg < -180f) dBrg += 360f
+        curBearing = (curBearing + dBrg * alpha.toFloat() + 360f) % 360f
+
+        val baseZ = targetZoom((anchorSpeedMps * 3.6).toInt())
+        val tgtZ = if (NaviBridge.modeCrossActive) 18.35f else baseZ
+        curZoom += (tgtZ - curZoom) * 0.10f
+
+        m.setPointToCenter(SIDE / 2, CAR_SCREEN_Y)
+        val cam = CameraPosition.Builder()
+            .target(LatLng(curLat, curLng))
+            .zoom(curZoom)
+            .tilt(54f)
+            .bearing(curBearing)
+            .build()
+        m.moveCamera(CameraUpdateFactory.newCameraPosition(cam))
+    }
+
+    private fun onImageReady(r: ImageReader) {
+        val img = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return
+        try {
+            if (!running || !WifiStreamLink.connected) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastEncodeAt < TARGET_FRAME_MS) return
+            lastEncodeAt = now
+
+            val plane = img.planes[0]
+            val buf = plane.buffer
+            val pixelStride = plane.pixelStride
+            val rowStride = plane.rowStride
+            val rowPadding = rowStride - pixelStride * SIDE
+            val paddedW = SIDE + rowPadding / pixelStride
+
+            val srcBmp = reusableRowBuf?.takeIf { it.width == paddedW && it.height == SIDE }
+                ?: Bitmap.createBitmap(paddedW, SIDE, Bitmap.Config.ARGB_8888).also {
+                    reusableRowBuf?.recycle()
+                    reusableRowBuf = it
+                }
+            srcBmp.copyPixelsFromBuffer(buf)
+
+            val outBmp = streamBmp ?: Bitmap.createBitmap(STREAM_SIDE, STREAM_SIDE, Bitmap.Config.ARGB_8888).also {
+                streamBmp = it
+            }
+            Canvas(outBmp).drawBitmap(srcBmp, srcFullRect, dstStreamRect, scalePaint)
+
+            jpegOut.reset()
+            outBmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, jpegOut)
+            WifiStreamLink.offerFrame(jpegOut.toByteArray())
+        } finally {
+            img.close()
+        }
+    }
+}

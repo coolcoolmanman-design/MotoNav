@@ -15,6 +15,7 @@ import com.amap.api.navi.AmapPageType
 import com.amap.api.navi.INaviInfoCallback
 import com.amap.api.navi.NaviSetting
 import com.amap.api.navi.model.AMapNaviCameraInfo
+import com.amap.api.navi.model.AMapNaviCross
 import com.amap.api.navi.model.AMapNaviLocation
 import com.amap.api.navi.model.NaviInfo
 import com.amap.api.services.core.ServiceSettings
@@ -67,6 +68,12 @@ object NaviBridge {
     @Volatile var uiCamLimit = 0              // 前方测速限速（0 = 没有）
     @Volatile var uiCamDist = 0
     @Volatile var uiLanes: IntArray = IntArray(0)   // 每条车道两个数：背景码、推荐码（255 = 不推荐）
+    @Volatile var uiNextDir = ""                    // v19：连续近路口下一转向预告
+    @Volatile var uiAlertLabel = ""                 // v19：非限速电子眼 / 道路安全设施提醒文案
+    @Volatile var uiAlertDistM = 0
+    @Volatile var uiAlertSeverity = 1               // 1=琥珀提醒 2=红色告警
+    @Volatile var uiAlertAt = 0L
+    @Volatile var modeCrossActive = false
     @Volatile var uiArrived = false
     // v7.9 到达特效用的行程统计：从开始导航算起骑了多远、多久、最快多少
     private var tripStartAt = 0L
@@ -83,6 +90,7 @@ object NaviBridge {
     @Volatile private var usingComponent = false   // v3.8 正在用高德原版界面（它自己播报，系统语音不再重复念）
     private var lastSent = ""
     private var navi: AMapNavi? = null
+    private var appContext: Context? = null
     private var listener: AMapNaviListener? = null
 
     private val handler = Handler(Looper.getMainLooper())
@@ -155,6 +163,7 @@ object NaviBridge {
     fun attach(context: Context): AMapNavi? {
         WebMotorGuide.stop()
         val c = context.applicationContext
+        appContext = c
         endCruiseQuietly()                                                       // v4.7 开始导航前先结束巡航
         resetState()
         val epoch = arrivalSession.prepare()
@@ -171,6 +180,9 @@ object NaviBridge {
             return null
         }
         MapFeeder.onNaviStart()
+        BleLink.sendEvent("#WIFI3D,1")
+        BleLink.pauseForWifi3dDelayed(300L)
+        Wifi3DStreamHost.start(c)
         usingComponent = false
         return navi
     }
@@ -182,6 +194,8 @@ object NaviBridge {
         arrivalSession.cancel(epoch)
         try { navi?.stopNavi() } catch (_: Exception) {}
         ShareGuide.stop()                                                        // v4.5
+        Wifi3DStreamHost.stop()
+        appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
         handler.post { if (arrivalSession.isCurrent(epoch)) resetState() }
         finish("C", "已退出导航", epoch)
     }
@@ -311,7 +325,7 @@ object NaviBridge {
         extraInfo = ""
         uiDir = ""; uiAngle = null; uiDist = -1; uiNextRoad = ""; uiCurRoad = ""
         uiRemainM = 0; uiRemainS = 0; uiLights = 0; uiCamLimit = 0; uiCamDist = 0
-        uiLanes = IntArray(0); uiArrived = false; uiHasInfo = false
+        uiLanes = IntArray(0); uiArrived = false; uiHasInfo = false; modeCrossActive = false
         lastTripMsg = ""; lastLightMsg = ""; lightBase = -1; lightAt = 0L; uiLightDist = -1
         rerouting = false; gpsWeakSent = false; lastTrafficMsg = ""; lastTrafficAt = 0L    // v4.9
         suggestNewId = null; uiSuggestMin = 0
@@ -352,17 +366,38 @@ object NaviBridge {
                 if (pk != lastRouteKey) {
                     try {
                         val cl = path.coordList
-                        if (cl != null && cl.size >= 2 &&
-                            MapFeeder.onRoute(pk, cl.map { doubleArrayOf(it.latitude, it.longitude) }, routeLights())) {
+                        if (cl != null && cl.size >= 2) {
+                            MapFeeder.onRoute(pk, cl.map { doubleArrayOf(it.latitude, it.longitude) }, routeLights())
                             lastRouteKey = pk
-                            lastTrafficAt = 0L; pushTraffic()                  // v4.9 新路线：路况也重新发
+                            val vias = try {
+                                (Refl.call(path, "getWayPoint").second as? List<*>)?.mapNotNull { w ->
+                                    val la = (Refl.call(w, "getLatitude").second as? Number)?.toDouble()
+                                    val lo = (Refl.call(w, "getLongitude").second as? Number)?.toDouble()
+                                    if (la != null && lo != null && la != 0.0) com.amap.api.maps.model.LatLng(la, lo) else null
+                                } ?: emptyList()
+                            } catch (_: Exception) { emptyList() }
+                            val (routePts, routeOfficialM) = buildOfficialRouteGeometry(path, cl)
+                            Wifi3DStreamHost.updateRoute(routePts, routeOfficialM, vias)
+                            lastTrafficAt = 0L
+                            pushTraffic()
+                            if (!arrivalSession.isSimulation(epoch)) {
+                                val endPt = cl.last()
+                                appContext?.let { ctx -> AmapAutoTrafficReceiver.syncStartNav(ctx, endPt.latitude, endPt.longitude) }
+                            } else {
+                                Wifi3DDebug.amapAutoSyncLog = "模拟导航模式（不向高德车机版发实路同步）"
+                            }
                         }
                     } catch (_: Exception) {}
+                } else if (t - lastTrafficAt > 15_000L) {
+                    pushTraffic()
                 }
             }
             if (key != angleKey) {
                 angleKey = key
                 curAngle = turnAngle(step, icon, curDir)
+            }
+            if (curStep != -1 && step != curStep) {
+                AmapAutoTrafficReceiver.onStepChanged()
             }
             curStep = step
             baseDist = raw
@@ -372,6 +407,15 @@ object NaviBridge {
             pushNav(curDir, max(0, (raw - speed * leadS()).roundToInt()), fromRealData = true)   // v7.2 真实数据也加提前量
             updateTexts(curDir, curRoad, nextRoad, remainM, remainS, lights)
             uiAngle = curAngle; uiNextRoad = nextRoad; uiCurRoad = curRoad          // v3.0
+            uiNextDir = if (raw in 1..400 && path != null) {
+                try {
+                    val steps = path.steps
+                    val nextStep = if (steps != null && step + 1 < steps.size) steps[step + 1] else null
+                    val nextIcon = nextStep?.iconType ?: 0
+                    val nd = iconToDir(nextIcon)
+                    if (nd == "S" || nd == "A") "" else nd
+                } catch (_: Exception) { "" }
+            } else ""
             lightBase = nextLightDist(step, Refl.int(info, "getCurLink"), raw) ?: -1  // v3.1
             lightAt = t
             pushLight(lightBase)
@@ -395,7 +439,7 @@ object NaviBridge {
                 if (lightBase >= 0) pushLight(max(0, (lightBase - speed * ((now() - lightAt) / 1000.0 + leadS())).roundToInt()))
             }
             trackCamera()
-            if (now() - lastTrafficAt > 60_000) pushTraffic()                      // v4.9 每分钟刷新一次路况
+            if (now() - lastTrafficAt > 15_000) pushTraffic()                      // v20 每 15 秒刷新一次路况，与手机高德保持同步
             handler.postDelayed(this, TICK_MS)
         }
     }
@@ -442,8 +486,10 @@ object NaviBridge {
                 android.util.Log.i("MotoNavArrival","arrived session=$epoch event=$info wire=A,0")
                 uiArrived=true
                 if (tripStartAt>0L) {
-                    val min=((SystemClock.elapsedRealtime()-tripStartAt)/60000L).toInt()
-                    BleLink.sendEvent("#O${tripMeters.roundToInt()}/$min/$tripMaxKmh")
+                    val min=((SystemClock.elapsedRealtime()-tripStartAt)/60000L).toInt().coerceAtLeast(1)
+                    val mInt = tripMeters.roundToInt()
+                    BleLink.sendEvent("#O$mInt/$min/$tripMaxKmh")
+                    Wifi3DStreamHost.showArrivalSummary(Wifi3DStreamHost.ArrivalSummary(mInt, min, tripMaxKmh), 3500L)
                 }
             } else arrivalSession.cancel(epoch)
             RideRecorder.stop()
@@ -593,9 +639,17 @@ object NaviBridge {
             RideRecorder.onFix(idleLat,idleLng,fixStamp,receivedWall,idleAccuracy,idleSpeed)
             if (c != null) {
                 myLat = c.latitude; myLng = c.longitude
+                lastBearingDeg = loc.bearing
                 if (active) addTrip(c.latitude, c.longitude, kmh)                 // v7.9
                 ShareGuide.onLocation(c.latitude, c.longitude)                    // v4.5
                 MapFeeder.onLocation(c.latitude, c.longitude, loc.bearing, kmh)   // v2.0 小地图
+                Wifi3DStreamHost.updateNavFrame(
+                    lat = c.latitude,
+                    lng = c.longitude,
+                    bearingDeg = loc.bearing,
+                    speedKmh = kmh,
+                    hud = buildCurrentHudState()
+                )
             }
             val m = "#v,$kmh"
             if (m != lastSpeedMsg) {
@@ -628,11 +682,24 @@ object NaviBridge {
         // v3.4 前方 1 公里内的电子眼位置发给圆屏，画在小地图上："#c,坐标系,x,y,限速,图标,..."
         // v4.7 和道路安全提示合在一起发（pushCamMap），最多 10 个
         val pts = ArrayList<MapPt>()
+        val wifiCams = ArrayList<Wifi3DStreamHost.MapCameraMarker>()
+        var nearestOtherCam: AMapNaviCameraInfo? = null
         arr?.forEach { item ->
             if (item is AMapNaviCameraInfo && item.cameraDistance in 0..1000 && item.x != 0.0) {
+                wifiCams.add(Wifi3DStreamHost.MapCameraMarker(item.y, item.x, max(0, item.cameraSpeed), CamIcons.iconOf(item.cameraType)))
+                if (item.cameraSpeed <= 0 && item.cameraDistance in 1..500) {
+                    if (nearestOtherCam == null || item.cameraDistance < nearestOtherCam!!.cameraDistance) nearestOtherCam = item
+                }
                 val p = MapFeeder.toFrame(item.y, item.x) ?: return@forEach
                 pts.add(MapPt(p[0], p[1], max(0, item.cameraSpeed), CamIcons.iconOf(item.cameraType), item.cameraDistance))
             }
+        }
+        Wifi3DStreamHost.updateCameras(wifiCams)
+        nearestOtherCam?.let { oc ->
+            uiAlertLabel = CamIcons.name(oc.cameraType)
+            uiAlertDistM = oc.cameraDistance
+            uiAlertSeverity = if (oc.cameraType in listOf(2, 3, 4)) 2 else 1
+            uiAlertAt = now()
         }
         handler.post { navCamPts = pts; pushCamMap() }
         camRaw = "${n}个：$all（${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date())}）"
@@ -794,6 +861,29 @@ object NaviBridge {
                     "updateCameraInfo" -> onCameras(args?.getOrNull(0) as? Array<*>)
                     "showLaneInfo" -> onLaneInfo(args)
                     "hideLaneInfo" -> onLaneHide()
+                    "showCross" -> {
+                        modeCrossActive = false
+                        val cross = args?.getOrNull(0) as? AMapNaviCross
+                        val bmp = cross?.bitmap ?: try { args?.getOrNull(0)?.javaClass?.getMethod("getBitmap")?.invoke(args[0]) as? android.graphics.Bitmap } catch (_: Exception) { null }
+                        Wifi3DDebug.showCrossCount++
+                        Wifi3DDebug.lastShowCross = if (bmp != null) "${bmp.width}x${bmp.height}" else "bmp=null (${args?.getOrNull(0)?.javaClass?.simpleName})"
+                        Wifi3DDebug.logEvent("CROSS", "showCross ${Wifi3DDebug.lastShowCross}")
+                        if (bmp != null) Wifi3DStreamHost.setCrossImage(bmp)
+                    }
+                    "showModeCross" -> {
+                        modeCrossActive = true
+                        val obj = args?.getOrNull(0)
+                        val buf = try { obj?.javaClass?.getMethod("getPicBuf1")?.invoke(obj) as? ByteArray } catch (_: Exception) { null }
+                        Wifi3DDebug.showModeCrossCount++
+                        Wifi3DDebug.lastShowModeCross = "cls=${obj?.javaClass?.simpleName} buf=${buf?.size ?: -1}B"
+                        Wifi3DDebug.logEvent("CROSS", "showModeCross ${Wifi3DDebug.lastShowModeCross} -> TextureView实时镜像")
+                    }
+                    "hideCross", "hideModeCross" -> {
+                        modeCrossActive = false
+                        Wifi3DDebug.hideCrossCount++
+                        Wifi3DDebug.logEvent("CROSS", method.name)
+                        Wifi3DStreamHost.setCrossImage(null)
+                    }
                     "onArriveDestination" -> finish("A,0", "已到达目的地",epoch)
                     "onEndEmulatorNavi" -> if (arrivalSession.isSimulation(epoch)) finish("A,0", "模拟导航结束",epoch)
                     // v7.9 到达自己加的途经点：圆屏放 3 秒短特效
@@ -897,34 +987,198 @@ object NaviBridge {
         BleLink.send("#h")
     }
 
+    @Volatile private var lastBearingDeg = 0f
+
+    /** v20：供定位更新及 Wifi3DStreamHost 独立 250ms 定时器随时拉取最新 HUD 状态（停车等红灯时读秒依然实时跳动）。 */
+    fun buildCurrentHudState(): RoundHudOverlayView.HudState {
+        val totalLen = navi?.naviPath?.allLength ?: 0
+        val prog = if (totalLen > 0) (1f - uiRemainM.toFloat() / totalLen.toFloat()).coerceIn(0.02f, 1f) else 0.05f
+        val tl = AmapAutoTrafficReceiver.current()
+        val multiTl = AmapAutoTrafficReceiver.currentMultiLights()
+        val alertValid = (now() - uiAlertAt) < 12_000L
+        val tpmsWarn = buildTpmsAlert()
+        return RoundHudOverlayView.HudState(
+            dir = uiDir.ifEmpty { "S" },
+            distM = uiDist.coerceAtLeast(0),
+            speedKmh = uiSpeed.coerceAtLeast(0),
+            camLimit = uiCamLimit,
+            camDistM = uiCamDist,
+            lightDistM = uiLightDist,
+            lightColor = tl?.color ?: 0,
+            lightSec = tl?.seconds ?: 0,
+            multiLights = multiTl,
+            lanes = uiLanes,
+            roadName = uiNextRoad.ifBlank { uiCurRoad },
+            remainM = uiRemainM,
+            remainS = uiRemainS,
+            bearingDeg = lastBearingDeg,
+            tripProgress = prog,
+            nextDir = uiNextDir,
+            rerouting = rerouting,
+            gpsWeak = gpsWeakSent,
+            fasterMin = uiSuggestMin,
+            alertLabel = if (alertValid) uiAlertLabel else "",
+            alertDistM = if (alertValid) uiAlertDistM else 0,
+            alertSeverity = uiAlertSeverity,
+            tpmsAlert = tpmsWarn,
+            callerName = CallWatcher.activeCaller
+        )
+    }
+
     /**
-     * 路况：从高德路线上读出每一段的拥堵状态（2 缓行、3 拥堵、4 严重拥堵），
-     * 只发不畅通的路段："#u,起点米,终点米,状态,..."（米 = 离路线起点）
+     * v20：按高德官方 steps -> links 的真实 link.length 建立每个坐标点的官方里程表（0..path.allLength），
+     * 从而与 getTrafficStatuses() 的 getLength() 逐米严格对齐，彻底消除弦长累计漂移导致的颜色错位。
+     */
+    private fun buildOfficialRouteGeometry(
+        path: com.amap.api.navi.model.AMapNaviPath,
+        fallbackCoords: List<com.amap.api.navi.model.NaviLatLng>
+    ): Pair<List<com.amap.api.maps.model.LatLng>, DoubleArray> {
+        val pts = ArrayList<com.amap.api.maps.model.LatLng>()
+        val cum = ArrayList<Double>()
+        var officialAcc = 0.0
+        try {
+            val steps = path.steps
+            if (!steps.isNullOrEmpty()) {
+                for (st in steps) {
+                    val links = st?.links ?: continue
+                    for (lk in links) {
+                        val lCoords = lk?.coords
+                        if (lCoords.isNullOrEmpty()) continue
+                        val linkLen = lk.length.coerceAtLeast(0).toDouble()
+                        if (lCoords.size == 1) {
+                            val c = lCoords[0]
+                            val ll = com.amap.api.maps.model.LatLng(c.latitude, c.longitude)
+                            if (pts.isEmpty() || pts.last() != ll) {
+                                pts.add(ll)
+                                cum.add(officialAcc)
+                            }
+                            officialAcc += linkLen
+                            continue
+                        }
+                        val subD = DoubleArray(lCoords.size - 1)
+                        var subSum = 0.0
+                        for (i in 0 until lCoords.size - 1) {
+                            val a = lCoords[i]
+                            val b = lCoords[i + 1]
+                            val d = distM(a.latitude, a.longitude, b.latitude, b.longitude)
+                            subD[i] = d
+                            subSum += d
+                        }
+                        var localAcc = 0.0
+                        for (i in lCoords.indices) {
+                            val c = lCoords[i]
+                            val ll = com.amap.api.maps.model.LatLng(c.latitude, c.longitude)
+                            val mHere = if (i == 0) {
+                                officialAcc
+                            } else {
+                                localAcc += subD[i - 1]
+                                val frac = if (subSum > 0.01) (localAcc / subSum).coerceIn(0.0, 1.0) else (i.toDouble() / (lCoords.size - 1))
+                                officialAcc + linkLen * frac
+                            }
+                            if (pts.isEmpty()) {
+                                pts.add(ll)
+                                cum.add(mHere)
+                            } else {
+                                val prev = pts.last()
+                                if (kotlin.math.abs(prev.latitude - ll.latitude) > 1e-7 || kotlin.math.abs(prev.longitude - ll.longitude) > 1e-7) {
+                                    pts.add(ll)
+                                    cum.add(mHere)
+                                } else {
+                                    cum[cum.lastIndex] = mHere
+                                }
+                            }
+                        }
+                        officialAcc += linkLen
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            pts.clear()
+            cum.clear()
+        }
+        if (pts.size >= 2 && cum.size == pts.size) {
+            return pts to cum.toDoubleArray()
+        }
+        // 兜底：将 coordList 弦长线性归一化到 path.allLength
+        val fbPts = fallbackCoords.map { com.amap.api.maps.model.LatLng(it.latitude, it.longitude) }
+        val fbCum = DoubleArray(fbPts.size)
+        var chord = 0.0
+        for (i in 1 until fbPts.size) {
+            chord += distM(fbPts[i - 1].latitude, fbPts[i - 1].longitude, fbPts[i].latitude, fbPts[i].longitude)
+            fbCum[i] = chord
+        }
+        val targetTotal = path.allLength.toDouble().takeIf { it > 10.0 } ?: chord
+        if (chord > 1.0 && targetTotal > 1.0) {
+            val scale = targetTotal / chord
+            for (i in fbCum.indices) fbCum[i] *= scale
+        }
+        return fbPts to fbCum
+    }
+
+    /**
+     * 路况：从高德路线上读出全量路段状态（0 未知、1 畅通、2 缓行、3 拥堵、4 严重拥堵）。
+     * BLE 仅发 >=2 的拥堵段以节省带宽；Wi-Fi 3D 接收完整 0..4 全量分段与精确总长（及自带坐标）。
      */
     private fun pushTraffic() {
         lastTrafficAt = now()
         val path = navi?.naviPath ?: return
         val list = Refl.call(path, "getTrafficStatuses").second as? List<*> ?: return
-        val segs = ArrayList<IntArray>()
+        val bleSegs = ArrayList<IntArray>()
+        val wifiSegs = ArrayList<Wifi3DStreamHost.TrafficSeg>()
         var pos = 0
         for (o in list) {
             val len = Refl.int(o, "getLength") ?: continue
-            val st = Refl.int(o, "getStatus") ?: 0
-            if (st >= 2 && len > 0) {
-                val last = segs.lastOrNull()
+            if (len <= 0) continue
+            val st = (Refl.int(o, "getStatus") ?: 1).coerceIn(0, 4)
+            if (st >= 2) {
+                val last = bleSegs.lastOrNull()
                 if (last != null && last[2] == st && last[1] >= pos - 5) last[1] = pos + len
-                else segs.add(intArrayOf(pos, pos + len, st))
+                else bleSegs.add(intArrayOf(pos, pos + len, st))
+            }
+            val rawCoords = (Refl.call(o, "getCoordList").second as? List<*>)
+                ?: (Refl.call(o, "getCoords").second as? List<*>)
+            val segCoords = rawCoords?.mapNotNull { pt ->
+                val la = (Refl.call(pt, "getLatitude").second as? Number)?.toDouble()
+                val lo = (Refl.call(pt, "getLongitude").second as? Number)?.toDouble()
+                if (la != null && lo != null && la != 0.0) com.amap.api.maps.model.LatLng(la, lo) else null
+            } ?: emptyList()
+
+            val prevW = wifiSegs.lastOrNull()
+            if (prevW != null && prevW.status == st && prevW.endM >= pos - 2 && segCoords.isEmpty() && prevW.coords.isEmpty()) {
+                wifiSegs[wifiSegs.lastIndex] = prevW.copy(endM = pos + len)
+            } else {
+                wifiSegs.add(Wifi3DStreamHost.TrafficSeg(pos, pos + len, st, segCoords))
             }
             pos += len
         }
+        val totalTrafficM = if (pos > 0) pos else path.allLength
+        Wifi3DStreamHost.updateTraffic(wifiSegs, totalTrafficM)
+
         val sb = StringBuilder("#u")
-        for (sg in segs) {
+        for (sg in bleSegs) {
             val part = ",${sg[0]},${sg[1]},${sg[2]}"
             if (sb.length + part.length > 480) break
             sb.append(part)
         }
         val m = sb.toString()
         if (m != lastTrafficMsg) { lastTrafficMsg = m; BleLink.send(m) }
+    }
+
+    /** v19：仅在胎压偏低或温度过高时返回告警文案，平时返回空串不占画面。 */
+    private fun buildTpmsAlert(): String {
+        val lo = TpmsManager.lowKpa
+        val hi = TpmsManager.highTempC
+        if (TpmsManager.frontLive) {
+            val f = TpmsManager.front
+            if (f.kpa in 1..lo) return "前轮胎压低 ${f.kpa}kPa"
+            if (f.tempC >= hi) return "前轮高温 ${f.tempC}°C"
+        }
+        if (TpmsManager.rearLive) {
+            val r = TpmsManager.rear
+            if (r.kpa in 1..lo) return "后轮胎压低 ${r.kpa}kPa"
+            if (r.tempC >= hi) return "后轮高温 ${r.tempC}°C"
+        }
+        return ""
     }
 
     // ================= v4.7 巡航模式 + 道路安全提示 =================
@@ -1062,6 +1316,12 @@ object NaviBridge {
                 if (spd > 0 && dist in 0..cameraRange() && (best == null || dist < best.dist)) { best = mp; bestLat = lat; bestLng = lng }
             } else {
                 facPts["${p[0] / 5},${p[1] / 5},$type"] = MapPt(p[0], p[1], 0, FacTypes.iconOf(type), dist, t)
+                if (dist in 1..500) {
+                    uiAlertLabel = FacTypes.name(type)
+                    uiAlertDistM = dist
+                    uiAlertSeverity = 1
+                    uiAlertAt = t
+                }
             }
         }
         if (camCb || cams.isNotEmpty()) {

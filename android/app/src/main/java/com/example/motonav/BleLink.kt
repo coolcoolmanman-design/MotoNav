@@ -145,7 +145,8 @@ object BleLink {
     private val lastState = LinkedHashMap<String, String>()
     private class Img(val w: Int, val h: Int, val data: ByteArray)
     private val lastImg = HashMap<Int, Img?>()
-    private val imgId = IntArray(12)               // v5.5 4 → 8：天气用到了图片栏 4，原来只有 0~3 会闪退
+    private val imgId = IntArray(16)               // v17 12 → 16：音乐歌词用到 slot 12（与固件对齐），防越界闪退
+    @Volatile private var wifiPaused = false        // v18：Wi-Fi 3D 推流期间暂停 BLE 后台重连，避免 GATT 栈卡死
 
     // ---- 给界面看的统计 ----
     @Volatile var sentCount = 0
@@ -174,6 +175,7 @@ object BleLink {
 
     fun stopAuto() {
         auto = false
+        wifiPaused = false
         handler.removeCallbacksAndMessages(null)
         stopScan()
         closeCurrent()
@@ -181,8 +183,38 @@ object BleLink {
         status = "已停止"
     }
 
+    /** v18：进入 Wi-Fi 3D 推流时延迟干净关闭 BLE，避免整趟导航反复 connectGatt 把系统蓝牙栈打死。 */
+    fun pauseForWifi3dDelayed(delayMs: Long = 300L) {
+        handler.postDelayed({
+            wifiPaused = true
+            handler.removeCallbacks(retryRunnable)
+            stopScan()
+            closeCurrent()
+            triedDirect = false
+            status = "Wi-Fi 3D 推流中（蓝牙已暂停）"
+        }, delayMs)
+    }
+
+    /** v18：退出 Wi-Fi 3D 推流后等圆屏重启完（~2.8s），发起全新 BLE 扫描重连。 */
+    fun resumeAfterWifi3d(context: Context, delayMs: Long = 2800L) {
+        appContext = context.applicationContext
+        handler.post {
+            wifiPaused = false
+            handler.removeCallbacks(retryRunnable)
+            stopScan()
+            closeCurrent()
+            triedDirect = false
+            lastState.remove("#WIFI3D")
+            status = "圆屏正在重启恢复蓝牙…"
+            if (auto) {
+                handler.postDelayed(retryRunnable, delayMs)
+            }
+        }
+    }
+
     fun connect(context: Context) {
         appContext = context.applicationContext
+        if (wifiPaused) return
         try {
             val ad = adapter()
             if (ad == null || !ad.isEnabled) {
@@ -235,7 +267,7 @@ object BleLink {
     private val retryRunnable = Runnable { appContext?.let { connect(it) } }
 
     private fun scheduleRetry() {
-        if (!auto) return
+        if (!auto || wifiPaused) return
         handler.removeCallbacks(retryRunnable)
         handler.postDelayed(retryRunnable, RETRY_MS)
     }
@@ -523,9 +555,25 @@ object BleLink {
             for ((slot, img) in lastImg) enqueueImage(slot, img)
         }
         pump()
+        syncClock(force = true)
+        Weather.request()
+        MusicBridge.syncSettings()
         MusicBridge.refresh(true)
         BootBrand.sync()
         MapFeeder.onLinkReady()            // v2.0 地图块和路线重发
+        TpmsManager.onLinkReady()          // TPMS：重连后立即补发当前胎压读数
+    }
+
+    private var lastClockSyncAt = 0L
+    private fun syncClock(force: Boolean = false) {
+        if (!ready || !verified) return
+        val t = now()
+        if (!force && t - lastClockSyncAt < 60_000L) return
+        lastClockSyncAt = t
+        val ms = System.currentTimeMillis()
+        val utcSec = ms / 1000L
+        val tzOff = java.util.TimeZone.getDefault().getOffset(ms) / 1000
+        send("#TIME,$utcSec,$tzOff")
     }
 
     private fun maxWrite(): Int = minOf(mtu - 3, MAX_WRITE)
@@ -545,6 +593,7 @@ object BleLink {
                 })
             }
             if (ready && !verified) { capabilityQuerySent = true; send("#GB?") }
+            syncClock()
             val idle = synchronized(lock) { queue.isEmpty() && bulkQ.isEmpty() && !writing }
             if (ready && idle && now() - lastWriteAt > HEARTBEAT_MS - 500) send("P")
             if (auto) handler.postDelayed(this, HEARTBEAT_MS)
@@ -574,7 +623,7 @@ object BleLink {
                 lastImg.clear()
                 queue.removeAll { it.key != null && it.key.startsWith("B") }
             }
-            if (k != "P" && k != "#GB?") lastState[k] = msg
+            if (k != "P" && k != "#GB?" && k != "#WIFI3D") lastState[k] = msg
             enqueue(k, msg.toByteArray(Charsets.UTF_8))
         }
         pump()
@@ -651,6 +700,7 @@ object BleLink {
 
     /** 把图片切片放进队列（需持有 lock） */
     private fun enqueueImage(slot: Int, img: Img?) {
+        if (slot !in imgId.indices) return
         // 同一栏还没发出去的旧图片片段全部作废
         queue.removeAll { it.key != null && it.key.startsWith("B$slot:") }
         if (img == null) return

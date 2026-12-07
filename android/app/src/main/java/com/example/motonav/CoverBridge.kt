@@ -21,6 +21,13 @@ object CoverBridge {
     private val exec = Executors.newSingleThreadExecutor()
     private var lastKey: String? = null
     private var seq = 0
+    @Volatile private var lastCvrBytes: ByteArray? = null
+
+    fun resendLast() {
+        val data = lastCvrBytes ?: return
+        if (WifiStreamLink.connected) WifiStreamLink.sendCover(data)
+        else BleLink.sendBulk(5, seq and 0xFF, data)
+    }
 
     /** 各音乐包名最近一次通知里的封面（由 AmapNotifyListener 喂入），仅兜底用，不 recycle。 */
     val notifyArt = ConcurrentHashMap<String, Bitmap>()
@@ -105,6 +112,10 @@ object CoverBridge {
     }
 
     private fun send(data: ByteArray) {
+        lastCvrBytes = data
+        if (WifiStreamLink.connected) {
+            WifiStreamLink.sendCover(data)
+        }
         BleLink.sendBulk(5, seq and 0xFF, data)
         seq = (seq + 1) and 0xFF
     }

@@ -189,6 +189,7 @@ class MainActivity : AppCompatActivity() {
         buildMainPages(savedInstanceState)
 
         // 权限已经给过：打开 App 就自动启动后台服务并连接圆屏
+        AmapAutoTrafficReceiver.register(this)
         if (hasPermissions()) NavService.start(this)
         refresh()
         // v7.5 来电显示开着、却没有电话权限（比如卸载重装后）：打开 App 时顺便要一下，不然来电显示悄悄失效
@@ -251,6 +252,7 @@ class MainActivity : AppCompatActivity() {
             }
             3 -> {
                 content.addView(statusCard())
+                content.addView(tpmsCard())
                 settingsBody { screenSection(it) }
                 devWrap = section("dev", "🛠", "开发者选项", { "调试信息、测试按钮、屏幕速度、地图来源" }) { devSection(it) }.apply {
                     visibility = if (uiPrefs.getBoolean("dev_mode", false)) View.VISIBLE else View.GONE
@@ -595,6 +597,116 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** v8.2 状态卡片：圆屏连没连上（大字）、电量、配对提示；导航 / 巡航中多一行；小地图出问题才提示 */
+    /** 胎压卡片（同步自 iOS tpms 版）：前/后轮读数 / 报警阈值步进 / 配对管理 / 发送测试帧 */
+    private fun tpmsCard(): View {
+        val card = card()
+
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val dot = View(this).apply { background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(SUB) } }
+        top.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { rightMargin = dp(10) })
+        top.addView(label("胎压", 16f, TEXT, bold = true))
+        val paired = label("", 12f, CYAN).apply { setPadding(dp(10), 0, 0, 0) }
+        top.addView(paired)
+        card.addView(top)
+
+        val tiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, 0) }
+        class Tile(val kpa: TextView, val meta: TextView, val pill: TextView)
+        fun makeTile(title: String): Tile {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                background = GradientDrawable().apply { setColor(Color.parseColor("#241B31")); cornerRadius = dpf(12f) }
+            }
+            box.addView(label(title, 12f, SUB, bold = true))
+            val kpa = label("0 kPa", 21f, SUB, bold = true)
+            box.addView(kpa, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+            val meta = label("等待广播…", 11f, SUB)
+            box.addView(meta)
+            val pill = label("待数据", 11f, SUB, bold = true).apply {
+                background = GradientDrawable().apply { cornerRadius = dpf(10f); setColor(STROKE) }
+                setPadding(dp(8), dp(2), dp(8), dp(2))
+            }
+            box.addView(pill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+            tiles.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            return Tile(kpa, meta, pill)
+        }
+        val frontTile = makeTile("前轮")
+        tiles.addView(View(this), LinearLayout.LayoutParams(dp(8), 1))
+        val rearTile = makeTile("后轮")
+        card.addView(tiles)
+
+        fun fill(t: Tile, rd: TpmsManager.Reading, live: Boolean) {
+            if (!live) {
+                t.kpa.text = "0 kPa"; t.kpa.setTextColor(SUB)
+                t.meta.text = "等待广播…"
+                t.pill.text = "待数据"; t.pill.setTextColor(SUB)
+                (t.pill.background as? GradientDrawable)?.setColor(STROKE)
+                return
+            }
+            t.kpa.text = "${rd.kpa} kPa"; t.kpa.setTextColor(TEXT)
+            t.meta.text = "${rd.tempC}°C" + (if (rd.battPct >= 0) " · 电量 ${rd.battPct}%" else "")
+            when {
+                rd.kpa in 1..TpmsManager.lowKpa -> { t.pill.text = "低压"; t.pill.setTextColor(Color.WHITE); (t.pill.background as? GradientDrawable)?.setColor(RED) }
+                rd.tempC >= TpmsManager.highTempC -> { t.pill.text = "高温"; t.pill.setTextColor(Color.WHITE); (t.pill.background as? GradientDrawable)?.setColor(RED) }
+                else -> { t.pill.text = "正常"; t.pill.setTextColor(Color.WHITE); (t.pill.background as? GradientDrawable)?.setColor(GREEN) }
+            }
+        }
+
+        card.addView(divider(top = 12))
+        card.addView(label("报警阈值", 12f, SUB, bold = true).apply { setPadding(0, dp(2), 0, dp(4)) })
+        fun stepBtn(sym: String, onClick: () -> Unit) = TextView(this).apply {
+            text = sym; textSize = 17f; setTextColor(TEXT); typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER; minHeight = dp(32); minWidth = dp(40)
+            background = GradientDrawable().apply { cornerRadius = dpf(12f); setColor(STROKE) }
+            setOnClickListener { onClick() }
+        }
+        fun threshRow(title: String, unit: String, step: Int, get: () -> Int, set: (Int) -> Unit): View {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
+            row.addView(label(title, 13f, TEXT), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val valTv = label("${get()}$unit", 13f, CYAN, bold = true).apply { minWidth = dp(76) }
+            row.addView(stepBtn("−") { set(get() - step); valTv.text = "${get()}$unit" })
+            row.addView(valTv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10); rightMargin = dp(10) })
+            row.addView(stepBtn("+") { set(get() + step); valTv.text = "${get()}$unit" })
+            return row
+        }
+        card.addView(threshRow("低压报警", " kPa", 10, { TpmsManager.lowKpa }, { TpmsManager.setLowKpa(it) }))
+        card.addView(threshRow("高温报警", "°C", 5, { TpmsManager.highTempC }, { TpmsManager.setHighTempC(it) }))
+
+        card.addView(divider(top = 12))
+        card.addView(label("配对", 12f, SUB, bold = true).apply { setPadding(0, dp(2), 0, dp(4)) })
+        val frontAddrTv = label("", 12f, TEXT)
+        val rearAddrTv = label("", 12f, TEXT)
+        card.addView(frontAddrTv); card.addView(rearAddrTv)
+        card.addView(textLink("清空配对（之后扫到的第一颗绑前轮、第二颗绑后轮）") {
+            TpmsManager.clearPairing()
+            toast("已清空胎压配对")
+        })
+        card.addView(textLink("发送测试帧（验证 App→圆屏链路）") {
+            TpmsManager.sendTestTp()
+            toast("已注入样本读数")
+        })
+        card.addView(label("气嘴静止时不广播：卡片与圆屏保持最后一次读数，直到压力变化或重新上电。", 11f, SUB).apply { setPadding(0, dp(6), 0, 0) })
+
+        refreshers += {
+            setDot(dot, when {
+                TpmsManager.hasData -> GREEN
+                TpmsManager.isScanning -> AMBER
+                else -> SUB
+            })
+            paired.text = "已配对 ${TpmsManager.pairedCount}/2" + (if (TpmsManager.isScanning) " · 扫描中" else "")
+            fill(frontTile, TpmsManager.front, TpmsManager.frontLive)
+            fill(rearTile, TpmsManager.rear, TpmsManager.rearLive)
+            frontAddrTv.text = "前轮 " + (TpmsManager.frontAddr?.let { maskMac(it) } ?: "未绑定")
+            rearAddrTv.text = "后轮 " + (TpmsManager.rearAddr?.let { maskMac(it) } ?: "未绑定")
+        }
+        return card
+    }
+
+    private fun maskMac(mac: String): String {
+        val p = mac.split(":")
+        return if (p.size == 6) "${p[0]}:${p[1]}:••:${p[4]}:${p[5]}" else "••"
+    }
+
     private fun statusCard(): View {
         val card = card()
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -1015,6 +1127,39 @@ class MainActivity : AppCompatActivity() {
 
     /** 圆屏设置：来电显示、亮度、方向、配对的手机、连哪块圆屏 */
     private fun screenSection(card: LinearLayout) {
+        // v16：移植自 iOS 的音乐播放样式、封面风格化背景、歌词显示与封面旋转（BLE + Wi-Fi 推流双通道实时同步）
+        val msSub = label("", 12f, SUB)
+        card.addView(settingRow("圆屏音乐样式", null, textLink("选择") {
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("选择圆屏音乐样式")
+                .setSingleChoiceItems(MusicBridge.STYLE_NAMES.toTypedArray(), MusicBridge.musicStyle) { dialog, which ->
+                    MusicBridge.setMusicStyle(which)
+                    msSub.text = MusicBridge.STYLE_NAMES[MusicBridge.musicStyle]
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null).show()
+        }, msSub))
+        refreshers += { msSub.text = MusicBridge.STYLE_NAMES[MusicBridge.musicStyle] + "（含黑胶唱片 / 歌词主导 / 封面流）" }
+
+        val mbgSub = label("", 12f, SUB)
+        card.addView(settingRow("音乐封面背景", null, textLink("选择") {
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("选择音乐封面风格化背景")
+                .setSingleChoiceItems(MusicBridge.BG_NAMES.toTypedArray(), MusicBridge.musicBgMode) { dialog, which ->
+                    MusicBridge.setMusicBgMode(which)
+                    mbgSub.text = MusicBridge.BG_NAMES[MusicBridge.musicBgMode]
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null).show()
+        }, mbgSub))
+        refreshers += { mbgSub.text = MusicBridge.BG_NAMES[MusicBridge.musicBgMode] }
+
+        card.addView(settingRow("音乐歌词显示", "在「原版·冷雾银 / 歌词主导」样式显示歌词（需开启音乐 App 状态栏歌词）",
+            toggle({ MusicBridge.lyricsOn }) { MusicBridge.setLyricsOn(it) }))
+        card.addView(settingRow("音乐封面旋转", "黑胶 / 转动封面样式下缓慢旋转专辑封面",
+            toggle({ MusicBridge.coverSpin }) { MusicBridge.setCoverSpin(it) }))
+        card.addView(divider())
+
         val bootSub = label("", 12f, SUB)
         card.addView(settingRow("开机动画 · 摩托车品牌", null, textLink("选择") {
             android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
@@ -1142,6 +1287,70 @@ class MainActivity : AppCompatActivity() {
             amapSub.text = Keys.mask(a) + (if (a.isEmpty()) "：导航、搜索、定位都用不了" else if (a != Keys.appliedAmap) "（重启 App 后生效）" else "") +
                 "\n导航、搜索、定位、普通底图和卫星图用它"
             amapSub.setTextColor(if (a.isEmpty()) RED else SUB)
+        }
+        // v20：高德车机版（信号灯读秒）后台自动唤醒与联动模式选择（免手动开 2 个 App）
+        card.addView(divider(top = 12))
+        card.addView(subhead("高德车机版信号灯联动（免手动双开 App）", top = 10))
+        val linkSub = label("", 12f, SUB)
+        card.addView(settingRow("车机版联动模式", null, textLink("切换") {
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("高德车机版信号灯联动模式")
+                .setSingleChoiceItems(AmapAutoTrafficReceiver.LINK_MODE_NAMES.toTypedArray(), AmapAutoTrafficReceiver.linkMode) { dialog, which ->
+                    AmapAutoTrafficReceiver.setLinkMode(this, which)
+                    linkSub.text = AmapAutoTrafficReceiver.LINK_MODE_NAMES[AmapAutoTrafficReceiver.linkMode]
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null).show()
+        }, linkSub))
+        refreshers += { linkSub.text = AmapAutoTrafficReceiver.LINK_MODE_NAMES[AmapAutoTrafficReceiver.linkMode] }
+
+        val schemeSub = label("", 12f, SUB)
+        card.addView(settingRow("巡航多灯颜色编码", null, textLink("选择") {
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("巡航多灯 lightsData 颜色编码")
+                .setSingleChoiceItems(AmapAutoTrafficReceiver.SCHEME_NAMES.toTypedArray(), AmapAutoTrafficReceiver.colorScheme) { dialog, which ->
+                    AmapAutoTrafficReceiver.setColorScheme(this, which)
+                    schemeSub.text = AmapAutoTrafficReceiver.SCHEME_NAMES[AmapAutoTrafficReceiver.colorScheme]
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null).show()
+        }, schemeSub))
+        refreshers += { schemeSub.text = AmapAutoTrafficReceiver.SCHEME_NAMES[AmapAutoTrafficReceiver.colorScheme] }
+
+        card.addView(textLink("立即后台唤醒高德车机版并自动切回 MotoNav（测试免手动双开）") {
+            if (AmapAutoTrafficReceiver.wakeInBackgroundNow(this, returnToMain = true)) {
+                toast("正在后台唤醒高德车机版并静音，约 1 秒自动切回…")
+            } else {
+                toast("未检测到已安装高德车机版 (com.autonavi.amapauto)")
+            }
+        })
+
+        // v8：直接在「地图 Key」页面展示 3D 投屏 / 路口图 / 高德车机广播调试信息（可一键复制）
+        card.addView(divider(top = 12))
+        card.addView(subhead("3D 投屏与高德联动调试信息", top = 10))
+        val dbgBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(8)) }
+        val dbgText = label("", 11.5f, SUB).apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            setLineSpacing(0f, 1.18f)
+            setTextIsSelectable(true)
+        }
+        dbgBtns.addView(pillButton("复制调试信息", NavStyle.CYAN) {
+            val report = Wifi3DDebug.buildReport(this@MainActivity)
+            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("MotoNav 3D 调试信息", report))
+            toast("已复制调试信息，可以直接粘贴发送")
+        }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(8) })
+        dbgBtns.addView(pillButton("清空", STROKE) {
+            Wifi3DDebug.clear()
+            dbgText.text = Wifi3DDebug.buildReport(this@MainActivity)
+            toast("已清空调试计数")
+        }, LinearLayout.LayoutParams(dp(84), dp(38)))
+        card.addView(dbgBtns)
+        card.addView(dbgText)
+        refreshers += {
+            if (dbgText.isShown) {
+                dbgText.text = Wifi3DDebug.buildReport(this@MainActivity)
+            }
         }
     }
 

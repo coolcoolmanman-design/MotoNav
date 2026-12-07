@@ -142,12 +142,16 @@ class AmapNotifyListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        // 音乐类 App（网易云/QQ/酷狗）：截获通知 largeIcon 作为专辑封面兜底
+        // 音乐类 App（网易云/QQ/酷狗）：截获通知 largeIcon 作为专辑封面兜底 + 状态栏歌词
         if (sbn.packageName in MUSIC_NOTIFICATION_PKGS) {
             val large = try { sbn.notification?.largeIcon } catch (_: Exception) { null }
             if (large != null) {
                 CoverBridge.notifyArt[sbn.packageName] = large
                 android.util.Log.d("MotoNavCover", "notifyArt ${sbn.packageName} ${large.width}x${large.height}")
+            }
+            val ticker = try { sbn.notification?.tickerText?.toString() } catch (_: Exception) { null }
+            if (!ticker.isNullOrBlank()) {
+                MusicBridge.onLyricNotification(ticker)
             }
             return
         }
@@ -230,16 +234,51 @@ class AmapScreenReader : AccessibilityService() {
         val pkg = e?.packageName?.toString() ?: return
         if (!pkg.startsWith("com.autonavi")) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastAt < 1500) return                      // 最多 1.5 秒读一次
+        if (now - lastAt < 450) return                       // ~2Hz 读红绿灯倒计时更跟手
         lastAt = now
         val roots = try { windows.mapNotNull { it.root } } catch (_: Exception) { emptyList() }
             .ifEmpty { listOfNotNull(rootInActiveWindow) }
         val out = ArrayList<String>()
+        var foundLightColor = 0
+        var foundLightSec = 0
+        val dirLights = LinkedHashMap<Int, AmapAutoTrafficReceiver.DirLight>()
+        fun checkTrafficNode(id: String?, text: String?, desc: String?) {
+            val combined = "${id.orEmpty()} ${text.orEmpty()} ${desc.orEmpty()}".lowercase()
+            val numMatch = Regex("(\\d{1,3})").find(text ?: desc ?: "") ?: return
+            val sec = numMatch.groupValues[1].toIntOrNull() ?: return
+            if (sec !in 1..199) return
+            val isLightId = id != null && (combined.contains("light") || combined.contains("traffic") || combined.contains("signal") || combined.contains("countdown"))
+            val isRed = combined.contains("红灯") || combined.contains("red")
+            val isGreen = combined.contains("绿灯") || combined.contains("green")
+            val isYellow = combined.contains("黄灯") || combined.contains("yellow")
+            val col = when {
+                isRed -> 1
+                isGreen -> 2
+                isYellow -> 3
+                isLightId -> 1
+                else -> 0
+            }
+            if (col == 0) return
+            if (foundLightSec == 0 || isRed || isGreen || isYellow) {
+                foundLightColor = col
+                foundLightSec = sec
+            }
+            val dir = when {
+                combined.contains("左") || combined.contains("left") -> AmapAutoTrafficReceiver.DIR_LEFT
+                combined.contains("直") || combined.contains("straight") -> AmapAutoTrafficReceiver.DIR_STRAIGHT
+                combined.contains("右") || combined.contains("right") -> AmapAutoTrafficReceiver.DIR_RIGHT
+                else -> -1
+            }
+            if (dir >= 0) {
+                dirLights[dir] = AmapAutoTrafficReceiver.DirLight(dir, col, sec)
+            }
+        }
         fun walk(n: AccessibilityNodeInfo?, depth: Int) {
             if (n == null || depth > 40 || out.size > 150) return
             val t = n.text?.toString()
             val d = n.contentDescription?.toString()
             val id = n.viewIdResourceName?.substringAfter(":id/")
+            checkTrafficNode(id, t, d)
             if (!t.isNullOrBlank() || !d.isNullOrBlank()) {
                 out.add(buildString {
                     if (id != null) append("[$id]")
@@ -252,6 +291,16 @@ class AmapScreenReader : AccessibilityService() {
         }
         var wins = 0
         for (r in roots) if (r.packageName?.toString()?.startsWith("com.autonavi") == true) { wins++; walk(r, 0) }
+        if (dirLights.size >= 2) {
+            val ordered = listOf(
+                dirLights[AmapAutoTrafficReceiver.DIR_LEFT] ?: AmapAutoTrafficReceiver.DirLight(AmapAutoTrafficReceiver.DIR_LEFT, 0, 0),
+                dirLights[AmapAutoTrafficReceiver.DIR_STRAIGHT] ?: AmapAutoTrafficReceiver.DirLight(AmapAutoTrafficReceiver.DIR_STRAIGHT, 0, 0),
+                dirLights[AmapAutoTrafficReceiver.DIR_RIGHT] ?: AmapAutoTrafficReceiver.DirLight(AmapAutoTrafficReceiver.DIR_RIGHT, 0, 0)
+            )
+            AmapAutoTrafficReceiver.updateMultiFromAccessibility(ordered)
+        } else if (foundLightColor in 1..3 && foundLightSec > 0) {
+            AmapAutoTrafficReceiver.updateFromAccessibility(foundLightColor, foundLightSec)
+        }
         if (wins > 1) out.add(0, "（高德窗口 $wins 个，可能有悬浮窗）")
         if (out.isEmpty()) return
         AmapProbe.screenCount++

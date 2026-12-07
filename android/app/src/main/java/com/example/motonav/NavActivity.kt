@@ -152,8 +152,13 @@ class NavActivity : AppCompatActivity() {
             ins
         }
         turnCard.addOnLayoutChangeListener { _, _, _, _, b, _, _, _, _ ->
-            (sideCol.layoutParams as FrameLayout.LayoutParams).topMargin = b + dp(10)
-            sideCol.requestLayout()
+            turnCardBottomPx = b
+            updateCrossViewportLayout()
+        }
+        naviView.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or2, ob ->
+            if (r - l != or2 - ol || b - t != ob - ot) {
+                applyCrossViewOptions(r - l, b - t)
+            }
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -170,6 +175,55 @@ class NavActivity : AppCompatActivity() {
 
     // ================= 高德导航地图 =================
 
+    private var modeCrossRect = android.graphics.Rect(0, 0, 0, 0)
+    private var appliedCrossVoRect = android.graphics.Rect(0, 0, 0, 0)
+    private var turnCardBottomPx = 0
+    private var crossLayoutShifted = false
+
+    private fun computeCrossRect(viewW: Int, viewH: Int): android.graphics.Rect {
+        val dm = resources.displayMetrics
+        val cw = (if (viewW > 200) viewW else dm.widthPixels).coerceAtLeast(720)
+        val chFull = (if (viewH > 200) viewH else dm.heightPixels).coerceAtLeast(800)
+        // 锚定在 AMapNaviView 顶部 y=0（高德 SDK 原生 100% 生效坐标，保证 TextureView 从 y=0 完整渲染不裁顶），
+        // 放大图激活时通过平移 naviView 到 turnCard 下方，使手机端与圆屏端均 100% 无遮挡、不缺顶
+        val cH = (cw * 52 / 100).coerceIn(dp(170), chFull * 42 / 100)
+        return android.graphics.Rect(0, 0, cw, cH)
+    }
+
+    private fun applyCrossViewOptions(viewW: Int, viewH: Int) {
+        val rect = computeCrossRect(viewW, viewH)
+        modeCrossRect = rect
+        if (rect == appliedCrossVoRect) return
+        try {
+            val vo = (Refl.call(naviView, "getViewOptions").second as? AMapNaviViewOptions) ?: makeOptions()
+            Refl.call(vo, "setModeCrossDisplayShow", true)
+            Refl.call(vo, "setEyrieCrossLocation", modeCrossRect, modeCrossRect)
+            Refl.call(vo, "setCrossLocation", modeCrossRect, modeCrossRect)
+            Refl.call(naviView, "setViewOptions", vo)
+            appliedCrossVoRect = rect
+        } catch (_: Throwable) {}
+    }
+
+    private fun updateCrossViewportLayout() {
+        val crossShowing = NaviBridge.modeCrossActive || lastMirroredCross != null
+        val baseTop = if (turnCardBottomPx > 0) turnCardBottomPx else dp(140)
+        val targetShift = if (crossShowing) (baseTop + dp(6)).toFloat() else 0f
+        if (naviView.translationY != targetShift) {
+            naviView.translationY = targetShift
+        }
+        val sideLp = sideCol.layoutParams as FrameLayout.LayoutParams
+        val desiredSideTop = if (crossShowing && modeCrossRect.height() > 0) {
+            baseTop + dp(6) + modeCrossRect.height() + dp(8)
+        } else {
+            baseTop + dp(10)
+        }
+        if (sideLp.topMargin != desiredSideTop) {
+            sideLp.topMargin = desiredSideTop
+            sideCol.requestLayout()
+        }
+        crossLayoutShifted = crossShowing
+    }
+
     private fun makeOptions(): AMapNaviViewOptions {
         val o = AMapNaviViewOptions()
         o.setLayoutVisible(false)              // 不要高德自带的按钮和面板，界面我们自己画
@@ -181,8 +235,11 @@ class NavActivity : AppCompatActivity() {
         Refl.call(o, "setAutoChangeZoom", true)
         Refl.call(o, "setPointToCenter", 0.5, 0.64)     // 车的位置偏下，前方的路多看一点
         Refl.call(o, "setLaneInfoShow", false)
-        Refl.call(o, "setModeCrossDisplayShow", false)
-        Refl.call(o, "setRealCrossDisplay", false)
+        modeCrossRect = computeCrossRect(0, 0)
+        Refl.call(o, "setModeCrossDisplayShow", true)
+        Refl.call(o, "setEyrieCrossLocation", modeCrossRect, modeCrossRect)
+        Refl.call(o, "setCrossLocation", modeCrossRect, modeCrossRect)
+        Refl.call(o, "setRealCrossDisplay", true)
         Refl.call(o, "setTrafficBarEnabled", false)
         Refl.call(o, "setCompassEnabled", false)
         Refl.call(o, "setSettingMenuEnabled", false)
@@ -341,6 +398,29 @@ class NavActivity : AppCompatActivity() {
             setPadding(dp(8), dp(4), dp(8), dp(4)); visibility = View.GONE
         }
         sideCol.addView(lightChip, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
+        // v6 圆屏信号灯预览开关（点按切换：关 → 多灯 → 单灯）
+        val previewBtn = TextView(this).apply {
+            text = "灯效\n实况"
+            textSize = 11f; typeface = S.BOLD; setTextColor(S.CYAN); gravity = Gravity.CENTER
+            background = S.round(this@NavActivity, S.CARD, 12f, S.STROKE)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setOnClickListener {
+                val m = AmapAutoTrafficReceiver.cyclePreviewMode()
+                text = when (m) {
+                    1 -> "灯效\n多灯"
+                    2 -> "灯效\n单灯"
+                    else -> "灯效\n实况"
+                }
+                setTextColor(if (m == 0) S.CYAN else S.GREEN)
+                val tip = when (m) {
+                    1 -> "圆屏预览：多方向信号灯倒计时"
+                    2 -> "圆屏预览：单方向信号灯倒计时"
+                    else -> "已切回实况信号灯"
+                }
+                Toast.makeText(this@NavActivity, tip, Toast.LENGTH_SHORT).show()
+            }
+        }
+        sideCol.addView(previewBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(10) })
         root.addView(sideCol, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             leftMargin = dp(12); topMargin = dp(140)
         })
@@ -487,16 +567,152 @@ class NavActivity : AppCompatActivity() {
 
     // ================= 每 0.2 秒刷新 =================
 
+    private var lastMirroredCross: Bitmap? = null
+    private var lastSnapAt = 0L
+    private var cachedNaviTexture: android.view.TextureView? = null
+    private var activityResumed = false
+
+    private fun isBitmapNonBlank(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 8 || h < 8) return false
+        var bright = 0
+        for (gy in 1..4) {
+            val y = h * gy / 5
+            for (gx in 1..4) {
+                val x = w * gx / 5
+                val px = bmp.getPixel(x, y)
+                val r = (px shr 16) and 0xFF
+                val g = (px shr 8) and 0xFF
+                val b = px and 0xFF
+                if (r + g + b >= 36) {
+                    bright++
+                    if (bright >= 2) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun findTextureView(v: View): android.view.TextureView? {
+        if (v is android.view.TextureView && v.isAvailable && v.width >= 200 && v.height >= 200) return v
+        if (v is android.view.ViewGroup) {
+            for (i in 0 until v.childCount) {
+                val r = findTextureView(v.getChildAt(i))
+                if (r != null) return r
+            }
+        }
+        return null
+    }
+
+    private fun mirrorCrossFromNaviView() {
+        // 1. 普通路口放大图（showModeCross）：仅在亮屏前台时从手机端 AMapNaviView 的 TextureView 裁剪镜像
+        // （锁屏时 TextureView 停止刷新会返回全黑画面，需跳过避免圆屏出现黑色空框）
+        if (NaviBridge.modeCrossActive) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val interactive = pm?.isInteractive != false
+            if (!activityResumed || !interactive) {
+                Wifi3DDebug.lastModeCrossDetail = "锁屏/后台跳过TextureView裁剪（防止黑框）"
+                Wifi3DStreamHost.setCrossImage(null)
+                return
+            }
+            val tv = cachedNaviTexture?.takeIf { it.isAvailable && it.isAttachedToWindow }
+                ?: findTextureView(naviView).also { cachedNaviTexture = it }
+            if (tv != null && modeCrossRect.width() > 0 && modeCrossRect.height() > 0) {
+                try {
+                    val halfW = (tv.width / 2).coerceAtLeast(160)
+                    val halfH = (tv.height / 2).coerceAtLeast(160)
+                    val full = tv.getBitmap(halfW, halfH)
+                    if (full != null) {
+                        val sx = halfW.toFloat() / tv.width.toFloat()
+                        val sy = halfH.toFloat() / tv.height.toFloat()
+                        val x = (modeCrossRect.left * sx).toInt().coerceIn(0, full.width - 2)
+                        val y = (modeCrossRect.top * sy).toInt().coerceIn(0, full.height - 2)
+                        val w = (modeCrossRect.width() * sx).toInt().coerceIn(1, full.width - x)
+                        val h = (modeCrossRect.height() * sy).toInt().coerceIn(1, full.height - y)
+                        val crop = Bitmap.createBitmap(full, x, y, w, h)
+                        full.recycle()
+                        if (isBitmapNonBlank(crop)) {
+                            Wifi3DDebug.mirrorHitCount++
+                            Wifi3DDebug.lastModeCrossDetail = "TextureView实时裁剪 ${crop.width}x${crop.height} (rect=$modeCrossRect)"
+                            Wifi3DStreamHost.setCrossImage(crop)
+                        } else {
+                            Wifi3DDebug.lastModeCrossDetail = "TextureView全黑画面已过滤（防止空框）"
+                            Wifi3DStreamHost.setCrossImage(null)
+                        }
+                        crop.recycle()
+                        return
+                    }
+                } catch (e: Throwable) {
+                    Wifi3DDebug.lastModeCrossDetail = "TextureView裁剪异常: ${e.message}"
+                }
+            } else {
+                Wifi3DDebug.lastModeCrossDetail = "TextureView未就绪 tv=${tv != null}"
+            }
+        }
+
+        // 2. 兜底扫描 ImageView（复杂实景路口图）
+        var found: Bitmap? = null
+        val now = SystemClock.elapsedRealtime()
+        val takeSnap = now - lastSnapAt >= 2000L
+        val snap = if (takeSnap) ArrayList<String>() else null
+        fun scan(v: View) {
+            if (v.visibility != View.VISIBLE) return
+            if (snap != null && v !== naviView && v.width >= 150 && v.height >= 80 && snap.size < 10) {
+                val extra = if (v is android.widget.ImageView) {
+                    val d = v.drawable
+                    val bmp = (d as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    if (bmp != null) " bmp=${bmp.width}x${bmp.height}" else " drw=${d?.javaClass?.simpleName}"
+                } else ""
+                snap.add("${v.javaClass.simpleName}(${v.width}x${v.height}$extra)")
+            }
+            if (found == null && v is android.widget.ImageView) {
+                val cls = v.javaClass.name.lowercase()
+                val bmp = (v.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                if (bmp != null && !bmp.isRecycled && bmp.width >= 180 && bmp.height >= 120) {
+                    val ratio = bmp.width.toFloat() / bmp.height.toFloat()
+                    if (cls.contains("cross") || cls.contains("zoomin") || (ratio in 1.15f..2.6f && v.width >= 200)) {
+                        found = bmp
+                    }
+                }
+            }
+            if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) scan(v.getChildAt(i))
+            }
+        }
+        try { scan(naviView) } catch (_: Exception) {}
+        if (snap != null) {
+            lastSnapAt = now
+            Wifi3DDebug.lastNaviViewSnapshot = if (snap.isEmpty()) "无大尺寸子控件" else snap.joinToString(" | ")
+        }
+        if (found !== lastMirroredCross) {
+            lastMirroredCross = found
+            if (found != null) {
+                Wifi3DDebug.mirrorHitCount++
+                Wifi3DDebug.logEvent("CROSS", "镜像命中 ${found!!.width}x${found!!.height}")
+            }
+            Wifi3DStreamHost.setCrossImage(found)
+        }
+    }
+
     private val refresh = object : Runnable {
         override fun run() {
             update()
+            mirrorCrossFromNaviView()
             handler.postDelayed(this, 200)
         }
     }
 
     private fun update() {
-        mapStatus.text = MapFeeder.loadingStatus() + "\n" + if (emulate) "模拟导航 · 不记录轨迹" else RideRecorder.status()
         val B = NaviBridge
+        val crossShowing = B.modeCrossActive || lastMirroredCross != null
+        mapStatus.visibility = if (crossShowing) View.GONE else View.VISIBLE
+        if (!crossShowing) {
+            mapStatus.text = MapFeeder.loadingStatus() + "\n" + if (emulate) "模拟导航 · 不记录轨迹" else RideRecorder.status()
+        }
+        if (crossShowing != crossLayoutShifted) {
+            updateCrossViewportLayout()
+        }
         // v4.9 更快路线提示
         if (B.uiSuggestMin > 0) {
             suggestText.text = "发现更快的路线，能省约 ${B.uiSuggestMin} 分钟"
@@ -561,8 +777,8 @@ class NavActivity : AppCompatActivity() {
 
     // ================= 生命周期 =================
 
-    override fun onResume() { super.onResume(); naviView.onResume() }
-    override fun onPause() { super.onPause(); naviView.onPause() }
+    override fun onResume() { super.onResume(); activityResumed = true; naviView.onResume() }
+    override fun onPause() { activityResumed = false; super.onPause(); naviView.onPause() }
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); naviView.onSaveInstanceState(outState) }
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)

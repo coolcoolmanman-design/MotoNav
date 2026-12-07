@@ -34,6 +34,7 @@ object CallWatcher {
         private set
     @Volatile var lastInfo = "（还没有来电）"
     @Volatile var lastTouch = "（还没按过）"           // v5.3 圆屏最后一次按下的位置
+    @Volatile var activeCaller = ""                  // v19：当前响铃来电者姓名/号码（供 Wi-Fi 3D 顶部悬浮胶囊显示）
     private val main = Handler(Looper.getMainLooper())
     private var ringing = false
     private var lastNum = ""
@@ -107,6 +108,7 @@ object CallWatcher {
         ringing = true
         lastNum = digits
         val name = if (digits.isNotEmpty()) lookupName(digits) else null
+        activeCaller = name?.takeIf { it.isNotBlank() } ?: digits.ifEmpty { "未知来电" }
         val img = name?.let { TextImage.render(it, 300, 46f, 24f) }
         if (img != null) BleLink.sendImage(2, img.w, img.h, img.data) else BleLink.sendImage(2, 0, 0, ByteArray(0))
         BleLink.send("#i,1,$digits")
@@ -117,6 +119,7 @@ object CallWatcher {
         if (!ringing) return
         ringing = false
         lastNum = ""
+        activeCaller = ""
         BleLink.send("#i,0")
         BleLink.sendImage(2, 0, 0, ByteArray(0))
     }

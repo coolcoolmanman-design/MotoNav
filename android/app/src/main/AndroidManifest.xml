@@ -6,6 +6,7 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -27,11 +28,13 @@
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
 
-    <!-- v3.9 能看到手机上装的所有语音引擎（VoxSherpa、SherpaTTS 等） -->
+    <!-- v3.9 能看到手机上装的所有语音引擎（VoxSherpa、SherpaTTS 等）+ 高德车机版/手机版 -->
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <package android:name="com.autonavi.amapauto" />
+        <package android:name="com.autonavi.minimap" />
     </queries>
     <!-- v6.2 android:name=".MotoNavApp"：启动时先把 App 里填的高德 key 交给高德 SDK -->
     <application
