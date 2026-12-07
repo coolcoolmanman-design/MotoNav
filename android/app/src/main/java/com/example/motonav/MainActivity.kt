@@ -727,7 +727,7 @@ class MainActivity : AppCompatActivity() {
             if (BleLink.needUnbond) try { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) } catch (_: Exception) {}
         }
         card.addView(top)
-        val reconnect = textLink("重新连接圆屏") { BleLink.connect(this) }
+        val reconnect = textLink("重新连接圆屏") { BleLink.forceReconnect(this) }
         card.addView(reconnect, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4); leftMargin = dp(24) })
         // 导航 / 巡航中
         val navBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

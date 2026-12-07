@@ -1,6 +1,12 @@
-# MotoNav Android Wi-Fi 3D v20（上路实测 4 大问题集中修复 + 全向巡航多灯同时显示 + 免手动双开 App）
+# MotoNav Android Wi-Fi 3D v21（紧急修复规划路线断连 / 手动重连失效 / Wi-Fi 推流未拉起 + v20 实测全量修复）
 
-## 本轮上路实测修复与升级
+## v21 紧急修复（蓝牙与 Wi-Fi 3D 切换链路）
+- **修复「一规划路线就断开蓝牙且圆屏不进 Wi-Fi 推流」**：将 `#WIFI3D,1` 下发、`BleLink.pauseForWifi3dDelayed` 与 `Wifi3DStreamHost.start` 从路线规划阶段调用的 `NaviBridge.attach()` 移出，改为仅在真正点击开始导航（`NaviBridge.beginNavigation()`）时触发；同时将 BLE 断开延时从 `300ms` 放宽至 `900ms`，确保 `#WIFI3D,1` 先完整写入圆屏后再优雅释放蓝牙，路线规划、比选方案或取消返回不再断开圆屏；
+- **修复「断开状态下手动点重新连接连不上」**：新增 `BleLink.forceReconnect()` 绑定到「重新连接圆屏」按钮，强制解除残留 `wifiPaused` 锁定、取消延迟任务并清理半开 GATT/扫描状态，随时一键秒连。
+
+---
+
+## v20 本轮上路实测修复与升级
 
 ### 1. 路口放大图：手机端零遮挡 + 圆屏端不缺上半截
 - **根治遮挡与裁顶**：将高德 `AMapNaviView` 路口放大图锚定在原生 `y=0` 完整视口（确保 `TextureView` 从顶部第 0 行完整渲染不裁顶），并在放大图弹出时自动将手机地图层无动画下移至顶部转向卡下方（`turnCard.bottom + 6dp`），左侧悬浮按钮同步避让；
@@ -22,5 +28,5 @@
 - **免手动开 2 个 App**：开始导航时自动静默唤醒高德车机版后台服务并静音、保持巡航电子狗多灯态；若检测到车机版冷启动未运行，自动无动画拉起并通过 `10031` 退后台指令在 0.9 秒内自动切回 MotoNav（可在「地图 Key」页切换联动模式或一键测试唤醒）。
 
 ## 附件说明
-- `MotoNav-Wifi3D-v20-release.apk`：安卓正式签名安装包
-- `MotoNav-Wifi3D-v20-source.tar.gz`：本次 v20 完整源码包
+- `MotoNav-Wifi3D-v21-release.apk`：安卓正式签名安装包
+- `MotoNav-Wifi3D-v21-source.tar.gz`：本次 v21 完整源码包

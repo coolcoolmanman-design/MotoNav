@@ -180,9 +180,6 @@ object NaviBridge {
             return null
         }
         MapFeeder.onNaviStart()
-        BleLink.sendEvent("#WIFI3D,1")
-        BleLink.pauseForWifi3dDelayed(300L)
-        Wifi3DStreamHost.start(c)
         usingComponent = false
         return navi
     }
@@ -203,13 +200,22 @@ object NaviBridge {
     /** Arm before startNavi so its synchronous callbacks belong to a running trip. */
     fun beginNavigation(emulate: Boolean): Boolean {
         val started=arrivalSession.begin(arrivalSession.generation(),emulate)
-        if(started) android.util.Log.i("MotoNavArrival","begin session=${arrivalSession.generation()} simulation=$emulate")
+        if(started) {
+            android.util.Log.i("MotoNavArrival","begin session=${arrivalSession.generation()} simulation=$emulate")
+            val c = appContext
+            if (c != null) {
+                BleLink.sendEvent("#WIFI3D,1")
+                BleLink.pauseForWifi3dDelayed(900L)
+                Wifi3DStreamHost.start(c)
+            }
+        }
         return started
     }
 
     fun navigationStartFailed() {
         arrivalSession.cancel(arrivalSession.generation())
         RideRecorder.stop()
+        Wifi3DStreamHost.stop()
         active=false
         handler.removeCallbacks(tick)
     }

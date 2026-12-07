@@ -183,22 +183,26 @@ object BleLink {
         status = "已停止"
     }
 
-    /** v18：进入 Wi-Fi 3D 推流时延迟干净关闭 BLE，避免整趟导航反复 connectGatt 把系统蓝牙栈打死。 */
-    fun pauseForWifi3dDelayed(delayMs: Long = 300L) {
-        handler.postDelayed({
-            wifiPaused = true
-            handler.removeCallbacks(retryRunnable)
-            stopScan()
-            closeCurrent()
-            triedDirect = false
-            status = "Wi-Fi 3D 推流中（蓝牙已暂停）"
-        }, delayMs)
+    private val pauseWifiRunnable = Runnable {
+        wifiPaused = true
+        handler.removeCallbacks(retryRunnable)
+        stopScan()
+        closeCurrent()
+        triedDirect = false
+        status = "Wi-Fi 3D 推流中（蓝牙已暂停）"
     }
 
-    /** v18：退出 Wi-Fi 3D 推流后等圆屏重启完（~2.8s），发起全新 BLE 扫描重连。 */
+    /** v21：进入 Wi-Fi 3D 推流时延迟干净关闭 BLE（默认 900ms 确保 #WIFI3D,1 先通过 GATT 写完送达圆屏）。 */
+    fun pauseForWifi3dDelayed(delayMs: Long = 900L) {
+        handler.removeCallbacks(pauseWifiRunnable)
+        handler.postDelayed(pauseWifiRunnable, delayMs)
+    }
+
+    /** v21：退出 Wi-Fi 3D 推流后取消延迟暂停，等圆屏重启完（~2.8s）发起全新 BLE 扫描重连。 */
     fun resumeAfterWifi3d(context: Context, delayMs: Long = 2800L) {
         appContext = context.applicationContext
         handler.post {
+            handler.removeCallbacks(pauseWifiRunnable)
             wifiPaused = false
             handler.removeCallbacks(retryRunnable)
             stopScan()
@@ -209,6 +213,27 @@ object BleLink {
             if (auto) {
                 handler.postDelayed(retryRunnable, delayMs)
             }
+        }
+    }
+
+    /** v21：用户手动点击「重新连接圆屏」时强制解除 wifiPaused 并清理卡住的旧 GATT/扫描状态，立即重新连接。 */
+    fun forceReconnect(context: Context) {
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        registerBondWatch(appCtx)
+        handler.post {
+            handler.removeCallbacks(pauseWifiRunnable)
+            handler.removeCallbacks(retryRunnable)
+            wifiPaused = false
+            auto = true
+            stopScan()
+            closeCurrent()
+            triedDirect = false
+            skipAddr = ""
+            lastState.remove("#WIFI3D")
+            handler.removeCallbacks(heartbeat)
+            handler.postDelayed(heartbeat, HEARTBEAT_MS)
+            connect(appCtx)
         }
     }
 
