@@ -1,4 +1,12 @@
-# MotoNav Android Wi-Fi 3D v23（修复 Wi-Fi 推流切入与热点重连 + 适配星月轨全透明版包名与多向红绿灯广播）
+# MotoNav Android Wi-Fi 3D v24（恢复锁屏持续显示路口放大图 + 修正共存版车机高德状态显示）
+
+## v24 核心修复
+- **恢复锁屏持续显示路口放大图**：
+  - `NavActivity.onPause()` 在导航未退出时不再暂停 `AMapNaviView` 的 `TextureMapView` 离屏绘制线程，确保手机锁屏装兜期间高德新/旧路口放大图均可持续向圆屏推流；
+  - 移除锁屏时主动调用 `setCrossImage(null)` 的清空逻辑，保留单帧全黑过滤但跳过时不清空已有画面，仅在真正驶过路口（`hideCross`/`hideModeCross`）时清除；
+- **修正调试面板高德车机版状态显示**：`Wifi3DDebug` 同步使用动态包名识别，正确显示共存版 `com.autonavi.amapautp` 及版本号。
+
+---
 
 ## v23 核心修复与适配
 - **修复「规划开始导航后停在待机页、进不了 Wi-Fi 3D 推流」**：
@@ -43,5 +51,5 @@
 - **免手动开 2 个 App**：开始导航时自动静默唤醒高德车机版后台服务并静音、保持巡航电子狗多灯态；若检测到车机版冷启动未运行，自动无动画拉起并通过 `10031` 退后台指令在 0.9 秒内自动切回 MotoNav（可在「地图 Key」页切换联动模式或一键测试唤醒）。
 
 ## 附件说明
-- `MotoNav-Wifi3D-v23-release.apk`：安卓正式签名安装包
-- `MotoNav-Wifi3D-v23-source.tar.gz`：本次 v23 完整源码包
+- `MotoNav-Wifi3D-v24-release.apk`：安卓正式签名安装包
+- `MotoNav-Wifi3D-v24-source.tar.gz`：本次 v24 完整源码包

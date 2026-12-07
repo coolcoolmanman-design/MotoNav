@@ -68,10 +68,17 @@ object Wifi3DDebug {
     }
 
     @Synchronized fun buildReport(ctx: Context): String {
-        val amapAutoInfo = try {
-            val pi = ctx.packageManager.getPackageInfo("com.autonavi.amapauto", 0)
-            "已安装 v${pi.versionName}"
-        } catch (_: Exception) {
+        val detectedPkg = AmapAutoTrafficReceiver.resolveAmapAutoPackage(ctx)
+        val amapAutoInfo = if (detectedPkg != null) {
+            try {
+                val pi = ctx.packageManager.getPackageInfo(detectedPkg, 0)
+                "已安装 ($detectedPkg v${pi.versionName})"
+            } catch (_: Exception) {
+                "已安装 ($detectedPkg)"
+            }
+        } else if (amapBroadcastTotal > 0) {
+            "已检测到广播（共存版）"
+        } else {
             "未安装"
         }
         val accOn = AmapProbe.screenEnabled(ctx)
@@ -79,7 +86,7 @@ object Wifi3DDebug {
         val curMulti = AmapAutoTrafficReceiver.currentMultiLights()
 
         val sb = StringBuilder()
-        sb.append("=== MotoNav 3D v23 调试信息 (${ts()}) ===\n")
+        sb.append("=== MotoNav 3D v24 调试信息 (${ts()}) ===\n")
         sb.append("[Wi-Fi 推流 / 断连]\n")
         sb.append("  BLE：${BleLink.status}\n")
         sb.append("  Wi-Fi：${WifiStreamLink.status} | 已连=${WifiStreamLink.connected} | ${WifiStreamLink.sentFps}fps ${WifiStreamLink.sentKbps}KB/s\n")

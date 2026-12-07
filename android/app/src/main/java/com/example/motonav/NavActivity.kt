@@ -606,16 +606,10 @@ class NavActivity : AppCompatActivity() {
     }
 
     private fun mirrorCrossFromNaviView() {
-        // 1. 普通路口放大图（showModeCross）：仅在亮屏前台时从手机端 AMapNaviView 的 TextureView 裁剪镜像
-        // （锁屏时 TextureView 停止刷新会返回全黑画面，需跳过避免圆屏出现黑色空框）
+        // 1. 普通路口放大图（showModeCross）：亮屏/锁屏均持续从 AMapNaviView 的 TextureView 裁剪镜像
+        //    （onPause 期间保持 naviView GL 线程运行不暂停，确保锁屏装兜时新旧路口放大图均正常渲染；
+        //    若个别机型锁屏偶发全黑帧，仅跳过该帧而不清空已有放大图，直到高德下发 hideModeCross 才清除）
         if (NaviBridge.modeCrossActive) {
-            val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-            val interactive = pm?.isInteractive != false
-            if (!activityResumed || !interactive) {
-                Wifi3DDebug.lastModeCrossDetail = "锁屏/后台跳过TextureView裁剪（防止黑框）"
-                Wifi3DStreamHost.setCrossImage(null)
-                return
-            }
             val tv = cachedNaviTexture?.takeIf { it.isAvailable && it.isAttachedToWindow }
                 ?: findTextureView(naviView).also { cachedNaviTexture = it }
             if (tv != null && modeCrossRect.width() > 0 && modeCrossRect.height() > 0) {
@@ -634,11 +628,11 @@ class NavActivity : AppCompatActivity() {
                         full.recycle()
                         if (isBitmapNonBlank(crop)) {
                             Wifi3DDebug.mirrorHitCount++
-                            Wifi3DDebug.lastModeCrossDetail = "TextureView实时裁剪 ${crop.width}x${crop.height} (rect=$modeCrossRect)"
+                            val lockTag = if (activityResumed) "" else " [锁屏持续]"
+                            Wifi3DDebug.lastModeCrossDetail = "TextureView实时裁剪 ${crop.width}x${crop.height} (rect=$modeCrossRect)$lockTag"
                             Wifi3DStreamHost.setCrossImage(crop)
                         } else {
-                            Wifi3DDebug.lastModeCrossDetail = "TextureView全黑画面已过滤（防止空框）"
-                            Wifi3DStreamHost.setCrossImage(null)
+                            Wifi3DDebug.lastModeCrossDetail = "跳过单帧全黑画面（保留当前放大图）"
                         }
                         crop.recycle()
                         return
@@ -779,7 +773,12 @@ class NavActivity : AppCompatActivity() {
     // ================= 生命周期 =================
 
     override fun onResume() { super.onResume(); activityResumed = true; naviView.onResume() }
-    override fun onPause() { activityResumed = false; super.onPause(); naviView.onPause() }
+    override fun onPause() {
+        activityResumed = false
+        super.onPause()
+        // 导航进行中锁屏/切后台不暂停 naviView，保持 TextureMapView 离屏 SurfaceTexture 持续绘制路口放大图给圆屏
+        if (exited || isFinishing) naviView.onPause()
+    }
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); naviView.onSaveInstanceState(outState) }
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
