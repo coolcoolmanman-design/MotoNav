@@ -88,7 +88,7 @@ private func approachProgress(_ dist: Int) -> CGFloat {
     return min(1.0, max(0.10, 1.0 - CGFloat(dist) / 500.0))
 }
 
-private func accentColor(_ s: NavActivityAttributes.ContentState) -> Color {
+private func navTint(_ s: NavActivityAttributes.ContentState) -> Color {
     if s.tpLow { return LivePalette.red }
     if s.dist >= 0 && s.dist <= 100 { return LivePalette.coral }
     return LivePalette.orange
@@ -100,7 +100,7 @@ private func hasValidTp(_ s: NavActivityAttributes.ContentState) -> Bool {
 
 /// 发光橙色/红色转向图标块（锁屏与灵动岛展开共用）
 private func turnTile(_ s: NavActivityAttributes.ContentState, size: CGFloat) -> some View {
-    let tint = accentColor(s)
+    let tint = navTint(s)
     return ZStack {
         RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
             .fill(
@@ -123,7 +123,7 @@ private func turnTile(_ s: NavActivityAttributes.ContentState, size: CGFloat) ->
 
 /// 500m 临近转弯进度条
 private func approachBar(_ s: NavActivityAttributes.ContentState) -> some View {
-    let tint = accentColor(s)
+    let tint = navTint(s)
     let p = approachProgress(s.dist)
     return GeometryReader { geo in
         ZStack(alignment: .leading) {
@@ -166,7 +166,7 @@ private struct LockScreenCockpitView: View {
     let s: NavActivityAttributes.ContentState
 
     var body: some View {
-        let tint = accentColor(s)
+        let tint = navTint(s)
         VStack(alignment: .leading, spacing: 10) {
             // 顶行：发光转向块 + 距离/路名 + 独立车速胶囊
             HStack(alignment: .center, spacing: 12) {
@@ -271,7 +271,7 @@ struct NavLiveActivityWidget: Widget {
                 .widgetURL(URL(string: "motonav://nav"))
         } dynamicIsland: { ctx in
             let s = ctx.state
-            let tint = accentColor(s)
+            let tint = navTint(s)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     turnTile(s, size: 42)
