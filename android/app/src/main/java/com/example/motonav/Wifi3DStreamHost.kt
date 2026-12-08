@@ -56,7 +56,7 @@ object Wifi3DStreamHost {
     data class ArrivalSummary(val meters: Int, val minutes: Int, val maxKmh: Int)
 
     private const val SIDE = 466
-    private const val STREAM_SIDE = 466       // Native 1:1 466x466 sharpness (zero upscale blur!)
+    @Volatile private var streamSide = 466   // 默认 466；收到 CAP,PANEL=360 后自动切 360（双屏兼容）
     private const val MAP_VIEW_H = 546        // Hides bottom AMap watermark outside 466 circle
     private const val CAR_SCREEN_Y = 326
     private const val CAMERA_TICK_MS = 33L    // 30 Hz smooth camera interpolation
@@ -123,7 +123,6 @@ object Wifi3DStreamHost {
     private var streamCanvas: Canvas? = null
     private val copyPaint = Paint()           // 1:1 466x466 crop needs no bilinear filter overhead
     private val srcFullRect = Rect(0, 0, SIDE, SIDE)
-    private val dstStreamRect = Rect(0, 0, STREAM_SIDE, STREAM_SIDE)
     private val jpegOut = ByteArrayOutputStream(24 * 1024)
     private var lastEncodeAt = 0L
     @Volatile private var running = false
@@ -206,6 +205,8 @@ object Wifi3DStreamHost {
         appContextRef = appCtx
         Wifi3DPalette.load(appCtx)
         AmapAutoTrafficReceiver.register(appCtx)
+        streamSide = 466
+        WifiStreamLink.onPanelSide = { side -> mainHandler.post { streamSide = side } }
         WifiStreamLink.start(appCtx)
 
         mainHandler.post {
@@ -868,16 +869,19 @@ object Wifi3DStreamHost {
                 }
             srcBmp.copyPixelsFromBuffer(buf)
 
+            val side = streamSide
             val outBmp: Bitmap
-            if (paddedW == SIDE && STREAM_SIDE == SIDE) {
+            if (paddedW == SIDE && side == SIDE) {
                 outBmp = srcBmp
             } else {
-                outBmp = streamBmp ?: Bitmap.createBitmap(STREAM_SIDE, STREAM_SIDE, Bitmap.Config.ARGB_8888).also {
-                    streamBmp = it
-                    streamCanvas = Canvas(it)
+                if (streamBmp == null || streamBmp!!.width != side || streamBmp!!.height != side) {
+                    streamBmp?.recycle()
+                    streamBmp = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+                    streamCanvas = Canvas(streamBmp)
                 }
-                val cv = streamCanvas ?: Canvas(outBmp).also { streamCanvas = it }
-                cv.drawBitmap(srcBmp, srcFullRect, dstStreamRect, copyPaint)
+                outBmp = streamBmp!!
+                val cv = streamCanvas!!
+                cv.drawBitmap(srcBmp, srcFullRect, Rect(0, 0, side, side), copyPaint)
             }
 
             jpegOut.reset()
