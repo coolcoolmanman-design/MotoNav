@@ -55,6 +55,11 @@ if [[ ! -x "$WIDGET_BIN" ]]; then
   exit 1
 fi
 xcrun strip -S "$WIDGET_BIN"
+# Ad-hoc 占位签名写入 entitlements（含 HealthKit），供 WatchBridge / isideload 等能力感知侧载工具读取并申请对应 App ID 权限。
+codesign --force --sign - "$STAGE/Payload/MotoNav.app/PlugIns/MotoNavShare.appex"
+codesign --force --sign - "$STAGE/Payload/MotoNav.app/PlugIns/MotoNavWidget.appex"
+codesign --force --sign - --entitlements "$ROOT/ios/MotoNavWatch/MotoNavWatch.entitlements" "$STAGE/Payload/MotoNav.app/Watch/MotoNavWatch.app"
+codesign --force --sign - --entitlements "$ROOT/ios/MotoNav/MotoNav.entitlements" "$STAGE/Payload/MotoNav.app"
 IPA="$OUT/MotoNav-$RAW-unsigned.ipa"
 rm -f "$IPA"
 (cd "$STAGE" && /usr/bin/zip -qry "$IPA" Payload)

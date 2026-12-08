@@ -3,6 +3,7 @@ import ObjectiveC
 import CoreLocation
 import UIKit
 import WatchConnectivity
+import UserNotifications
 
 /// 版本：跟随 App 版本（见 Config.swift）
 ///
@@ -549,7 +550,7 @@ final class NaviBridge: NSObject, ObservableObject {
         // iPhone 锁屏 Live Activity（灵动岛）同步：内部 1Hz 节流；"A" 只是终点提示，不结束活动。
         NavLiveActivityBridge.update(dir: dir, dist: d, road: uiRoad,
                                      remainM: uiRemainM, eta: etaHH * 100 + etaMM,
-                                     speed: speedKmhNow, state: "nav")
+                                     speed: speedKmhNow, lights: watchLights, state: "nav")
         // Reserve wire A,0 for a real terminal callback, even when prediction reaches zero.
         let wireDir = ArrivalPolicy.wireDirection(dir)
         send(curAngle != nil ? "\(wireDir),\(d),\(curAngle!)" : "\(wireDir),\(d)")
@@ -1536,6 +1537,10 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
     private var lastPayload: [String: Any] = ["state": "idle"]
     private var tpTimer: Timer?
     private var lastTpKey = ""
+    // 0.16.2.167：手表退回表盘/未在前台时的本地通知镜像兜底（手机锁屏时由 watchOS 自动震动+亮屏）
+    private var notifAuthRequested = false
+    private var lastNotifiedSeg = -1
+    private var tpLowNotified = false
 
     func start() {
         guard session == nil, WCSession.isSupported() else { return }
@@ -1544,6 +1549,76 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
         s.activate()
         session = s
         startTpTimer()
+    }
+
+    private func requestNotifAuthIfNeeded() {
+        guard !notifAuthRequested else { return }
+        notifAuthRequested = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func mirrorTurnNotificationIfNeeded(dir: String, dist: Int, road: String, seg: Int, state: String, reachable: Bool) {
+        let center = UNUserNotificationCenter.current()
+        if state != "nav" {
+            lastNotifiedSeg = -1
+            center.removeDeliveredNotifications(withIdentifiers: ["motonav.watch.turn"])
+            return
+        }
+        requestNotifAuthIfNeeded()
+        if seg != lastNotifiedSeg {
+            center.removeDeliveredNotifications(withIdentifiers: ["motonav.watch.turn"])
+        }
+        // 手表 App 已在前台/HealthKit 常驻可达时，由手表本地精准左右转震动，不重复发通知。
+        guard !reachable else { return }
+        guard dir != "S", dist >= 0, dist <= 160, seg != lastNotifiedSeg else { return }
+        lastNotifiedSeg = seg
+
+        let dirName: String
+        switch dir {
+        case "L": dirName = "左转"
+        case "R": dirName = "右转"
+        case "SL": dirName = "左前方"
+        case "SR": dirName = "右前方"
+        case "U": dirName = "掉头"
+        case "A": dirName = "即将到达"
+        default: dirName = "直行"
+        }
+        let content = UNMutableNotificationContent()
+        let distText = dist >= 1000 ? String(format: "%.1fkm", Double(dist) / 1000.0) : "\(max(10, (dist / 10) * 10))米"
+        content.title = "\(dirName) · \(distText)"
+        content.body = road.isEmpty ? "前方路口注意转向" : road
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "motonav.watch.turn", content: content, trigger: nil)
+        center.add(req, withCompletionHandler: nil)
+    }
+
+    private func mirrorTpLowNotificationIfNeeded(reachable: Bool) {
+        let t = TpmsManager.shared
+        let age = t.lastAdvAt.map { Int(Date().timeIntervalSince($0)) } ?? -1
+        let fresh = age >= 0 && age < 300
+        let lowKpa = t.lowKpa
+        let fLow = fresh && lowKpa > 0 && (t.front?.kpa ?? 0) > 0 && (t.front?.kpa ?? 0) < lowKpa
+        let rLow = fresh && lowKpa > 0 && (t.rear?.kpa ?? 0) > 0 && (t.rear?.kpa ?? 0) < lowKpa
+        let isLow = fLow || rLow
+        let center = UNUserNotificationCenter.current()
+        guard isLow else {
+            if tpLowNotified {
+                tpLowNotified = false
+                center.removeDeliveredNotifications(withIdentifiers: ["motonav.watch.tpms"])
+            }
+            return
+        }
+        guard !reachable, !tpLowNotified else { return }
+        requestNotifAuthIfNeeded()
+        tpLowNotified = true
+        let fStr = (t.front?.kpa ?? 0) > 0 ? String(format: "%.1f", Double(t.front!.kpa) / 100.0) : "--"
+        let rStr = (t.rear?.kpa ?? 0) > 0 ? String(format: "%.1f", Double(t.rear!.kpa) / 100.0) : "--"
+        let content = UNMutableNotificationContent()
+        content.title = "⚠ 胎压异常"
+        content.body = "前/后轮 \(fStr) / \(rStr) bar，请安全停车检查"
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "motonav.watch.tpms", content: content, trigger: nil)
+        center.add(req, withCompletionHandler: nil)
     }
 
     /// 胎压不是导航事件，导航中拿帧顺带发；停车待机时靠这个 30s 轮询补发。
@@ -1598,6 +1673,8 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
         lastPayload = payload
         lastTpKey = ""     // 导航帧已经把胎压带上了，下一次轮询重新判断
         try? s.updateApplicationContext(payload)
+        mirrorTurnNotificationIfNeeded(dir: dir, dist: dist, road: road, seg: seg, state: state, reachable: s.isReachable)
+        mirrorTpLowNotificationIfNeeded(reachable: s.isReachable)
     }
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {}

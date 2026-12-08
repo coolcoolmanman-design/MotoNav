@@ -2,7 +2,7 @@ import Foundation
 import WatchConnectivity
 import WatchKit
 
-/// 手表端唯一的真源：手机每秒推一次 applicationContext，这里只做显示与震动。
+/// 手表端唯一的真源：手机每秒推一次 applicationContext，这里做显示、保活与方向震动。
 /// 字段：state(nav/arrive/idle)、dir(S/L/R/SL/SR/U/A)、dist(到路口米)、road(当前路名)、seg(路段序号)
 ///      angle(实际转弯角)、remainM(剩余里程)、eta(HHMM)、speed(km/h)、lights(剩余红绿灯)
 final class WatchNaviModel: NSObject, ObservableObject {
@@ -31,11 +31,11 @@ final class WatchNaviModel: NSObject, ObservableObject {
     var tpFrontValid: Bool { tpFrontKpa > 0 && tpAge >= 0 && tpAge < 300 }
     var tpRearValid: Bool { tpRearKpa > 0 && tpAge >= 0 && tpAge < 300 }
     var tpAnyValid: Bool { tpFrontValid || tpRearValid }
-    /// 前轮胎压低于阈值（阈值来自手机设置，默认低压线）
+    /// 前后轮胎压低于阈值（阈值来自手机设置，默认低压线）
     var tpFrontLow: Bool { tpFrontValid && tpLowKpa > 0 && tpFrontKpa < tpLowKpa }
     var tpRearLow: Bool { tpRearValid && tpLowKpa > 0 && tpRearKpa < tpLowKpa }
 
-    /// 「2.3 / 2.5 bar」：缺一侧显示 --。
+    /// 「2.3 / 2.5」：缺一侧显示 --。
     var tpText: String {
         func bar(_ kpa: Int, _ ok: Bool) -> String {
             ok ? String(format: "%.1f", Double(kpa) / 100.0) : "--"
@@ -43,12 +43,12 @@ final class WatchNaviModel: NSObject, ObservableObject {
         return "\(bar(tpFrontKpa, tpFrontValid)) / \(bar(tpRearKpa, tpRearValid))"
     }
 
-    /// 三层提醒：500 / 180 / 50 米。改成「距离降到阈值以下」的边沿触发，
-    /// 不再依赖 dir（直行路口同样提醒），也不再靠 stage 累加（曾导致跳过阈值后永久静默）。
-    private let thresholds = [500, 180, 50]
+    /// 三层转向提醒：400m 预告 / 150m 准备 / 50m 立即转弯。
+    private let thresholds = [400, 150, 50]
     private var fired = [false, false, false]
     private var lastSeg = -1
     private var staleToken = 0
+    private var lastNavState = false
 
     func activate() {
         guard WCSession.isSupported() else { return }
@@ -57,9 +57,9 @@ final class WatchNaviModel: NSObject, ObservableObject {
         s.activate()
     }
 
-    /// 待机页「测试震动」按钮：立刻验证手表硬件与触感 API 是否正常。
-    func testHaptic() {
-        WKInterfaceDevice.current().play(.notification)
+    /// 待机页「测试震动」按钮：演示左转/右转或标准触感。
+    func testHaptic(dir: String = "R") {
+        fire(level: 1, dir: dir)
     }
 
     fileprivate func apply(_ ctx: [String: Any]) {
@@ -83,13 +83,35 @@ final class WatchNaviModel: NSObject, ObservableObject {
         if ctx["tpR"] != nil { tpRearKpa = intVal(ctx["tpR"]) }
         if ctx["tpLow"] != nil { tpLowKpa = intVal(ctx["tpLow"]) }
         if ctx["tpAge"] != nil { tpAge = intVal(ctx["tpAge"]) }
+
+        // 导航态切换时精确启停保活（不浪费待机电量与 1h 额度）
+        let isNav = (st == "nav")
+        if isNav {
+            RuntimeKeeper.shared.startNavigation()
+        } else {
+            RuntimeKeeper.shared.stopNavigation()
+            if st == "arrive" && lastNavState {
+                WKInterfaceDevice.current().play(.success)
+            }
+        }
+        lastNavState = isNav
+
         pulseIfNeeded()
         pulseTpIfNeeded()
         scheduleStale()
-        // 表盘 Complication：每帧存快照，时间线刷新限流在 ComplicationSync 内部。
-        ComplicationProvider.ComplicationSync.push(dir: d, dist: m, road: r, angle: angle,
-                                                   nav: st == "nav",
-                                                   tp: tpAnyValid ? tpText : nil)
+
+        // 表盘 Complication：附带剩余里程/ETA/胎压低压标记
+        let tpLow = tpFrontLow || tpRearLow
+        ComplicationProvider.ComplicationSync.push(
+            dir: d, dist: m, road: r, angle: angle,
+            nav: isNav,
+            tp: tpAnyValid ? tpText : nil,
+            tpLow: tpLow,
+            remainM: remainM,
+            eta: eta,
+            speed: speed,
+            force: st != "nav"
+        )
     }
 
     private func intVal(_ v: Any?) -> Int {
@@ -101,50 +123,105 @@ final class WatchNaviModel: NSObject, ObservableObject {
 
     private func pulseIfNeeded() {
         guard state == "nav" else { fired = [false, false, false]; return }
-        // 换行路口（seg 变化）重置三层标记，让每个路口都有完整提醒。
+        // 换路口（seg 变化）重置三层标记，让每个路口都有完整提醒。
         if seg != lastSeg {
             lastSeg = seg
             fired = [false, false, false]
         }
         guard dist >= 0 else { return }
+        // 普通直行路口不乱震，只对真正变向/分叉/掉头/终点触发盲操触感。
+        guard dir != "S" else { return }
         for (i, t) in thresholds.enumerated() where !fired[i] {
             if dist <= t {
                 fired[i] = true
-                fire(i)
+                fire(level: i, dir: dir)
             }
         }
     }
 
-    /// 三层全部换成明显触感：原来 .click / .retry 在骑行中几乎感觉不到。
-    private func fire(_ level: Int) {
-        let device = WKInterfaceDevice.current()
-        switch level {
-        case 0: device.play(.notification)   // 500m：标准通知
-        case 1: device.play(.success)        // 180m：双次成功触感，明显
-        default:                             // 50m：两次连震，最强提醒
-            device.play(.failure)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                WKInterfaceDevice.current().play(.notification)
+    /// 复刻 Apple Maps 盲操方向震感：
+    /// - 右转 / 靠右：高频轻快短连震（哒-哒-哒，.directionUp）
+    /// - 左转 / 靠左：低沉成对双拍震（咚-咚 · 咚-咚，.directionDown）
+    /// - 掉头：三连强提醒（.notification + .directionDown + .notification）
+    /// - 临近终点：.success
+    private func fire(level: Int, dir: String) {
+        switch dir {
+        case "R", "SR":
+            if level == 0 {
+                // 400m 预告：轻快 2 连震
+                playSequence([(.directionUp, 0.0), (.directionUp, 0.12)])
+            } else if level == 1 {
+                // 150m 准备：高频 3 连震
+                playSequence([(.directionUp, 0.0), (.directionUp, 0.11), (.directionUp, 0.22)])
+            } else {
+                // 50m 立即右转：两组高频 3 连震
+                playSequence([
+                    (.directionUp, 0.0), (.directionUp, 0.11), (.directionUp, 0.22),
+                    (.directionUp, 0.52), (.directionUp, 0.63), (.directionUp, 0.74)
+                ])
+            }
+        case "L", "SL":
+            if level == 0 {
+                // 400m 预告：沉稳单组双拍
+                playSequence([(.directionDown, 0.0), (.directionDown, 0.20)])
+            } else if level == 1 {
+                // 150m 准备：沉稳两组双拍（咚-咚 · 咚-咚）
+                playSequence([
+                    (.directionDown, 0.0), (.directionDown, 0.18),
+                    (.directionDown, 0.50), (.directionDown, 0.68)
+                ])
+            } else {
+                // 50m 立即左转：强双拍 + 提示确认
+                playSequence([
+                    (.retry, 0.0), (.directionDown, 0.18),
+                    (.retry, 0.52), (.directionDown, 0.70)
+                ])
+            }
+        case "U":
+            if level == 0 {
+                playSequence([(.notification, 0.0)])
+            } else {
+                playSequence([(.notification, 0.0), (.directionDown, 0.28), (.notification, 0.56)])
+            }
+        case "A":
+            playSequence([(.success, 0.0)])
+        default:
+            break
+        }
+    }
+
+    private func playSequence(_ steps: [(WKHapticType, TimeInterval)]) {
+        for (type, delay) in steps {
+            if delay <= 0 {
+                WKInterfaceDevice.current().play(type)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    WKInterfaceDevice.current().play(type)
+                }
             }
         }
     }
 
-    /// 胎压异常只提醒一次（进入低压状态那一刻），恢复后可以再次提醒。
+    /// 胎压异常进入低压瞬间触发双连强警告，恢复后可再次提醒。
     private func pulseTpIfNeeded() {
         let low = tpFrontLow || tpRearLow
         guard low else { tpWarned = false; return }
         guard !tpWarned else { return }
         tpWarned = true
-        WKInterfaceDevice.current().play(.notification)
+        playSequence([(.failure, 0.0), (.failure, 0.45)])
     }
 
-    /// 手机断开或导航退出后 25 秒没有新帧就回到待机，避免停在最后一次路口不动。
+    /// 手机断开或导航退出后 25 秒没有新帧就回到待机，同时释放保活会话。
     private func scheduleStale() {
         staleToken += 1
         let token = staleToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak self] in
             guard let self, self.staleToken == token else { return }
-            if self.state == "nav" { self.state = "idle" }
+            if self.state == "nav" {
+                self.state = "idle"
+                self.lastNavState = false
+                RuntimeKeeper.shared.stopNavigation()
+            }
         }
     }
 }

@@ -40,9 +40,13 @@
 	<string>com.example.motonav</string>
 	<key>WKWatchOnly</key>
 	<false/>
+	<key>NSHealthShareUsageDescription</key>
+	<string>骑行导航时用于保持手表后台常驻与熄屏转向震动提醒，不会保存健身记录</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>骑行导航时用于开启临时导航会话以保持熄屏转向震动提醒，结束时自动丢弃不保存</string>
 	<key>WKBackgroundModes</key>
 	<array>
-		<string>self-care</string>
+		<string>workout-processing</string>
 		<string>mindfulness</string>
 	</array>
 </dict>

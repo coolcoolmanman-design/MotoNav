@@ -78,6 +78,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSHealthShareUsageDescription</key>
+	<string>配合 Apple Watch 导航时开启临时常驻会话以保持熄屏转向震动，不会保存健身记录</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>配合 Apple Watch 导航时开启临时常驻会话以保持熄屏转向震动，结束时自动丢弃</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 </dict>
