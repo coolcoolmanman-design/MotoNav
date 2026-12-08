@@ -56,7 +56,7 @@ object Wifi3DStreamHost {
     data class ArrivalSummary(val meters: Int, val minutes: Int, val maxKmh: Int)
 
     private const val SIDE = 466
-    private const val STREAM_SIDE = 466       // Native 1:1 466x466 sharpness (zero upscale blur!)
+    @Volatile private var streamSide = 466   // v31：默认 466；收到固件 CAP,PANEL=360/320 后自动切换（双屏兼容）
     private const val MAP_VIEW_H = 546        // Hides bottom AMap watermark outside 466 circle
     private const val CAR_SCREEN_Y = 326
     private const val CAMERA_TICK_MS = 33L    // 30 Hz smooth camera interpolation
@@ -122,8 +122,9 @@ object Wifi3DStreamHost {
     private var streamBmp: Bitmap? = null
     private var streamCanvas: Canvas? = null
     private val copyPaint = Paint()           // 1:1 466x466 crop needs no bilinear filter overhead
+    private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG) // 466->360/320 downscale uses bilinear filtering for crisp HUD text
     private val srcFullRect = Rect(0, 0, SIDE, SIDE)
-    private val dstStreamRect = Rect(0, 0, STREAM_SIDE, STREAM_SIDE)
+    private val dstStreamRect = Rect(0, 0, SIDE, SIDE)
     private val jpegOut = ByteArrayOutputStream(24 * 1024)
     private var lastEncodeAt = 0L
     @Volatile private var running = false
@@ -206,6 +207,8 @@ object Wifi3DStreamHost {
         appContextRef = appCtx
         Wifi3DPalette.load(appCtx)
         AmapAutoTrafficReceiver.register(appCtx)
+        streamSide = 466
+        WifiStreamLink.onPanelSide = { side -> mainHandler.post { streamSide = side } }
         WifiStreamLink.start(appCtx)
 
         mainHandler.post {
@@ -300,6 +303,7 @@ object Wifi3DStreamHost {
         mainHandler.removeCallbacks(arrivalStopRunnable)
         running = false
         val ctx = appContextRef
+        WifiStreamLink.onPanelSide = null
         WifiStreamLink.stop(sendExitCmd = true)
         if (ctx != null) BleLink.resumeAfterWifi3d(ctx, 2200L)
         mainHandler.post {
@@ -868,16 +872,22 @@ object Wifi3DStreamHost {
                 }
             srcBmp.copyPixelsFromBuffer(buf)
 
+            val side = streamSide
             val outBmp: Bitmap
-            if (paddedW == SIDE && STREAM_SIDE == SIDE) {
+            if (paddedW == SIDE && side == SIDE) {
                 outBmp = srcBmp
             } else {
-                outBmp = streamBmp ?: Bitmap.createBitmap(STREAM_SIDE, STREAM_SIDE, Bitmap.Config.ARGB_8888).also {
-                    streamBmp = it
-                    streamCanvas = Canvas(it)
+                val curOut = streamBmp
+                if (curOut == null || curOut.width != side || curOut.height != side) {
+                    curOut?.recycle()
+                    val fresh = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+                    streamBmp = fresh
+                    streamCanvas = Canvas(fresh)
                 }
+                outBmp = streamBmp!!
                 val cv = streamCanvas ?: Canvas(outBmp).also { streamCanvas = it }
-                cv.drawBitmap(srcBmp, srcFullRect, dstStreamRect, copyPaint)
+                dstStreamRect.set(0, 0, side, side)
+                cv.drawBitmap(srcBmp, srcFullRect, dstStreamRect, if (side == SIDE) copyPaint else scalePaint)
             }
 
             jpegOut.reset()

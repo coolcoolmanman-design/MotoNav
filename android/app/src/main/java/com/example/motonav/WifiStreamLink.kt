@@ -43,6 +43,10 @@ object WifiStreamLink {
         private set
     @Volatile var sentKbps: Int = 0
         private set
+    // v31 圆屏能力握手：默认 466（原版固件）；SDGOODS 固件连上后发送 CAP,PANEL=360 自动切 360
+    @Volatile var panelSide: Int = 466
+        private set
+    @Volatile var onPanelSide: ((Int) -> Unit)? = null
 
     private val running = AtomicBoolean(false)
     @Volatile private var exiting = false
@@ -74,6 +78,7 @@ object WifiStreamLink {
         pktQueue.clear()
         latestJpeg.set(null)
         retryCount = 0
+        panelSide = 466
         val appCtx = context.applicationContext
         status = "等待圆屏开启热点 $ssid…"
         Wifi3DDebug.lastWifiEvent = "启动Wi-Fi推流(1.2s后请求热点 $ssid)"
@@ -311,7 +316,20 @@ object WifiStreamLink {
                         val br = java.io.BufferedReader(java.io.InputStreamReader(readerSock.getInputStream(), Charsets.UTF_8))
                         while (running.get() && connected) {
                             val line = br.readLine() ?: break
-                            val p = line.trim().split(",")
+                            val trim = line.trim()
+                            if (trim.startsWith("CAP,PANEL=")) {
+                                val side = trim.removePrefix("CAP,PANEL=").toIntOrNull()
+                                if (side != null && (side == 320 || side == 360 || side == 466)) {
+                                    if (panelSide != side) {
+                                        panelSide = side
+                                        Wifi3DDebug.lastWifiEvent = "圆屏面板 ${side}px"
+                                        Wifi3DDebug.logEvent("WIFI", "圆屏面板 ${side}px，自动切换推流分辨率")
+                                        onPanelSide?.invoke(side)
+                                    }
+                                }
+                                continue
+                            }
+                            val p = trim.split(",")
                             if (p.size >= 3 && p[0] == "T" && p[1] == "M") {
                                 Wifi3DDebug.logEvent("MUSIC", "Wi-Fi上行触控 ${p[2]}")
                                 MusicBridge.onScreenEvent(p[2], p.drop(3).joinToString(","))

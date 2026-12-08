@@ -87,10 +87,10 @@ object Wifi3DDebug {
         val curMulti = AmapAutoTrafficReceiver.currentMultiLights()
 
         val sb = StringBuilder()
-        sb.append("=== MotoNav 3D v30 调试信息 (${ts()}) ===\n")
+        sb.append("=== MotoNav 3D v31 调试信息 (${ts()}) ===\n")
         sb.append("[Wi-Fi 推流 / 断连]\n")
         sb.append("  BLE：${BleLink.status}\n")
-        sb.append("  Wi-Fi：${WifiStreamLink.status} | 已连=${WifiStreamLink.connected} | ${WifiStreamLink.sentFps}fps ${WifiStreamLink.sentKbps}KB/s\n")
+        sb.append("  Wi-Fi：${WifiStreamLink.status} | 已连=${WifiStreamLink.connected} | ${WifiStreamLink.panelSide}px | ${WifiStreamLink.sentFps}fps ${WifiStreamLink.sentKbps}KB/s\n")
         sb.append("  统计：连接=${wifiConnectCount}次 断开=${wifiDisconnectCount}次 累计帧=${totalFramesSent}\n")
         sb.append("  实时路况：${lastTrafficSummary}\n")
         sb.append("  最近：${lastWifiEvent}\n\n")
