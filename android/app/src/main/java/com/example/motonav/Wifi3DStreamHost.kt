@@ -107,12 +107,15 @@ object Wifi3DStreamHost {
     private var curLat = 0.0
     private var curLng = 0.0
     private var curBearing = 0f
+    private var bearingVel = 0f               // v30: 2nd-order critically-damped angular velocity (deg/s)
     private var curZoom = 17.5f
     private var anchorLat = 0.0
     private var anchorLng = 0.0
     private var anchorBearing = 0f
     private var anchorSpeedMps = 0.0
     private var anchorAtMs = 0L
+    private var anchorOnRoute = false         // v30: true when GPS projects within 25m of planned route
+    private var anchorRouteM = 0.0            // v30: projected meter position along route for curve sliding
     private var lastTickAtMs = 0L
 
     private var reusableRowBuf: Bitmap? = null
@@ -438,18 +441,26 @@ object Wifi3DStreamHost {
                 curLat = lat
                 curLng = lng
                 curBearing = bearingDeg
+                bearingVel = 0f
                 curZoom = targetZoom(speedKmh)
                 lastTickAtMs = now
                 poseInit = true
             }
             val totalM = routeTotalM
             if (totalM > 10.0) {
-                curTraveledM = resolveTraveledOfficialM(lat, lng, hud.remainM)
-                if (kotlin.math.abs(curTraveledM - lastTraveledRedrawM) >= 20.0) {
+                val (projM, distSq) = resolveTraveledOfficialWithDist(lat, lng, hud.remainM)
+                curTraveledM = projM
+                anchorRouteM = projM
+                anchorOnRoute = distSq <= 25.0 * 25.0
+                // v30：已走灰线重绘间隔放宽到 60m，且正在转弯（|bearingVel|>12°/s）时延后至出弯回正再刷，消除过弯 GL 抖动
+                val turningNow = kotlin.math.abs(bearingVel) > 12f
+                if (!turningNow && kotlin.math.abs(curTraveledM - lastTraveledRedrawM) >= 60.0) {
                     val m = aMap
                     val pts = pendingRoutePoints
                     if (m != null && pts != null) drawRouteNow(m, pts)
                 }
+            } else {
+                anchorOnRoute = false
             }
             val effTotal = if (trafficTotalM > 0) trafficTotalM else routeTotalM.toInt()
             hudView?.update(hud.copy(isNight = night, trafficSegs = trafficSegs, routeTotalM = effTotal))
@@ -457,13 +468,13 @@ object Wifi3DStreamHost {
     }
 
     /**
-     * 结合高德官方剩余里程与当前车辆坐标在路线上的投影，精确定位已行驶分割点，避免折返路段误吸附或起终点漂移。
+     * 结合高德官方剩余里程与当前车辆坐标在路线上的投影，精确定位已行驶分割点及垂距平方。
      */
-    private fun resolveTraveledOfficialM(lat: Double, lng: Double, remainM: Int): Double {
+    private fun resolveTraveledOfficialWithDist(lat: Double, lng: Double, remainM: Int): Pair<Double, Double> {
         val totalM = routeTotalM
         val expected = (totalM - remainM.toDouble()).coerceIn(0.0, totalM)
-        val pts = pendingRoutePoints ?: return expected
-        if (pts.size < 2 || routeCumM.size != pts.size || lat == 0.0) return expected
+        val pts = pendingRoutePoints ?: return expected to Double.MAX_VALUE
+        if (pts.size < 2 || routeCumM.size != pts.size || lat == 0.0) return expected to Double.MAX_VALUE
 
         val cosLat = cos(Math.toRadians(lat)).coerceAtLeast(0.2)
         var bestDistSq = Double.MAX_VALUE
@@ -490,7 +501,8 @@ object Wifi3DStreamHost {
                 bestOfficialM = m0 + (m1 - m0) * t
             }
         }
-        return if (bestDistSq <= 95.0 * 95.0) bestOfficialM.coerceIn(0.0, totalM) else expected
+        val resolved = if (bestDistSq <= 95.0 * 95.0) bestOfficialM.coerceIn(0.0, totalM) else expected
+        return resolved to bestDistSq
     }
 
     fun updateRoute(
@@ -724,32 +736,105 @@ object Wifi3DStreamHost {
         else -> 17.85f
     }
 
+    private fun shortestAngleDelta(target: Float, current: Float): Float {
+        var d = (target - current) % 360f
+        if (d > 180f) d -= 360f
+        if (d < -180f) d += 360f
+        return d
+    }
+
+    /** Binary-search sample of (lat, lng) along the planned route polyline at meter position `m`. */
+    private fun sampleRouteAtMeter(m: Double): LatLng? {
+        val pts = pendingRoutePoints ?: return null
+        val cum = routeCumM
+        if (pts.size < 2 || cum.size != pts.size) return null
+        val clamped = m.coerceIn(0.0, cum.last())
+        var lo = 0
+        var hi = cum.size - 2
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            when {
+                clamped < cum[mid] -> hi = mid - 1
+                clamped > cum[mid + 1] -> lo = mid + 1
+                else -> {
+                    val span = cum[mid + 1] - cum[mid]
+                    val f = if (span > 1e-4) ((clamped - cum[mid]) / span).coerceIn(0.0, 1.0) else 0.0
+                    val a = pts[mid]
+                    val b = pts[mid + 1]
+                    return LatLng(a.latitude + (b.latitude - a.latitude) * f, a.longitude + (b.longitude - a.longitude) * f)
+                }
+            }
+        }
+        return pts.last()
+    }
+
+    /** Computes smooth lookahead tangent bearing from `m` to `m + lookaheadM` along the route. */
+    private fun bearingAlongRoute(m: Double, lookaheadM: Double): Float? {
+        val a = sampleRouteAtMeter(m) ?: return null
+        val b = sampleRouteAtMeter((m + lookaheadM).coerceAtMost(routeTotalM)) ?: return null
+        val cosLat = cos(Math.toRadians(a.latitude)).coerceAtLeast(0.2)
+        val dx = (b.longitude - a.longitude) * 111320.0 * cosLat
+        val dy = (b.latitude - a.latitude) * 110574.0
+        if (dx * dx + dy * dy < 4.0) return null
+        return ((Math.toDegrees(kotlin.math.atan2(dx, dy)).toFloat()) + 360f) % 360f
+    }
+
     private fun stepSmoothCamera() {
         val m = aMap ?: return
         if (!poseInit) return
         val now = SystemClock.elapsedRealtime()
         val dt = ((now - lastTickAtMs).coerceIn(10L, 120L)) / 1000.0
+        val dtF = dt.toFloat()
         lastTickAtMs = now
 
         val ageS = ((now - anchorAtMs).coerceIn(0L, 1200L)) / 1000.0
-        val rad = Math.toRadians(anchorBearing.toDouble())
-        val distM = anchorSpeedMps * ageS
-        val cosLat = cos(Math.toRadians(anchorLat)).coerceAtLeast(0.2)
-        val predLat = anchorLat + (distM * cos(rad)) / 111320.0
-        val predLng = anchorLng + (distM * sin(rad)) / (111320.0 * cosLat)
+        val predLat: Double
+        val predLng: Double
+        var targetBearing = anchorBearing
 
-        val alpha = (1.0 - Math.exp(-dt / 0.14)).coerceIn(0.08, 0.5)
-        curLat += (predLat - curLat) * alpha
-        curLng += (predLng - curLng) * alpha
+        // v30：车在规划路线上行驶时，沿路线折线滑行并用前方 14~26m 切线柔和预判转弯（彻底消除 1Hz 直线外推甩出弯道）
+        val canSlideRoute = anchorOnRoute && anchorSpeedMps >= 1.2 && routeTotalM > 20.0
+        val slidPt = if (canSlideRoute) {
+            val predM = (anchorRouteM + anchorSpeedMps * ageS).coerceIn(0.0, routeTotalM)
+            val lookM = (anchorSpeedMps * 1.4).coerceIn(14.0, 26.0)
+            val tangent = bearingAlongRoute(predM, lookM)
+            if (tangent != null) {
+                val delta = shortestAngleDelta(tangent, anchorBearing)
+                if (kotlin.math.abs(delta) < 60f) {
+                    targetBearing = (anchorBearing + delta * 0.78f + 360f) % 360f
+                }
+            }
+            sampleRouteAtMeter(predM)
+        } else null
 
-        var dBrg = anchorBearing - curBearing
-        while (dBrg > 180f) dBrg -= 360f
-        while (dBrg < -180f) dBrg += 360f
-        curBearing = (curBearing + dBrg * alpha.toFloat() + 360f) % 360f
+        if (slidPt != null) {
+            predLat = slidPt.latitude
+            predLng = slidPt.longitude
+        } else {
+            val rad = Math.toRadians(anchorBearing.toDouble())
+            val distM = anchorSpeedMps * ageS
+            val cosLat = cos(Math.toRadians(anchorLat)).coerceAtLeast(0.2)
+            predLat = anchorLat + (distM * cos(rad)) / 111320.0
+            predLng = anchorLng + (distM * sin(rad)) / (111320.0 * cosLat)
+        }
+
+        // Position smooth follow (hugs route cleanly without lateral twitch)
+        val posAlpha = (1.0 - Math.exp(-dt / 0.18)).coerceIn(0.06, 0.45)
+        curLat += (predLat - curLat) * posAlpha
+        curLng += (predLng - curLng) * posAlpha
+
+        // v30：航向角改用二阶临界阻尼弹簧（SmoothDamp，smoothTime=0.36s），角速度 C1 连续、无“甩一下顿一下”的步进感
+        val omega = 2.0f / 0.36f
+        val x = omega * dtF
+        val exp = 1.0f / (1.0f + x + 0.48f * x * x + 0.235f * x * x * x)
+        val change = -shortestAngleDelta(targetBearing, curBearing)
+        val temp = (bearingVel + omega * change) * dtF
+        bearingVel = ((bearingVel - omega * temp) * exp).coerceIn(-160f, 160f)
+        curBearing = ((targetBearing + (change + temp) * exp) % 360f + 360f) % 360f
 
         val baseZ = targetZoom((anchorSpeedMps * 3.6).toInt())
         val tgtZ = if (NaviBridge.modeCrossActive) 18.35f else baseZ
-        curZoom += (tgtZ - curZoom) * 0.10f
+        curZoom += (tgtZ - curZoom) * 0.08f
 
         m.setPointToCenter(SIDE / 2, CAR_SCREEN_Y)
         val cam = CameraPosition.Builder()
