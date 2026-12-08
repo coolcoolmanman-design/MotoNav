@@ -37,15 +37,16 @@ object AmapAutoTrafficReceiver {
     private const val ACTION_HOUGE_LIGHT = "com.houge.light.LIGHT_DISTANCE_UPDATE"
     private const val PREFS_NAME = "motonav"
     private const val KEY_LINK_MODE = "amap_auto_link_mode"
+    private const val KEY_LINK_MODE_V29_MIGRATED = "amap_auto_link_mode_v29"
     private const val KEY_COLOR_SCHEME = "amap_auto_lights_scheme"
 
-    const val LINK_CRUISE_MULTI = 0   // 巡航全向多灯（推荐：配合巡航广播版车机高德，同时显示左/直/右全部信号灯）
-    const val LINK_SYNC_NAVI = 1      // 同步路线单灯（兼容官方原版车机高德，同步终点显示当前转向红/绿/黄读秒）
+    const val LINK_CRUISE_MULTI = 0   // 巡航全向多灯（仅配合带 lightsData 巡航广播补丁的车机高德）
+    const val LINK_SYNC_NAVI = 1      // 同步终点导航（推荐：适配星月轨 V9.5 及官方高德车机版实时 60073 读秒）
     const val LINK_OFF = 2            // 关闭车机联动
 
     val LINK_MODE_NAMES = listOf(
-        "巡航全向多灯（推荐 · 配合巡航广播版同时显示左/直/右）",
-        "同步终点导航（兼容官方原版车机高德单灯读秒）",
+        "巡航全向多灯（仅配合巡航广播补丁版车机高德）",
+        "同步终点导航（推荐 · 适配星月轨 V9.5 实时红绿黄读秒）",
         "关闭高德车机版联动"
     )
 
@@ -121,7 +122,7 @@ object AmapAutoTrafficReceiver {
     @Volatile private var lastBroadcastAt = 0L
     @Volatile private var lastColdWakeAt = -60_000L
 
-    @Volatile var linkMode: Int = LINK_CRUISE_MULTI
+    @Volatile var linkMode: Int = LINK_SYNC_NAVI
         private set
     @Volatile var colorScheme: Int = SCHEME_AUTO
         private set
@@ -661,7 +662,12 @@ object AmapAutoTrafficReceiver {
     fun register(context: Context) {
         val appCtx = context.applicationContext
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        linkMode = prefs.getInt(KEY_LINK_MODE, LINK_CRUISE_MULTI).coerceIn(0, 2)
+        if (!prefs.getBoolean(KEY_LINK_MODE_V29_MIGRATED, false)) {
+            val prev = prefs.getInt(KEY_LINK_MODE, LINK_SYNC_NAVI)
+            val next = if (prev == LINK_CRUISE_MULTI) LINK_SYNC_NAVI else prev
+            prefs.edit().putInt(KEY_LINK_MODE, next).putBoolean(KEY_LINK_MODE_V29_MIGRATED, true).apply()
+        }
+        linkMode = prefs.getInt(KEY_LINK_MODE, LINK_SYNC_NAVI).coerceIn(0, 2)
         colorScheme = prefs.getInt(KEY_COLOR_SCHEME, SCHEME_AUTO).coerceIn(0, 2)
         if (registered) return
         registered = true

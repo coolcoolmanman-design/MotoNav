@@ -1020,9 +1020,19 @@ object NaviBridge {
         val multiTl = AmapAutoTrafficReceiver.currentMultiLights()
         val alertValid = (now() - uiAlertAt) < 12_000L
         val tpmsWarn = buildTpmsAlert()
+        val curDirNow = uiDir.ifEmpty { "S" }
+        val curDistNow = uiDist.coerceAtLeast(0)
+        // v29：平时显示当前行驶路名；临近 500m 内需要转向时参照安卓端显示「进入 XX路」
+        val displayRoad = when {
+            curDirNow == "A" -> "前方终点"
+            curDirNow != "S" && curDistNow in 0..500 && uiNextRoad.isNotBlank() -> "进入 $uiNextRoad"
+            uiCurRoad.isNotBlank() -> uiCurRoad
+            uiNextRoad.isNotBlank() -> uiNextRoad
+            else -> "按路线行驶"
+        }
         return RoundHudOverlayView.HudState(
-            dir = uiDir.ifEmpty { "S" },
-            distM = uiDist.coerceAtLeast(0),
+            dir = curDirNow,
+            distM = curDistNow,
             speedKmh = uiSpeed.coerceAtLeast(0),
             camLimit = uiCamLimit,
             camDistM = uiCamDist,
@@ -1031,7 +1041,7 @@ object NaviBridge {
             lightSec = tl?.seconds ?: 0,
             multiLights = multiTl,
             lanes = uiLanes,
-            roadName = uiNextRoad.ifBlank { uiCurRoad },
+            roadName = displayRoad,
             remainM = uiRemainM,
             remainS = uiRemainS,
             bearingDeg = lastBearingDeg,
@@ -1139,20 +1149,51 @@ object NaviBridge {
     }
 
     /**
-     * 路况：从高德路线上读出全量路段状态（0 未知、1 畅通、2 缓行、3 拥堵、4 严重拥堵）。
-     * BLE 仅发 >=2 的拥堵段以节省带宽；Wi-Fi 3D 接收完整 0..4 全量分段与精确总长（及自带坐标）。
+     * v29 实时路况：优先调用 AMapNavi.getTrafficStatuses(0, allLength)（与安卓端高德玻璃柱/路线颜色同源的实时动态接口），
+     * 为空时再兜底 path.getTrafficStatuses()；自动识别列表是全程(0..allLength)还是剩余段((allLength-sum)..allLength)，
+     * 确保最外圈全览玻璃柱与 3D 导航线分段颜色逐米严格对齐安卓端！
      */
     private fun pushTraffic() {
         lastTrafficAt = now()
-        val path = navi?.naviPath ?: return
-        val list = Refl.call(path, "getTrafficStatuses").second as? List<*> ?: return
+        val n = navi ?: return
+        val path = n.naviPath ?: return
+        val allLen = path.allLength.coerceAtLeast(0)
+
+        var srcTag = "navi"
+        var list: List<*>? = try {
+            if (allLen > 0) n.getTrafficStatuses(0, allLen) else null
+        } catch (_: Throwable) {
+            null
+        }
+        if (list.isNullOrEmpty()) {
+            srcTag = "path"
+            list = Refl.call(path, "getTrafficStatuses").second as? List<*>
+        }
+        if (list.isNullOrEmpty()) {
+            Wifi3DDebug.lastTrafficSummary = "未获取到路况段 (src=$srcTag all=${allLen}m)"
+            return
+        }
+
+        // 先统计总长以判定 SDK 返回的是「全程 0..allLength」还是「当前位置起剩余段」
+        var rawSum = 0
+        for (o in list) {
+            val l = Refl.int(o, "getLength") ?: 0
+            if (l > 0) rawSum += l
+        }
+        val remNow = uiRemainM.coerceAtLeast(0)
+        val isRemainingOnly = allLen > 200 && remNow > 0 && remNow < (allLen * 0.85).toInt() &&
+            kotlin.math.abs(rawSum - remNow) < kotlin.math.abs(rawSum - allLen)
+        val baseOffset = if (isRemainingOnly) (allLen - rawSum).coerceAtLeast(0) else 0
+
         val bleSegs = ArrayList<IntArray>()
         val wifiSegs = ArrayList<Wifi3DStreamHost.TrafficSeg>()
-        var pos = 0
+        val counts = IntArray(5)
+        var pos = baseOffset
         for (o in list) {
             val len = Refl.int(o, "getLength") ?: continue
             if (len <= 0) continue
             val st = (Refl.int(o, "getStatus") ?: 1).coerceIn(0, 4)
+            counts[st]++
             if (st >= 2) {
                 val last = bleSegs.lastOrNull()
                 if (last != null && last[2] == st && last[1] >= pos - 5) last[1] = pos + len
@@ -1174,7 +1215,8 @@ object NaviBridge {
             }
             pos += len
         }
-        val totalTrafficM = if (pos > 0) pos else path.allLength
+        val totalTrafficM = maxOf(pos, allLen)
+        Wifi3DDebug.lastTrafficSummary = "src=$srcTag segs=${wifiSegs.size} sum=${rawSum}m all=${allLen}m off=${baseOffset}m [未知:${counts[0]} 绿:${counts[1]} 黄:${counts[2]} 红:${counts[3]} 深红:${counts[4]}]"
         Wifi3DStreamHost.updateTraffic(wifiSegs, totalTrafficM)
 
         val sb = StringBuilder("#u")

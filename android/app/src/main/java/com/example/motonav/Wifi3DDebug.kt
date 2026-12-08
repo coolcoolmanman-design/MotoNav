@@ -29,6 +29,7 @@ object Wifi3DDebug {
     @Volatile var wifiDisconnectCount = 0
     @Volatile var lastWifiEvent = "未启动"
     @Volatile var totalFramesSent = 0L
+    @Volatile var lastTrafficSummary = "尚未拉取实时路况"
 
     // 3. AMap Auto traffic-light broadcast diagnostics
     @Volatile var amapAutoSyncLog = "未触发"
@@ -86,11 +87,12 @@ object Wifi3DDebug {
         val curMulti = AmapAutoTrafficReceiver.currentMultiLights()
 
         val sb = StringBuilder()
-        sb.append("=== MotoNav 3D v28 调试信息 (${ts()}) ===\n")
+        sb.append("=== MotoNav 3D v29 调试信息 (${ts()}) ===\n")
         sb.append("[Wi-Fi 推流 / 断连]\n")
         sb.append("  BLE：${BleLink.status}\n")
         sb.append("  Wi-Fi：${WifiStreamLink.status} | 已连=${WifiStreamLink.connected} | ${WifiStreamLink.sentFps}fps ${WifiStreamLink.sentKbps}KB/s\n")
         sb.append("  统计：连接=${wifiConnectCount}次 断开=${wifiDisconnectCount}次 累计帧=${totalFramesSent}\n")
+        sb.append("  实时路况：${lastTrafficSummary}\n")
         sb.append("  最近：${lastWifiEvent}\n\n")
 
         sb.append("[路口放大图诊断]\n")

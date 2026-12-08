@@ -665,14 +665,14 @@ class RoundHudOverlayView(context: Context) : View(context) {
         val cols = lights.take(3)
         if (cols.isEmpty()) return
 
-        val circleR = if (compact) 14.5f else 17.0f
-        val stepX = if (compact) 38f else 44f
-        val padX = if (compact) 11f else 13f
+        val circleR = if (compact) 14.0f else 17.0f
+        val stepX = if (compact) 37f else 44f
+        val padX = if (compact) 10.5f else 13f
         val cardW = padX * 2f + (cols.size - 1) * stepX + circleR * 2f
-        val cardH = if (compact) 58f else 68f
+        val cardH = if (compact) 54f else 68f
         val right = if (compact) 418f else 430f
         val left = right - cardW
-        val top = if (compact) 280f else 216f
+        val top = if (compact) 284f else 216f
         val rect = RectF(left, top, right, top + cardH)
         val corner = if (compact) 19f else 22f
 
