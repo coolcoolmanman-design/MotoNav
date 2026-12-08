@@ -30,7 +30,14 @@ struct RootView: View {
                               speed: model.speed, lights: model.lights,
                               tpText: model.tpText,
                               tpLow: model.tpFrontLow || model.tpRearLow,
-                              tpValid: model.tpAnyValid)
+                              tpValid: model.tpAnyValid,
+                              tpFrontKpa: model.tpFrontKpa,
+                              tpRearKpa: model.tpRearKpa,
+                              tpFrontLow: model.tpFrontLow,
+                              tpRearLow: model.tpRearLow,
+                              tpFrontValid: model.tpFrontValid,
+                              tpRearValid: model.tpRearValid,
+                              tpAge: model.tpAge)
             case "arrive":
                 ArrivedView()
             default:
