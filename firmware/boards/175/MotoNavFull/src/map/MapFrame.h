@@ -67,7 +67,8 @@ void drawMapFrame() {
   const bool mfcHas = isMapfcStyle() && mfcUsableAt(cx, cy);
   const bool mfcOn = (themeIdx == ST_MAPFC) || mfcHas;
   if (p3dOn || mfcOn) useRaster = false;
-  if (mfcOn) t3dActive = false;
+  // musicA.196：样式16/17 前台也保持 t3dActive=true（鸟瞰透视视角与后台 100% 统一），只有样式18 关闭 t3dActive
+  if (themeIdx == ST_MAPFC) t3dActive = false;
   // 路线/幽灵仍要求 frame 对齐，避免串进上一次导航的线。
   const bool routeOK = !cruiseOn && routeN > 1 && routeFrame == posFrame;
   // 图片地图每像素 2 米，放太大会显得粗糙，所以最大放大倍数小一些
@@ -130,14 +131,14 @@ void drawMapFrame() {
     if (p3dHasFrame()) viewScale = p3dSc;
     t3dBlend = 1.0f;
   }
-  if (mfcHas) {                                         // musicA.195：样式16/17/18 M04 生效时对齐 0.65 m/px，退后台回退原样式比例尺
-    viewScale = 1.0f / 0.65f;
+  if (mfcHas) {                                         // musicA.196：样式16/17 鸟瞰视角对齐 0.90 px/m（视野与后台一致且楼块清晰）；样式18 原生 1:1
+    viewScale = isGlassStyle() ? 0.90f : (1.0f / 0.65f);
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
   float viewR = (CX + (MAP_PY - CX) + 30) / sc;
   if (t3dActive) viewR *= 1.9f;                         // musicA.134 透视能看到更远，路线/路网剔除半径放大
 
-  float wk = mfcHas ? 1.15f : (sc / 0.6f);              // musicA.188：样式18 锁路线粗细（15px 描边 / 10px 内芯），不再按 sc 放大成 52px 粗条
+  float wk = (mfcHas && !isGlassStyle()) ? 1.15f : (sc / 0.6f);
   profT = micros();
   // 先铺主题陆地，避免瓦片外/未写像素残留纯黑弧（平切上方发黑）。
   // musicA.138：3D 鸟瞰且有位图时，背景由 rasterRows3D 在逐行遍历里一次写完（同为 T3D_FILL），

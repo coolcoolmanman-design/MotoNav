@@ -90,51 +90,51 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
   uint32_t route, edge, passed, roof, side;
   if (themeIdx == ST_DAYNIGHT_GLASS) {
     if (nightOn) {
-      // 样式16 昼夜通透·夜：OLED 深蓝黑底 / 钢蓝路面 / 深林绿 / 午夜蓝水 / 亮板岩楼顶 / 极暗侧墙
-      col[0] = 0x0C131C;
-      col[1] = 0x2C4A6E;
-      col[2] = 0x123326;
-      col[3] = 0x0A223D;
-      roof   = 0x22364D;
-      side   = 0x05080D;
-      route  = 0xFFD24D;
-      edge   = 0x483008;
-      passed = 0x5A6673;
+      // 样式16 昼夜通透·夜（musicA.196）：与 THEMES_NIGHT[16] 后台底色 100% 一致（OLED 纯黑 0x0000 / 暗钢蓝路 / 深林绿 / 午夜蓝水）
+      col[0] = 0x000000;
+      col[1] = 0x213442;
+      col[2] = 0x081C10;
+      col[3] = 0x001429;
+      roof   = 0x1E3347;
+      side   = 0x0A131C;
+      route  = 0xFFDA6B;
+      edge   = 0x422031;
+      passed = 0x6B6E7B;
     } else {
-      // 样式16 昼夜通透·昼：通透天青底 / 纯白路面 / 薄荷绿地 / 晴空蓝水 / 冰白楼顶 / 冷灰蓝侧墙
-      col[0] = 0xB8DCED;
+      // 样式16 昼夜通透·昼（musicA.196）：与 THEMES[16] 后台底色 100% 一致（通透天青 0x3D78 / 纯白路 / 浅薄荷绿 / 晴空蓝水）
+      col[0] = 0x39AECE;
       col[1] = 0xFFFFFF;
-      col[2] = 0x9CE0B8;
-      col[3] = 0x5BB6E5;
-      roof   = 0xEEF8FD;
-      side   = 0x6E9BB3;
-      route  = 0xFFD24D;
-      edge   = 0xA86018;
-      passed = 0x7A8C99;
+      col[2] = 0x63C694;
+      col[3] = 0x319AD6;
+      roof   = 0x9BE5F8;
+      side   = 0x1A6884;
+      route  = 0xFFDA6B;
+      edge   = 0xAD0031;
+      passed = 0x94969C;
     }
   } else if (themeIdx == ST_VICE_GLASS) {
     if (nightOn) {
-      // 样式17 GTA通透·夜：深紫底 / 霓虹藕紫路 / 暗青绿 / 深靛水 / 亮兰紫楼顶 / 暗梅紫侧墙
-      col[0] = 0x1E102C;
-      col[1] = 0x6B3B7E;
-      col[2] = 0x123836;
-      col[3] = 0x13244A;
-      roof   = 0x3D2359;
-      side   = 0x0E0617;
-      route  = 0xFF4D94;
-      edge   = 0x7A1B48;
-      passed = 0x664C70;
+      // 样式17 GTA通透·夜（musicA.196）：与 THEMES_NIGHT[17] 后台底色 100% 一致
+      col[0] = 0x291029;
+      col[1] = 0xCE92A5;
+      col[2] = 0x945939;
+      col[3] = 0x6B3C7B;
+      roof   = 0x522B5C;
+      side   = 0x160818;
+      route  = 0xFF327B;
+      edge   = 0xCE1C5A;
+      passed = 0x522839;
     } else {
-      // 样式17 GTA通透·昼：暖粉沙底 / 奶油白路 / 薄荷青绿 / 热带青水 / 浅粉奶油楼顶 / 暖陶粉侧墙
-      col[0] = 0xF2D4C4;
-      col[1] = 0xFFF7F0;
-      col[2] = 0x9BE0C8;
-      col[3] = 0x56C7D6;
-      roof   = 0xFFEBE0;
-      side   = 0xC48A7A;
-      route  = 0xE83878;
-      edge   = 0x9E2050;
-      passed = 0x9C847E;
+      // 样式17 GTA通透·昼（musicA.196）：与 THEMES[17] 后台底色 100% 一致
+      col[0] = 0xF7968C;
+      col[1] = 0xFFEACE;
+      col[2] = 0xFFBD6B;
+      col[3] = 0xE7A6CE;
+      roof   = 0xFFD9C7;
+      side   = 0xB85E58;
+      route  = 0xEF1C63;
+      edge   = 0xB51442;
+      passed = 0x8C455A;
     }
   } else if (nightOn) {
     // 样式18 S3-Gate M04 (moto_darkmap.c) 原版暗色 3D 配色
@@ -184,11 +184,70 @@ struct MfcRowCtx {
   uint16_t *fb;
   mapfc_xf_t xf, oxf;
   int32_t fix, fiy, ofix, ofiy;
+  float invX, invY, oInvX, oInvY;
+  float sc, span, py, D;
   uint32_t W, H, OW, OH;
   uint16_t fogC;
   bool hasOld, hasBg2D;
 };
 static MfcRowCtx mfcCtx;
+
+// musicA.196：样式16/17 鸟瞰透视投影（与切后台后的 rasterRows3D 采用同一套 t3d 几何，前后台底色与视角 100% 统一）
+static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) {
+  const MfcRowCtx &C = mfcCtx;
+  const float R = DN_MAP_R;
+  const float invSc = 1.0f / C.sc;
+  for (int y = y0; y < y1; y += step) {
+    float dyc = y + 0.5f - CX;
+    if (fabsf(dyc) >= R) continue;
+    int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
+    uint16_t *row = C.fb + y * LCD_WIDTH;
+    float s = (C.py - (y + 0.5f)) / C.span;
+    if (s >= 0.97f) {
+      for (int x = xa; x <= xb; x++) row[x] = C.fogC;
+      continue;
+    }
+    if (s < -1.5f) s = -1.5f;
+    const float k = 1.0f - s;
+    const float ry = (C.D * s / k) * invSc;
+    const float lat = invSc / k;
+    const float rx0 = (xa + 0.5f - CX) * lat;
+
+    const float du0 = (rx0 * C.xf.cs + ry * C.xf.sn) * C.invX;
+    const float dv0 = (rx0 * C.xf.sn - ry * C.xf.cs) * C.invY;
+    int32_t u = (int32_t)lroundf((C.xf.cu + du0 - 0.5f) * 65536.0f);
+    int32_t v = (int32_t)lroundf((C.xf.cv + dv0 - 0.5f) * 65536.0f);
+    const int32_t du = (int32_t)lroundf((lat * C.xf.cs * C.invX) * 65536.0f);
+    const int32_t dv = (int32_t)lroundf((lat * C.xf.sn * C.invY) * 65536.0f);
+
+    int32_t ou = 0, ov = 0, odu = 0, odv = 0;
+    if (C.hasOld) {
+      const float odu0 = (rx0 * C.oxf.cs + ry * C.oxf.sn) * C.oInvX;
+      const float odv0 = (rx0 * C.oxf.sn - ry * C.oxf.cs) * C.oInvY;
+      ou = (int32_t)lroundf((C.oxf.cu + odu0 - 0.5f) * 65536.0f);
+      ov = (int32_t)lroundf((C.oxf.cv + odv0 - 0.5f) * 65536.0f);
+      odu = (int32_t)lroundf((lat * C.oxf.cs * C.oInvX) * 65536.0f);
+      odv = (int32_t)lroundf((lat * C.oxf.sn * C.oInvY) * 65536.0f);
+    }
+
+    float ff = (s - 0.78f) / (0.97f - 0.78f);
+    uint16_t fogA = ff <= 0 ? 0 : (ff >= 1.0f ? 180 : (uint16_t)(ff * 180.0f));
+
+    for (int x = xa; x <= xb; x++, u += du, v += dv, ou += odu, ov += odv) {
+      int ui = u >> 16, vi = v >> 16;
+      uint16_t col = C.fogC;
+      if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
+        col = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+      } else if (C.hasOld) {
+        int oui = ou >> 16, ovi = ov >> 16;
+        if ((uint32_t)oui < C.OW && (uint32_t)ovi < C.OH) {
+          col = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+        }
+      }
+      row[x] = fogA ? blendF(col, C.fogC, fogA) : col;
+    }
+  }
+}
 
 static void __attribute__((optimize("O3"))) mfcRows(int y0, int y1, int step) {
   const MfcRowCtx &C = mfcCtx;
@@ -232,12 +291,13 @@ bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   mfcCtx.fb = fb;
   mfcCtx.hasOld = hasOld;
   mfcCtx.hasBg2D = hasBg2D;
-  uint32_t fogRgb = nightOn ? 0x2A3542 : 0xDCDDDA;
-  if (themeIdx == ST_DAYNIGHT_GLASS) fogRgb = nightOn ? 0x0C131C : 0xB8DCED;
-  else if (themeIdx == ST_VICE_GLASS) fogRgb = nightOn ? 0x1E102C : 0xF2D4C4;
-  mfcCtx.fogC = mapfc_to565(fogRgb);
+  mfcCtx.fogC = isGlassStyle() ? C_BLOCK : mapfc_to565(nightOn ? 0x2A3542 : 0xDCDDDA);
   mfcCtx.W = h->w; mfcCtx.H = h->h;
   mfcCtx.OW = hasOld ? mfcOld.h.w : 0; mfcCtx.OH = hasOld ? mfcOld.h.h : 0;
+  mfcCtx.invX = 1000.0f / (float)h->mmx;
+  mfcCtx.invY = 1000.0f / (float)h->mmy;
+  mfcCtx.oInvX = hasOld ? (1000.0f / (float)mfcOld.h.mmx) : 0.0f;
+  mfcCtx.oInvY = hasOld ? (1000.0f / (float)mfcOld.h.mmy) : 0.0f;
 
   mapfc_xform_k(h, cx, cy, viewHdg, 1.0f, &mfcCtx.xf);
   mfcCtx.fix = (int32_t)lroundf(mfcCtx.xf.cs * 65536.0f);
@@ -251,6 +311,14 @@ bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
     mfcCtx.ofix = 0; mfcCtx.ofiy = 0;
   }
 
-  parallelRows(mfcRows, 0, LCD_HEIGHT);
+  if (isGlassStyle() && t3dActive) {
+    mfcCtx.sc = viewScale;
+    mfcCtx.span = t3dSpan();
+    mfcCtx.py = t3dPy();
+    mfcCtx.D = t3dD();
+    parallelRows(mfcRows3D, 0, LCD_HEIGHT);
+  } else {
+    parallelRows(mfcRows, 0, LCD_HEIGHT);
+  }
   return true;
 }
