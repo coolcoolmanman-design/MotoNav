@@ -38,8 +38,8 @@ android {
         applicationId = providers.gradleProperty("personalApplicationId").getOrElse("com.example.motonav")
         minSdk = 26
         targetSdk = 35
-        versionCode = 144
-        versionName = "8.3.40"
+        versionCode = 145
+        versionName = "8.3.41"
         ndk { abiFilters += setOf("arm64-v8a") }
         // TPMS 气嘴 MAC 绑定（脱敏：真实值经 -PtpmsFrontMac/-PtpmsRearMac 注入，不入库）
         buildConfigField("String", "TPMS_FRONT_MAC", "\"${providers.gradleProperty("tpmsFrontMac").getOrElse("")}\"")
