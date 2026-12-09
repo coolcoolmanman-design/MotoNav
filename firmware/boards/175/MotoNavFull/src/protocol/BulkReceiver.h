@@ -57,6 +57,7 @@ void handleBulk(const uint8_t *d, int n) {
     } else if (type == 9 || type == 10) {
       parseCross(b.buf, total, id);                // 路口放大图（9 全图 / 10 预览，按包内 w/h 分流）
     } else if (type == 3) {
+      Serial.printf("[RAS] rx id=%d len=%u\n", id, (unsigned)total);
       b.done=false;
       if (!queueRasterWork(b.buf,total,id)) {
         // 没有成功解码就不回“已确认”，并允许相同编号完整重发。

@@ -455,8 +455,8 @@ final class AmapCaptureHost: NSObject {
 
     static let m04Side = 530                 // 466 + 2 * MARGIN(32)，与 S3-Gate FullColor.geo 一致
     static let m04TargetMpp = 0.65           // 0.65 m/px（345m×345m 覆盖，60km/h 前视 ~15s，楼块清晰且永不跑出上沿）
-    static let m04Tilt = 45.0                // S3-Gate M04/M05 固定 45° 倾角
-    private static var m04CachedZoom = 16.35
+    static let m04Tilt = 28.0                // 0.16.2.176：28° 立体倾角（保留清晰 3D 屋顶与侧墙，同时把远近透视比从 1.75× 压到 1.15×，消除换帧放大跳变）
+    private static var m04CachedZoom = 16.4
     private var m04Job: M04Job?
     private var m04Pending: ((Result<M04Shot, Error>) -> Void)?
 
@@ -500,9 +500,9 @@ final class AmapCaptureHost: NSObject {
     private func applyM04Camera(_ job: M04Job) {
         guard m04Job?.id == job.id, let m = map else { return }
         let rad = job.bearing * Double.pi / 180
-        // 相机中心前移 75m（车位落在画面下方 av≈380），让车前多出 ~250m 前视余量，高速行驶永不跑出上沿
-        let cx = job.ax + sin(rad) * 75.0
-        let cy = job.ay + cos(rad) * 75.0
+        // 相机中心前移 65m（28° 倾角下车位落在画面下方 av≈365），保留 ~235m 前视余量
+        let cx = job.ax + sin(rad) * 65.0
+        let cy = job.ay + cos(rad) * 65.0
         m.isShowsBuildings = false
         m.centerCoordinate = CLLocationCoordinate2D(latitude: job.frame.lat(cy), longitude: job.frame.lng(cx))
         m.setZoomLevel(CGFloat(job.zoom), animated: false)

@@ -143,15 +143,14 @@ final class MapFeeder: ObservableObject {
     private var renderingAvailable=true
     /// 卫星图 / 天地图 vec_w 只走网络 + CPU，不需要高德截图 / UIKit 渲染：锁屏、息屏、SDK 渲染暂停时仍可取底图。
     private var httpBasemap: Bool {
-        satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback
-            || (Settings.shared.theme == 18 && !Settings.shared.tdtKeyInUse.isEmpty)
+        satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback || Settings.shared.theme == 18
     }
     /// 0.16.2.135：样式 15/16 用高德源时，锁屏/后台取不到截图 → 固件瓦片过期后地图整块消失。
-    /// 这类主题在后台改走天地图 HTTP 底图（无楼块），回前台再恢复高德截图 + 建筑轮廓。
+    /// 0.16.2.176：样式 18 改用免 Key 高德 HTTP 2D 矢量瓦片，锁屏/后台无需天地图 Key 也 100% 可用。
     private var lockscreenHttpFallback: Bool {
         guard !appActive, !satMode else { return false }
         let t = Settings.shared.theme
-        if t == 18 { return !Settings.shared.tdtKeyInUse.isEmpty }
+        if t == 18 { return true }
         guard Settings.shared.mapSource == Self.SRC_AMAP else { return false }
         return (t == 15 || t == 16 || t == 17) && !Settings.shared.tdtKeyInUse.isEmpty
     }
@@ -365,21 +364,16 @@ final class MapFeeder: ObservableObject {
         var hdg = bearing
         if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
         BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
-        // musicA.191：样式18 前台主跑 M04 3D 语义帧，同时在后台线程预热 2.4km 天地图 2D 底图（纯 HTTP 不碰高德截图，BLE 优先级低于 M04）；
-        // 不再要求 mfcAcked && !mfcBusy 才预热，确保切后台前 2D 瓦片一定已在圆屏内存就绪。
+        // musicA.192：样式18 前台主跑 M04 3D 语义帧，同时在后台线程预热 2.4km 免 Key 高德 HTTP 2D 底图（不碰高德截图，纯 HTTP）；
+        // 首帧 2D 瓦片与 M04 同优先级发往圆屏，确保切后台前 2D 瓦片 100% 已在圆屏内存就绪。
         if Settings.shared.theme == 18 {
             if appActive {
                 maybePushMapfc(x: x, y: y, bearing: hdg, kmh: kmh)
-                if enabled, !Settings.shared.tdtKeyInUse.isEmpty, !fetching,
+                if enabled, !fetching,
                    (!haveChunk || hypot(x - chunkCx, y - chunkCy) > 600),
                    Date().timeIntervalSince(lastFetchFail) > 10 {
                     fetchChunk(f, x, y)
                 }
-                if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
-                checkResend()
-                return
-            }
-            if !lockscreenHttpFallback {
                 if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
                 checkResend()
                 return
@@ -614,8 +608,9 @@ final class MapFeeder: ObservableObject {
         let buildings = node == nil && canCaptureBuildings && MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0)
         let half = HALF, satHalf = SAT_HALF
         let tdtKey = Settings.shared.tdtKeyInUse        // 主线程取值，后台只做网络/编码
-        // 0.16.2.174：样式18 的 2D 兜底始终走天地图 HTTP（不碰高德截图，不与 M04 抢 MAMapView）
-        let tdtFallback = lockscreenHttpFallback || (style == 18 && !tdtKey.isEmpty)
+        // 0.16.2.176：样式18 的 2D 兜底始终走免 Key 高德 HTTP 瓦片（不碰高德截图，不依赖天地图 Key）
+        let amapHttpFallback = (style == 18)
+        let tdtFallback = lockscreenHttpFallback && !amapHttpFallback
         let baseSrc = tdtFallback ? Self.SRC_TDT : src
         // Cached packets can be read and sent even when iOS has suspended graphics rendering.
         let cached=buildingMode ? RouteMapCache.shared.read(frame:f,source:src,buildings:true,node:cacheNode,style:style)
@@ -653,6 +648,11 @@ final class MapFeeder: ObservableObject {
                 if sat {
                     bytes = try TdtRaster.buildSat(f, cx: cx, cy: cy, half: satHalf, key: tdtKey).bytes
                     gotSat = true; info = "天地图卫星图（img_w）"
+                } else if amapHttpFallback {
+                    let r = try TdtRaster.buildAmapHttp(f, cx: cx, cy: cy, half: half)
+                    let basePacket = MapStyleTransfer.adapt(r.bytes, style: style)
+                    info = "高德 HTTP 2D 兜底（\(r.tiles) 瓦片，缓存 \(r.fromCache)）"
+                    bytes = basePacket
                 } else if src == Self.SRC_TDT || tdtFallback {
                     // 底图：天地图 vec_w；可选叠高德建筑（仅 buildings==true / 前台）
                     // TDT always emits classified flags=2000 — adapt for style 0/5 before match/store.
@@ -733,7 +733,8 @@ final class MapFeeder: ObservableObject {
         chunkSentAt = Date()
         let wire = BleLink.shared.buildingsSupported ? b : RasterPacket.forLegacy(b)
         MapPipelineTrace.packet(wire, type: chunkType, id: chunkId, ready: BleLink.shared.isReady)
-        BleLink.shared.sendBulk(type: chunkType, id: chunkId, data: wire)
+        let prio = (Settings.shared.theme == 18 && (!chunkAcked || !appActive)) ? 10 : -1
+        BleLink.shared.sendBulk(type: chunkType, id: chunkId, data: wire, prio: prio)
     }
 
     /// 矢量简图（13）：把刚抓到的栅格底图的道路标签层抽成折线，只发要素。
@@ -1082,8 +1083,7 @@ final class MapFeeder: ObservableObject {
         if !enabled { return "已关闭" }
         if Settings.shared.theme == 18 {
             if !appActive {
-                if Settings.shared.tdtKeyInUse.isEmpty { return "后台需填天地图 Key 显示 2D 兜底" }
-                return chunkAcked ? "后台 2D 天地图兜底中（回前台恢复 3D）" : "后台正在加载 2D 天地图…"
+                return chunkAcked ? "后台 2D 地图兜底中（回前台恢复 3D）" : "后台正在传输 2D 地图…"
             }
             if mfcAcked && mfcBytes != nil { return "圆屏已收到 3D 地图" }
             if mfcBusy { return "正在生成 3D 地图" }
