@@ -851,6 +851,7 @@ final class MapFeeder: ObservableObject {
 
     private func mfcGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
         guard Settings.shared.theme == 18 else { return "非样式18" }
+        guard Settings.shared.mapSource == Self.SRC_AMAP else { return "非高德源" }   // warpPersp 只对高德相机有效
         guard BleLink.shared.isReady else { return "BLE 未就绪" }
         guard UIApplication.shared.applicationState == .active else { return "后台不取图" }
         if mfcBusy { return "正在取图" }
