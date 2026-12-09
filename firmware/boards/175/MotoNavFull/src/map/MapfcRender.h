@@ -17,15 +17,46 @@ static uint32_t mfcPalKeyOld = 0;
 static void *mfcAlloc(size_t n) { return ps_malloc(n); }
 static void mfcFree(void *p) { free(p); }
 
-// 收满一帧 type14：校验头、解压、经 mapfc_push 推入双帧缓冲（旧帧自动降入 mfcOld 补边）。
+// 开机时预分配双帧 PSRAM 缓冲（与 mapInit 同阶段），运行期原地解压缩+指针交换，彻底杜绝运行期 PSRAM 不足/碎片导致 [MFC] store fail。
+static void mfcInitBufs() {
+  if (!mfcCur.px) {
+    mfcCur.px = (uint8_t *)ps_malloc(MAPFC_MAX_PX);
+    mfcCur.cap = mfcCur.px ? MAPFC_MAX_PX : 0;
+  }
+  if (!mfcOld.px) {
+    mfcOld.px = (uint8_t *)ps_malloc(MAPFC_MAX_PX);
+    mfcOld.cap = mfcOld.px ? MAPFC_MAX_PX : 0;
+  }
+  Serial.printf("[MFC] init bufs cur=%p(%u) old=%p(%u) psram_free=%u\n",
+                (void *)mfcCur.px, (unsigned)mfcCur.cap,
+                (void *)mfcOld.px, (unsigned)mfcOld.cap,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
+
+// 收满一帧 type14：校验头、直接原地解压进 mfcOld 槽，成功后与 mfcCur 交换（零运行时 malloc/free）。
 bool parseMapfc(const uint8_t *p, uint32_t len) {
   mapfc_head_t h;
   if (!mapfc_head(p, len, &h)) { Serial.printf("[MFC] bad head len=%u\n", len); return false; }
   if (!mapfc_classy(h.fmt)) { Serial.printf("[MFC] fmt=%d not classy\n", h.fmt); return false; }
-  mapfc_t fresh;
-  memset(&fresh, 0, sizeof fresh);
-  if (!mapfc_store(&fresh, &h, millis(), mfcAlloc, mfcFree)) { Serial.printf("[MFC] store fail\n"); return false; }
-  mapfc_push(&mfcCur, &mfcOld, &fresh, mfcFree);
+  if (!mfcOld.px && mfcCur.px) {
+    // 极端内存紧张时退化为单帧原地解压
+    if (!mapfc_store(&mfcCur, &h, millis(), mfcAlloc, mfcFree)) {
+      Serial.printf("[MFC] store fail(1) fmt=%d %ux%u ncol=%u zn=%u psram=%u\n",
+                    h.fmt, h.w, h.h, h.ncol, (unsigned)h.zn, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+      return false;
+    }
+  } else {
+    if (!mapfc_store(&mfcOld, &h, millis(), mfcAlloc, mfcFree)) {
+      Serial.printf("[MFC] store fail fmt=%d %ux%u ncol=%u zn=%u cap=%u psram=%u\n",
+                    h.fmt, h.w, h.h, h.ncol, (unsigned)h.zn, (unsigned)mfcOld.cap,
+                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+      return false;
+    }
+    mapfc_t tmp = mfcCur;
+    mfcCur = mfcOld;
+    mfcOld = tmp;
+    if (mfcOld.have) mfcOld.t_ms = mfcCur.t_ms;
+  }
   mfcAt = millis();
   mfcFrameId = h.frame;
   mfcPalKeyCur = 0;

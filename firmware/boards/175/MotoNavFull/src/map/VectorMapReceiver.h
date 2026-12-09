@@ -36,6 +36,7 @@ void mapInit() {
   bulks[12].cap = CFQ_MAX; bulks[12].buf = (uint8_t *)ps_malloc(CFQ_MAX);               // 封面流队列 type 12（FO-225b）
   bulks[13].cap = P3D_MAX;  bulks[13].buf = (uint8_t *)ps_malloc(P3D_MAX);               // 高德原生 3D 底图 type 13（musicA.163）
   bulks[14].cap = MAPFC_MAX; bulks[14].buf = (uint8_t *)ps_malloc(MAPFC_MAX);             // m04 语义帧 type 14（musicA.185）
+  mfcInitBufs();                                                                         // musicA.193：开机预分配双帧 PSRAM，杜绝运行期 store fail
   ghostX = (int32_t *)ps_malloc(sizeof(int32_t) * GHOST_PTS);
   ghostY = (int32_t *)ps_malloc(sizeof(int32_t) * GHOST_PTS);
   gbBox  = (int32_t *)ps_malloc(sizeof(int32_t) * 4 * (GHOST_PTS / RB_STEP + 2));
