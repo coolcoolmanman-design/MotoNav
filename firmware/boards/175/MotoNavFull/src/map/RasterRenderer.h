@@ -230,8 +230,15 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
-    // musicA.195：样式16/17/18 前台有可用 M04 3D 语义帧时已双核画完
+  if (isGlassStyle() && t3dActive && mfcUsableAt(RM.cx, RM.cy)) {
+    // musicA.197：样式16/17 先铺满全屏 1200m 鸟瞰底图（消除左右/远景空白），再叠加前台 M04 3D 建筑（边缘16px羽化无缝融合）
+    if (rasterValid) {
+      t3dPrepare(cx, cy, sc, cs, sn, false);
+      parallelRowsAt(rasterRows3D, 0, LCD_HEIGHT, t3dMid);
+    }
+    mfcDrawScreen(RM.fb, RM.cx, RM.cy, rasterValid);
+  } else if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
+    // musicA.195：样式18 晨昏双景前台有可用 M04 3D 语义帧时已双核画完
   } else if (themeIdx == ST_MAPFC) {
     // 样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片
     if (rasterValid) parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));

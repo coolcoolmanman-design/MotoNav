@@ -204,7 +204,9 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
     uint16_t *row = C.fb + y * LCD_WIDTH;
     float s = (C.py - (y + 0.5f)) / C.span;
     if (s >= 0.97f) {
-      for (int x = xa; x <= xb; x++) row[x] = C.fogC;
+      if (!C.hasBg2D) {
+        for (int x = xa; x <= xb; x++) row[x] = C.fogC;
+      }
       continue;
     }
     if (s < -1.5f) s = -1.5f;
@@ -232,19 +234,41 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
 
     float ff = (s - 0.78f) / (0.97f - 0.78f);
     uint16_t fogA = ff <= 0 ? 0 : (ff >= 1.0f ? 180 : (uint16_t)(ff * 180.0f));
+    const int W1 = (int)C.W - 1, H1 = (int)C.H - 1;
+    const int OW1 = (int)C.OW - 1, OH1 = (int)C.OH - 1;
 
     for (int x = xa; x <= xb; x++, u += du, v += dv, ou += odu, ov += odv) {
       int ui = u >> 16, vi = v >> 16;
-      uint16_t col = C.fogC;
       if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
-        col = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+        uint16_t col = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+        if (fogA) col = blendF(col, C.fogC, fogA);
+        if (C.hasBg2D) {
+          int ex = ui < (W1 - ui) ? ui : (W1 - ui);
+          int ey = vi < (H1 - vi) ? vi : (H1 - vi);
+          int ed = ex < ey ? ex : ey;
+          row[x] = (ed < 16) ? blendF(row[x], col, (uint32_t)(ed + 1) * 16) : col;
+        } else {
+          row[x] = col;
+        }
       } else if (C.hasOld) {
         int oui = ou >> 16, ovi = ov >> 16;
         if ((uint32_t)oui < C.OW && (uint32_t)ovi < C.OH) {
-          col = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+          uint16_t col = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+          if (fogA) col = blendF(col, C.fogC, fogA);
+          if (C.hasBg2D) {
+            int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
+            int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
+            int ed = ex < ey ? ex : ey;
+            row[x] = (ed < 16) ? blendF(row[x], col, (uint32_t)(ed + 1) * 16) : col;
+          } else {
+            row[x] = col;
+          }
+        } else if (!C.hasBg2D) {
+          row[x] = C.fogC;
         }
+      } else if (!C.hasBg2D) {
+        row[x] = C.fogC;
       }
-      row[x] = fogA ? blendF(col, C.fogC, fogA) : col;
     }
   }
 }
