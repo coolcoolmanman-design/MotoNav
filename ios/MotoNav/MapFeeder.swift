@@ -121,8 +121,8 @@ final class MapFeeder: ObservableObject {
     private var mfcLastTry = Date.distantPast
     private var mfcAnchor: (x: Double, y: Double)?
     private var mfcBearing = Double.nan
-    static let mfcMinInterval: TimeInterval = 1.5
-    static let mfcMoveM = 35.0
+    static let mfcMinInterval: TimeInterval = 1.2
+    static let mfcMoveM = 30.0
     static let mfcTurnDeg = 10.0
 
     private var lastBearing: Double?
@@ -142,7 +142,10 @@ final class MapFeeder: ObservableObject {
     private var lastCoverageTrace = Date.distantPast
     private var renderingAvailable=true
     /// 卫星图 / 天地图 vec_w 只走网络 + CPU，不需要高德截图 / UIKit 渲染：锁屏、息屏、SDK 渲染暂停时仍可取底图。
-    private var httpBasemap: Bool { satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback }
+    private var httpBasemap: Bool {
+        satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback
+            || (Settings.shared.theme == 18 && !Settings.shared.tdtKeyInUse.isEmpty)
+    }
     /// 0.16.2.135：样式 15/16 用高德源时，锁屏/后台取不到截图 → 固件瓦片过期后地图整块消失。
     /// 这类主题在后台改走天地图 HTTP 底图（无楼块），回前台再恢复高德截图 + 建筑轮廓。
     private var lockscreenHttpFallback: Bool {
@@ -362,11 +365,17 @@ final class MapFeeder: ObservableObject {
         var hdg = bearing
         if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
         BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
-        // musicA.188：样式18 前台独占 M04 3D 语义帧通道（跳过旧 2D 瓦片下载/发送，避免抢占 BLE 与高德截图导致地图消失/卡在“等圆屏收”）；
-        // 退到后台无法 GPU 截图时，若已填天地图 Key 则自动走 HTTP 2D 瓦片兜底保底图不断。
+        // musicA.190：样式18 前台主跑 M04 3D 语义帧（带速度前瞻锚点），并在 BLE 空闲时静默预热一帧 2.4km 天地图 2D 底图；
+        // 这样无论是高速补帧边缘还是切到后台，2D 天地图路网都已在圆屏内存里零延迟接管，永不空白。
         if Settings.shared.theme == 18 {
             if appActive {
-                maybePushMapfc(x: x, y: y, bearing: hdg)
+                maybePushMapfc(x: x, y: y, bearing: hdg, kmh: kmh)
+                if enabled, !Settings.shared.tdtKeyInUse.isEmpty, mfcAcked, mfcBytes != nil, !mfcBusy, !fetching,
+                   !BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId),
+                   (!haveChunk || hypot(x - chunkCx, y - chunkCy) > 600),
+                   Date().timeIntervalSince(lastFetchFail) > 10 {
+                    fetchChunk(f, x, y)
+                }
                 if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
                 checkResend()
                 return
@@ -606,8 +615,8 @@ final class MapFeeder: ObservableObject {
         let buildings = node == nil && canCaptureBuildings && MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0)
         let half = HALF, satHalf = SAT_HALF
         let tdtKey = Settings.shared.tdtKeyInUse        // 主线程取值，后台只做网络/编码
-        // 0.16.2.135：锁屏回退天地图时，底图包按 SRC_TDT 存/取，避免污染高德缓存
-        let tdtFallback = lockscreenHttpFallback
+        // 0.16.2.174：样式18 的 2D 兜底始终走天地图 HTTP（不碰高德截图，不与 M04 抢 MAMapView）
+        let tdtFallback = lockscreenHttpFallback || (style == 18 && !tdtKey.isEmpty)
         let baseSrc = tdtFallback ? Self.SRC_TDT : src
         // Cached packets can be read and sent even when iOS has suspended graphics rendering.
         let cached=buildingMode ? RouteMapCache.shared.read(frame:f,source:src,buildings:true,node:cacheNode,style:style)
@@ -891,15 +900,20 @@ final class MapFeeder: ObservableObject {
         return nil
     }
 
-    /// 样式18 专属：完整移植 S3-Gate M04（530×530 原生 0.42 m/px 45° 双截图 A7 楼块掩膜 → fmt 3 抗锯齿混色帧 → type14）。
-    private func maybePushMapfc(x: Double, y: Double, bearing: Double, force: Bool = false) {
+    /// 样式18 专属：完整移植 S3-Gate M04（530×530 原生 0.65 m/px 45° 双截图 A7 楼块掩膜 → fmt 3 抗锯齿混色帧 → type14）。
+    private func maybePushMapfc(x: Double, y: Double, bearing: Double, kmh: Int = 0, force: Bool = false) {
         let block = mfcGate(x: x, y: y, bearing: bearing, force: force)
         guard block == nil, let f = frame else { return }
         mfcLastTry = Date(); mfcBusy = true
         mfcAnchor = (x, y); mfcBearing = bearing
+        // 0.16.2.174：按车速前瞻 2.8s 提前布设锚点（如 60km/h 前移 46m），帧送达圆屏时车正好落在画面下方黄金位
+        let leadM = min(80.0, max(0.0, Double(kmh) / 3.6 * 2.8))
+        let rad = bearing * Double.pi / 180
+        let axLead = (x + sin(rad) * leadM).rounded()
+        let ayLead = (y + cos(rad) * leadM).rounded()
         let lat = LocationService.shared.location?.coordinate.latitude ?? 31.23
         let lon = LocationService.shared.location?.coordinate.longitude ?? 121.47
-        AmapCaptureHost.shared.captureM04(frame: f, ax: x, ay: y, bearing: bearing) { [weak self] res in
+        AmapCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing) { [weak self] res in
             guard let self else { return }
             switch res {
             case .failure(let err):
@@ -911,7 +925,7 @@ final class MapFeeder: ObservableObject {
                     guard let self else { return }
                     let meta = MapfcEncoder.Meta(
                         tok: 1, frame: f.id,
-                        xDm: Int32((x.rounded() * 10).rounded()), yDm: Int32((y.rounded() * 10).rounded()),
+                        xDm: Int32((axLead * 10).rounded()), yDm: Int32((ayLead * 10).rounded()),
                         lat: lat, lon: lon, bearing: shot.bearing,
                         mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                         route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av

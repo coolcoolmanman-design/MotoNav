@@ -128,8 +128,8 @@ void drawMapFrame() {
     t3dBlend = 1.0f;
   }
   const bool mfcHas = isMapfcStyle() && mfcUsableAt(cx, cy);
-  if (mfcHas) {                                         // musicA.188：样式18 M04 生效时对齐 0.55 m/px，退后台回退 2D 瓦片时恢复正常比例尺
-    viewScale = 1.0f / 0.55f;
+  if (mfcHas) {                                         // musicA.190：样式18 M04 生效时对齐 0.65 m/px，退后台回退 2D 瓦片时恢复正常比例尺
+    viewScale = 1.0f / 0.65f;
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
   float viewR = (CX + (MAP_PY - CX) + 30) / sc;
