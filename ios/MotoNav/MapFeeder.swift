@@ -863,50 +863,52 @@ final class MapFeeder: ObservableObject {
         return nil
     }
 
-    /// 样式18 专属：高德斜俯视出图 → MapfcEncoder 16 类语义 → type14 推给圆屏。
-    /// 复用 buildPersp 拿同一帧带侧面的透视截图（楼顶/墙明暗都在图里），不再另起相机。
+    /// 样式18 专属：完整移植 S3-Gate M04（530×530 原生 0.42 m/px 45° 双截图 A7 楼块掩膜 → fmt 3 抗锯齿混色帧 → type14）。
     private func maybePushMapfc(x: Double, y: Double, bearing: Double, force: Bool = false) {
         let block = mfcGate(x: x, y: y, bearing: bearing, force: force)
         guard block == nil, let f = frame else { return }
         mfcLastTry = Date(); mfcBusy = true
         mfcAnchor = (x, y); mfcBearing = bearing
-        worker.async { [weak self] in
+        let lat = LocationService.shared.location?.coordinate.latitude ?? 31.23
+        let lon = LocationService.shared.location?.coordinate.longitude ?? 121.47
+        AmapCaptureHost.shared.captureM04(frame: f, ax: x, ay: y, bearing: bearing) { [weak self] res in
             guard let self else { return }
-            var packet: Data?
-            var detail = ""
-            do {
-                // 复用现有斜俯视截图（type13 的同一帧），pitch 46° 带真实侧面
-                let built = try AmapSdkRaster.buildPersp(f, ax: x, ay: y, bearing: bearing, shouldCancel: { false })
-                let shot = built.shot
-                let lat = LocationService.shared.location?.coordinate.latitude ?? 31.23
-                let lon = LocationService.shared.location?.coordinate.longitude ?? 121.47
-                // shot 已经是 warpPersp 出来的屏幕透视图（不是高德原图），比例由 p3dScale 钉死，
-                // 所以每像素毫米直接取 AmapCaptureHost 的几何常量，不能再按 zoom 算。
-                let mm = AmapCaptureHost.perspMmPerOutPx
-                let meta = MapfcEncoder.Meta(
-                    tok: 1, frame: f.id,
-                    xDm: Int32((x * 10).rounded()), yDm: Int32((y * 10).rounded()),
-                    lat: lat, lon: lon, bearing: bearing,
-                    mmX: mm, mmY: mm, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
-                    route: false, w: shot.width, h: shot.height,
-                    au: AmapCaptureHost.perspCarOutX, av: AmapCaptureHost.perspCarOutY)
-                packet = MapfcEncoder.encode(pixels: shot.pixels, w: shot.width, h: shot.height, meta: meta)
-                detail = "\(shot.width)×\(shot.height) \(mm)mm/px z\(String(format: "%.1f", shot.zoom))"
-            } catch { detail = error.localizedDescription }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+            switch res {
+            case .failure(let err):
                 self.mfcBusy = false
-                guard let packet = packet else {
-                    self.status = "语义帧失败：\(detail)"
-                    MapPipelineTrace.event("mfc-failed", ["reason": detail])
-                    return
+                self.status = "M04 取图失败：\(err.localizedDescription)"
+                MapPipelineTrace.event("mfc-failed", ["reason": err.localizedDescription])
+            case .success(let shot):
+                self.worker.async { [weak self] in
+                    guard let self else { return }
+                    let meta = MapfcEncoder.Meta(
+                        tok: 1, frame: f.id,
+                        xDm: Int32((x * 10).rounded()), yDm: Int32((y * 10).rounded()),
+                        lat: lat, lon: lon, bearing: shot.bearing,
+                        mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
+                        route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av
+                    )
+                    let encoded = MapfcEncoder.encodeM04(
+                        plain: shot.plain, withBuildings: shot.withBuildings,
+                        w: shot.width, h: shot.height, meta: meta
+                    )
+                    let detail = "\(shot.width)×\(shot.height) \(shot.mmX)mm/px z\(String(format: "%.1f", shot.zoom))"
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.mfcBusy = false
+                        guard let encoded else {
+                            self.status = "M04 编码失败：\(detail)"
+                            MapPipelineTrace.event("mfc-failed", ["reason": "encode"])
+                            return
+                        }
+                        self.mfcBytes = encoded.data
+                        self.mfcId = (self.mfcId + 1) & 0xFF
+                        self.mfcAcked = false
+                        self.status = "M04 3D 帧 #\(self.mfcId)：\(encoded.data.count / 1024) KB，楼 \(encoded.bldCount) 栋，\(encoded.ncol) 色，\(detail)"
+                        MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": encoded.data.count, "blds": encoded.bldCount, "ncol": encoded.ncol])
+                        self.sendMapfc()
+                    }
                 }
-                self.mfcBytes = packet
-                self.mfcId = (self.mfcId + 1) & 0xFF
-                self.mfcAcked = false
-                self.status = "晨昏双景语义帧 #\(self.mfcId)：\(packet.count / 1024) KB，\(detail)"
-                MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": packet.count])
-                self.sendMapfc()
             }
         }
     }

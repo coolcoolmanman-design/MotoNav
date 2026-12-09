@@ -25,6 +25,7 @@ bool mapModeActive() {
   // 只要导航中且有图就必须画，否则底图没到、关了地图、丢 GPS 时会被连带藏掉。
   if (crossReady()) return true;
   if (p3dModeOn() && posAt != 0) return true;           // musicA.168：原生 3D 底图独立于瓦片开关，开着就画
+  if (isMapfcStyle() && posAt != 0) return true;        // musicA.187：样式18 S3-Gate M04 独立于旧瓦片开关，杜绝退回无小地图简易导航
   if (!mapOn || posAt == 0) return false;
   if (styleIdx() == ST_DRAGON) return true;
   if (rasterValid && rasterFrame == posFrame) return true;

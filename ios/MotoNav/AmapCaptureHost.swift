@@ -80,7 +80,7 @@ final class AmapCaptureHost: NSObject {
         guard pending == nil else { completion(.failure(MapProcessingError.invalid("高德截图正在处理上一块"))); return }
         // 3D 底图正在取图：同一张 MAMapView 不能同时改尺寸/复位相机，
         // 否则透视帧会变成空白，shotPersp 一直重试到超时。
-        guard perspPending == nil else { completion(.failure(MapProcessingError.invalid("高德正在取 3D 底图"))); return }
+        guard perspPending == nil, m04Pending == nil else { completion(.failure(MapProcessingError.invalid("高德正在取 3D 底图"))); return }
         do {
             let m = try ensureMap(size: CGFloat(AmapCapturePolicy.renderSize(for: n)))
             satelliteCapture=satellite
@@ -179,6 +179,7 @@ final class AmapCaptureHost: NSObject {
     }
     func cancel() {
         if perspPending != nil { finishPersp(.failure(MapProcessingError.cancelled)) }
+        if m04Pending != nil { finishM04(.failure(MapProcessingError.cancelled)) }
         finish(.failure(MapProcessingError.cancelled))
     }
 
@@ -424,6 +425,198 @@ final class AmapCaptureHost: NSObject {
         perspPending = nil; perspJob = nil; serial += 1
         timer?.invalidate(); timer = nil
         map?.isShowsBuildings = false
+        map?.renderringDisabled = true; map?.isAllowDecreaseFrame = true
+        done(result)
+    }
+
+    // MARK: - 完整移植 S3-Gate M04 原生 1:1 3D 语义双截图（A7：关楼/开楼同相机差分，零 warpPersp）
+
+    struct M04Shot {
+        let plain: [UInt32]
+        let withBuildings: [UInt32]
+        let width: Int, height: Int
+        let au: Int, av: Int
+        let mmX: Int, mmY: Int
+        let bearing: Double, pitch: Double, zoom: Double
+    }
+
+    private struct M04Job {
+        let id: Int
+        let frame: MapGeo.Frame
+        let ax: Double, ay: Double
+        let bearing: Double
+        var zoom: Double
+        var flipped: Bool
+        var plainPixels: [UInt32]?
+        var au: Int, av: Int
+        var mmX: Int, mmY: Int
+        var calibTries: Int
+    }
+
+    static let m04Side = 530                 // 466 + 2 * MARGIN(32)，与 S3-Gate FullColor.geo 一致
+    static let m04TargetMpp = 0.42           // S3-Gate M04/M05 固定 0.42 m/px（~zoom 17，高德立体楼块最清晰）
+    static let m04Tilt = 45.0                // S3-Gate M04/M05 固定 45° 倾角
+    private static var m04CachedZoom = 17.0
+    private var m04Job: M04Job?
+    private var m04Pending: ((Result<M04Shot, Error>) -> Void)?
+
+    func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
+                    completion: @escaping (Result<M04Shot, Error>) -> Void) {
+        precondition(Thread.isMainThread)
+        guard m04Pending == nil, perspPending == nil else {
+            completion(.failure(MapProcessingError.invalid("高德正在取上一帧 M04 底图")))
+            return
+        }
+        if pending != nil { finish(.failure(MapProcessingError.cancelled)) }
+        do {
+            let side = Self.m04Side
+            _ = try ensureMap(size: CGFloat(side))
+            guard let m = map else { throw MapProcessingError.invalid("高德底图未创建") }
+            satelliteCapture = false
+            m.mapType = .standard
+            m.isShowsLabels = false
+            m.isShowsIndoorMap = false
+            m.showsUserLocation = false
+            m.isShowTraffic = false
+            serial += 1
+            let job = M04Job(id: serial, frame: f, ax: ax.rounded(), ay: ay.rounded(),
+                             bearing: bearing, zoom: Self.m04CachedZoom, flipped: false,
+                             plainPixels: nil, au: side / 2, av: 307, mmX: 420, mmY: 420, calibTries: 0)
+            m04Pending = completion
+            m04Job = job
+            started = Date()
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 18, repeats: false) { [weak self] _ in
+                guard let self = self, self.m04Job?.id == job.id else { return }
+                self.finishM04(.failure(MapProcessingError.invalid("M04 双截图超时")))
+            }
+            applyM04Camera(job)
+        } catch {
+            m04Pending = nil; m04Job = nil
+            completion(.failure(error))
+        }
+    }
+
+    private func applyM04Camera(_ job: M04Job) {
+        guard m04Job?.id == job.id, let m = map else { return }
+        let rad = job.bearing * Double.pi / 180
+        let cx = job.ax + sin(rad) * 24.0
+        let cy = job.ay + cos(rad) * 24.0
+        m.isShowsBuildings = false
+        m.centerCoordinate = CLLocationCoordinate2D(latitude: job.frame.lat(cy), longitude: job.frame.lng(cx))
+        m.setZoomLevel(CGFloat(job.zoom), animated: false)
+        m.cameraDegree = CGFloat(Self.m04Tilt)
+        m.rotationDegree = Self.perspRotation(for: job.bearing)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.calibrateM04(job) }
+    }
+
+    private func m04ScreenPt(_ job: M04Job, forward: Double, lateral: Double) -> CGPoint? {
+        guard let m = map else { return nil }
+        let rad = job.bearing * Double.pi / 180
+        let north = forward * cos(rad) - lateral * sin(rad)
+        let east = forward * sin(rad) + lateral * cos(rad)
+        let coord = CLLocationCoordinate2D(latitude: job.frame.lat(job.ay + north), longitude: job.frame.lng(job.ax + east))
+        return m.convert(coord, toPointTo: m)
+    }
+
+    private func calibrateM04(_ job: M04Job) {
+        guard m04Job?.id == job.id, let m = map else { return }
+        m.cameraDegree = CGFloat(Self.m04Tilt)
+        m.rotationDegree = Self.perspRotation(for: job.bearing)
+        guard let carPt = m04ScreenPt(job, forward: 0, lateral: 0),
+              let ahead = m04ScreenPt(job, forward: 60, lateral: 0),
+              let right = m04ScreenPt(job, forward: 0, lateral: 50),
+              let left = m04ScreenPt(job, forward: 0, lateral: -50),
+              let fwd = m04ScreenPt(job, forward: 25, lateral: 0),
+              let back = m04ScreenPt(job, forward: -25, lateral: 0) else {
+            finishM04(.failure(MapProcessingError.invalid("M04 投影不可用")))
+            return
+        }
+        if !(ahead.y < carPt.y - 4 && right.x > carPt.x + 4) {
+            if !job.flipped {
+                Self.perspRotationSign = Self.perspRotationSign == 1 ? -1 : 1
+                var flipped = job; flipped.flipped = true; m04Job = flipped
+                m.rotationDegree = Self.perspRotation(for: job.bearing)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.calibrateM04(flipped) }
+                return
+            }
+            finishM04(.failure(MapProcessingError.invalid("M04 朝向标定失败")))
+            return
+        }
+        if Self.perspRotationSign == 0 { Self.perspRotationSign = -1 }
+
+        let dxPx = max(1.0, hypot(Double(right.x - left.x), Double(right.y - left.y)))
+        let dyPx = max(1.0, hypot(Double(fwd.x - back.x), Double(fwd.y - back.y)))
+        let mmX = Int((100_000.0 / dxPx).rounded())
+        let mmY = Int((50_000.0 / dyPx).rounded())
+        let err = Double(mmX) / (Self.m04TargetMpp * 1000.0)
+        if abs(err - 1.0) > 0.04 && job.calibTries < 3 {
+            var adj = job
+            let dz = log2(err)
+            adj.zoom = max(15.5, min(18.5, job.zoom + dz))
+            adj.calibTries += 1
+            Self.m04CachedZoom = adj.zoom
+            m04Job = adj
+            m.setZoomLevel(CGFloat(adj.zoom), animated: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.calibrateM04(adj) }
+            return
+        }
+        Self.m04CachedZoom = job.zoom
+        var ready = job
+        let side = Self.m04Side
+        ready.au = max(16, min(side - 16, Int(carPt.x.rounded())))
+        ready.av = max(16, min(side - 16, Int(carPt.y.rounded())))
+        ready.mmX = max(100, min(5000, mmX))
+        ready.mmY = max(100, min(5000, mmY))
+        m04Job = ready
+        shotM04(ready, buildings: false)
+    }
+
+    private func shotM04(_ job: M04Job, buildings: Bool) {
+        guard m04Job?.id == job.id, let m = map else { return }
+        guard UIApplication.shared.applicationState == .active else { cancel(); return }
+        m.takeSnapshot(in: m.bounds, timeoutInterval: 3) { [weak self] image, state in
+            DispatchQueue.main.async {
+                guard let self = self, var cur = self.m04Job, cur.id == job.id, self.m04Pending != nil else { return }
+                if Date().timeIntervalSince(self.started) > 14 {
+                    self.finishM04(.failure(MapProcessingError.invalid("M04 画面未就绪")))
+                    return
+                }
+                guard state == 1, let cg = image?.cgImage,
+                      let decoded = Self.decodePersp(cg),
+                      decoded.width == Self.m04Side, decoded.height == Self.m04Side else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.shotM04(job, buildings: buildings) }
+                    return
+                }
+                if !buildings {
+                    cur.plainPixels = decoded.pixels
+                    self.m04Job = cur
+                    m.isShowsBuildings = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in self?.shotM04(cur, buildings: true) }
+                    return
+                }
+                guard let plain = cur.plainPixels else {
+                    self.finishM04(.failure(MapProcessingError.invalid("M04 缺少无楼底图")))
+                    return
+                }
+                self.finishM04(.success(M04Shot(
+                    plain: plain, withBuildings: decoded.pixels,
+                    width: decoded.width, height: decoded.height,
+                    au: cur.au, av: cur.av, mmX: cur.mmX, mmY: cur.mmY,
+                    bearing: cur.bearing, pitch: Self.m04Tilt, zoom: Double(m.zoomLevel)
+                )))
+            }
+        }
+    }
+
+    private func finishM04(_ result: Result<M04Shot, Error>) {
+        guard let done = m04Pending else { return }
+        m04Pending = nil; m04Job = nil; serial += 1; timer?.invalidate(); timer = nil
+        if UIApplication.shared.applicationState == .active {
+            map?.isShowsBuildings = false
+            map?.cameraDegree = 0
+            map?.rotationDegree = 0
+        }
         map?.renderringDisabled = true; map?.isAllowDecreaseFrame = true
         done(result)
     }

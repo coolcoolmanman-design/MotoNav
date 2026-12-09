@@ -127,8 +127,8 @@ void drawMapFrame() {
     if (p3dHasFrame()) viewScale = p3dSc;
     t3dBlend = 1.0f;
   }
-  if (isMapfcStyle()) {                                 // musicA.185：样式18 与手机出图比例钉死（iPhone warpPersp 用 p3dScale=0.6），
-    viewScale = 0.6f;                                   // 否则 k=1000/(sc·mmx) 会随车速漂，语义帧被拉伸/缩小
+  if (isMapfcStyle()) {                                 // musicA.187：样式18 完整对齐 S3-Gate M04（0.42 m/px ≈ 2.381 px/m），
+    viewScale = 1.0f / 0.42f;                           // 实现 1:1 原生清晰像素，楼块与导航线逐像素对齐
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
   float viewR = (CX + (MAP_PY - CX) + 30) / sc;
