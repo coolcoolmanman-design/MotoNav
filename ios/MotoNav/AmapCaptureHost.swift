@@ -508,7 +508,7 @@ final class AmapCaptureHost: NSObject {
         m.setZoomLevel(CGFloat(job.zoom), animated: false)
         m.cameraDegree = CGFloat(Self.m04Tilt)
         m.rotationDegree = Self.perspRotation(for: job.bearing)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.calibrateM04(job) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.calibrateM04(job) }
     }
 
     private func m04ScreenPt(_ job: M04Job, forward: Double, lateral: Double) -> CGPoint? {
@@ -560,6 +560,11 @@ final class AmapCaptureHost: NSObject {
             m04Job = adj
             m.setZoomLevel(CGFloat(adj.zoom), animated: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.calibrateM04(adj) }
+            return
+        }
+        // 防止高德相机未就绪时测出异常 mmX（如 350 或 1100）导致画面突然放大/缩小
+        if mmX < 550 || mmX > 760 {
+            finishM04(.failure(MapProcessingError.invalid("M04 比例尺异常(\(mmX))，跳过本帧")))
             return
         }
         Self.m04CachedZoom = job.zoom

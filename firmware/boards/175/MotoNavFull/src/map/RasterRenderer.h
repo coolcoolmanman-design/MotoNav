@@ -230,11 +230,10 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isMapfcStyle()) {                                // musicA.189：有 2D 瓦片时先铺 2D 兜底，再把 M04 3D 帧盖上去，帧外/退后台零空白
-    if (rasterValid) {
+  if (isMapfcStyle()) {                                // musicA.191：前台有 M04 3D 帧时纯画 1:1 3D 帧（避免底层 2D 被 3× 放大透出）；退后台出界后以正常 2D 比例尺画天地图
+    if (!mfcDrawScreen(RM.fb, RM.cx, RM.cy, false) && rasterValid) {
       parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
     }
-    mfcDrawScreen(RM.fb, RM.cx, RM.cy, rasterValid);
   } else if (p3dModeOn()) {                            // musicA.168：原生 3D 底图开着，只画 P3D（无帧时铺底色）
     p3dDrawScreen(RM.fb);
   } else if (t3dActive) {                              // musicA.134 3D 鸟瞰（楼块只在非平滑位图里才有）

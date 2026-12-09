@@ -365,13 +365,12 @@ final class MapFeeder: ObservableObject {
         var hdg = bearing
         if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
         BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
-        // musicA.190：样式18 前台主跑 M04 3D 语义帧（带速度前瞻锚点），并在 BLE 空闲时静默预热一帧 2.4km 天地图 2D 底图；
-        // 这样无论是高速补帧边缘还是切到后台，2D 天地图路网都已在圆屏内存里零延迟接管，永不空白。
+        // musicA.191：样式18 前台主跑 M04 3D 语义帧，同时在后台线程预热 2.4km 天地图 2D 底图（纯 HTTP 不碰高德截图，BLE 优先级低于 M04）；
+        // 不再要求 mfcAcked && !mfcBusy 才预热，确保切后台前 2D 瓦片一定已在圆屏内存就绪。
         if Settings.shared.theme == 18 {
             if appActive {
                 maybePushMapfc(x: x, y: y, bearing: hdg, kmh: kmh)
-                if enabled, !Settings.shared.tdtKeyInUse.isEmpty, mfcAcked, mfcBytes != nil, !mfcBusy, !fetching,
-                   !BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId),
+                if enabled, !Settings.shared.tdtKeyInUse.isEmpty, !fetching,
                    (!haveChunk || hypot(x - chunkCx, y - chunkCy) > 600),
                    Date().timeIntervalSince(lastFetchFail) > 10 {
                     fetchChunk(f, x, y)
@@ -1083,7 +1082,8 @@ final class MapFeeder: ObservableObject {
         if !enabled { return "已关闭" }
         if Settings.shared.theme == 18 {
             if !appActive {
-                return chunkAcked ? "后台 2D 兜底中（切回前台恢复 3D 楼块）" : "后台暂停 3D 截图"
+                if Settings.shared.tdtKeyInUse.isEmpty { return "后台需填天地图 Key 显示 2D 兜底" }
+                return chunkAcked ? "后台 2D 天地图兜底中（回前台恢复 3D）" : "后台正在加载 2D 天地图…"
             }
             if mfcAcked && mfcBytes != nil { return "圆屏已收到 3D 地图" }
             if mfcBusy { return "正在生成 3D 地图" }
