@@ -121,9 +121,9 @@ final class MapFeeder: ObservableObject {
     private var mfcLastTry = Date.distantPast
     private var mfcAnchor: (x: Double, y: Double)?
     private var mfcBearing = Double.nan
-    static let mfcMinInterval: TimeInterval = 3
-    static let mfcMoveM = 20.0
-    static let mfcTurnDeg = 6.0
+    static let mfcMinInterval: TimeInterval = 2.0
+    static let mfcMoveM = 15.0
+    static let mfcTurnDeg = 5.0
 
     private var lastBearing: Double?
     private var requestSerial = 0
@@ -857,7 +857,7 @@ final class MapFeeder: ObservableObject {
         if mfcBusy { return "正在取图" }
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
-        if Date().timeIntervalSince(mfcLastTry) > 25 { return nil }   // 停车不动也要保活刷新，别让固件 60s 后判过期
+        if Date().timeIntervalSince(mfcLastTry) > 12 { return nil }   // 0.16.2.169：每 12s 保活刷新，远小于固件 90s 超时，杜绝地图消失
         if let a = mfcAnchor, hypot(x - a.x, y - a.y) < Self.mfcMoveM,
            !mfcBearing.isNaN, abs(bearing - mfcBearing) < Self.mfcTurnDeg { return "位移/转向不足" }
         return nil

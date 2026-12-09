@@ -1,0 +1,61 @@
+name: Build OptionB Dual-Mode Firmware (musicA.186)
+
+on:
+  push:
+    branches:
+      - mapfc-169
+    paths:
+      - firmware/boards/175/MotoNavFull/**
+      - .github/workflows/build-optionb-mapfc.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-optionb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install arduino-cli and ESP32 3.3.10 core
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR=/usr/local/bin sh
+          arduino-cli config init --overwrite
+          arduino-cli config set network.connection_timeout 600s
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          for i in 1 2 3; do
+            arduino-cli core update-index && break || sleep 10
+          done
+          for i in 1 2 3; do
+            arduino-cli core install esp32:esp32@3.3.10 && break || sleep 15
+          done
+
+      - name: Compile MotoNavFull OptionB (musicA.186)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/optb_build /tmp/optb_out /tmp/optb_dist
+          FQBN='esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=opi,CDCOnBoot=cdc'
+          arduino-cli compile --jobs 4 \
+            --libraries "$PWD/firmware/libraries" \
+            --build-path /tmp/optb_build \
+            --fqbn "$FQBN" \
+            --build-property 'compiler.c.elf.extra_flags=-Wl,--wrap=xTaskCreatePinnedToCore' \
+            --build-property 'upload.maximum_size=4194304' \
+            --output-dir /tmp/optb_out \
+            "$PWD/firmware/boards/175/MotoNavFull"
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-OptionB-esp32s3-0x10000-musicA.186.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-OptionB-firmware-source-musicA.186.tar.gz MotoNavFull)
+          ls -lh /tmp/optb_dist
+          sha256sum /tmp/optb_dist/*
+
+      - name: Upload OptionB firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: optionb-firmware-musicA186
+          path: /tmp/optb_dist/*
+          retention-days: 14

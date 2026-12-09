@@ -142,27 +142,39 @@ enum MapfcEncoder {
             roofLum[i] = lum(px)
         }
         // 2) 楼块：认出的建筑像素，按相对楼顶亮度分 顶/亮墙/中墙/暗墙
-        //    用连通块第 90 百分位亮度作楼顶基准；简化为局部最亮近邻（避免大数组排序开销）。
-        for y in 1..<(h - 1) {
-            for x in 1..<(w - 1) {
+        //    0.16.2.169：扩大楼顶基准搜索窗到半径 3（7×7），避免大片背光侧墙中部被误判成楼顶碎点。
+        for y in 0..<h {
+            let y0 = max(0, y - 3), y1 = min(h - 1, y + 3)
+            for x in 0..<w {
                 let i = y * w + x
                 guard marked(pixels[i]), roofLum[i] > 0 else { continue }   // 雾色 roofLum 已置 0，天然排除
                 var peak = roofLum[i]
-                for dy in -1...1 { for dx in -1...1 {
-                    let o = (y + dy) * w + (x + dx)
-                    if marked(pixels[o]), roofLum[o] > 0 { peak = max(peak, roofLum[o]) }
-                } }
+                let x0 = max(0, x - 3), x1 = min(w - 1, x + 3)
+                for ny in y0...y1 {
+                    let row = ny * w
+                    for nx in x0...x1 {
+                        let o = row + nx
+                        if marked(pixels[o]), roofLum[o] > 0 {
+                            let l = roofLum[o]
+                            if l > peak { peak = l }
+                        }
+                    }
+                }
                 let roof = max(1, peak)
                 let ratio = 1.0 - Float(roofLum[i]) / Float(roof)
                 let dark: UInt8 = ratio < 0.04 ? 0 : UInt8(max(0.35, min(1, ratio / 0.15)) * 255)
                 let c: Cls
                 if dark == 0 { c = pinkish(pixels[i]) ? .roofSp : .roof }
-                else if dark < 160 { c = .sideLit }
-                else if dark < 224 { c = .sideMid }
+                else if dark < 150 { c = .sideLit }
+                else if dark < 215 { c = .sideMid }
                 else { c = .sideDark }
                 cls[i] = c.rawValue
             }
         }
+        // 2.5) 0.16.2.169 去白点两步滤波（根治建筑边缘抗锯齿像素被误分为白色道路导致的雪花白点）：
+        //   Pass A：若某道路/路边像素的 8 邻域中有 ≥3 个建筑像素且道路像素 ≤2 个，说明是建筑抗锯齿边，统一改归 bldEdge；
+        //   Pass B：3×3 众数去噪，吞并 1px 孤立椒盐杂点，同时提高 deflate 压缩率。
+        cleanBuildingEdgesAndDespeckle(&cls, w: w, h: h)
         // 3) 分块 4bit 排布
         let packed = pack4(cls, w: w, h: h)
         // 4) raw deflate
@@ -182,6 +194,71 @@ enum MapfcEncoder {
         u16(16); u16(0)     // ncol=16 类，保留 2 字节
         out.append(z)
         return out
+    }
+
+    /// 两步去白点：先将紧贴建筑的伪道路抗锯齿边改归 bldEdge，再做 3×3 孤立像素众数滤波。
+    private static func cleanBuildingEdgesAndDespeckle(_ cls: inout [UInt8], w: Int, h: Int) {
+        guard w >= 3, h >= 3 else { return }
+        let roadMin = Cls.roadMinor.rawValue, roadEd = Cls.roadEdge.rawValue
+        let bldMin = Cls.roof.rawValue, bldMax = Cls.sideDark.rawValue
+        let bldEd = Cls.bldEdge.rawValue
+
+        // Pass A: 抗锯齿伪白边 → bldEdge
+        var passA = cls
+        for y in 1..<(h - 1) {
+            let row = y * w
+            for x in 1..<(w - 1) {
+                let i = row + x
+                let c = cls[i]
+                guard c >= roadMin && c <= roadEd else { continue }
+                var bldCnt = 0
+                var roadCnt = 0
+                for dy in -1...1 {
+                    let r = (y + dy) * w
+                    for dx in -1...1 {
+                        if dx == 0 && dy == 0 { continue }
+                        let nc = cls[r + x + dx]
+                        if nc >= bldMin && nc <= bldMax { bldCnt += 1 }
+                        else if nc >= roadMin && nc <= roadEd { roadCnt += 1 }
+                    }
+                }
+                if bldCnt >= 3 && roadCnt <= 2 {
+                    passA[i] = bldEd
+                }
+            }
+        }
+
+        // Pass B: 3×3 孤立点众数去噪（保留路线像素不被吞掉）
+        let routeMin = Cls.route.rawValue
+        var passB = passA
+        var hist = [Int](repeating: 0, count: 16)
+        for y in 1..<(h - 1) {
+            let row = y * w
+            for x in 1..<(w - 1) {
+                let i = row + x
+                let c = passA[i]
+                if c >= routeMin { continue }
+                for k in 0..<16 { hist[k] = 0 }
+                var same = 0
+                for dy in -1...1 {
+                    let r = (y + dy) * w
+                    for dx in -1...1 {
+                        if dx == 0 && dy == 0 { continue }
+                        let nc = Int(passA[r + x + dx] & 15)
+                        hist[nc] += 1
+                        if nc == Int(c) { same += 1 }
+                    }
+                }
+                if same <= 1 {
+                    var bestC = Int(c), bestN = 0
+                    for k in 0..<16 {
+                        if hist[k] > bestN { bestN = hist[k]; bestC = k }
+                    }
+                    if bestN >= 5 { passB[i] = UInt8(bestC) }
+                }
+            }
+        }
+        cls = passB
     }
 
     /// 16×16 分块顺序；第 k 个像素在 k/2 字节，偶像素低 4 位（同固件 mapfc_tile_off）
