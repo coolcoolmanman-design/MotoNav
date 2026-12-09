@@ -1,5 +1,4 @@
 import Foundation
-import Compression
 
 /// musicA.185 样式18「晨昏双景」m04 语义帧编码器（bulk type 14）。
 /// 参照 S3-Gate FullColor.kt：把高德斜俯视截图逐像素分类成 16 类语义（楼顶/侧墙明暗/道路/绿地/路线…），
@@ -204,31 +203,31 @@ enum MapfcEncoder {
         return vb * w + ub * bh + (v & 15) * tw + (u & 15)
     }
 
+    /// raw deflate（RFC1951，无 zlib 头）→ 固件 tinfl 直接解。
+    /// 与 BadgePacket.zlibForFirmware 的实测一致：`compressed(using: .zlib)` 给出的是裸 deflate 载荷，
+    /// 那边是自己手动补 0x78 9C + adler32 才变成 zlib。失败时退回 stored 块（仍是合法 deflate）。
     private static func deflateRaw(_ data: [UInt8]) -> Data? {
-        var out = Data()
-        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 64 * 1024)
-        defer { buf.deallocate() }
-        var stream = compression_stream()
-        let st = compression_stream_init(&stream, COMPRESSION_STREAM_ENCODE, COMPRESSION_DEFLATE)
-        guard st == COMPRESSION_STATUS_OK else { return nil }
-        defer { compression_stream_destroy(&stream) }
-        // COMPRESSION_DEFLATE 输出 raw deflate（无 zlib 头），与 m04 Deflater(9,true) / 固件 tinfl raw 模式一致。
-        // 输入是一次性全部给入的静态数组，用 withUnsafeBufferPointer 只读映射即可。
-        let ok: Bool = data.withUnsafeBufferPointer { ib in
-            stream.src_ptr = ib.baseAddress!
-            stream.src_size = data.count
-            stream.dst_ptr = buf
-            stream.dst_size = 64 * 1024
-            while true {
-                let s = compression_stream_process(&stream, COMPRESSION_STREAM_FINALIZE)
-                let produced = 64 * 1024 - stream.dst_size
-                if produced > 0 { out.append(buf, count: produced) }
-                if s == COMPRESSION_STATUS_END { return true }
-                if s != COMPRESSION_STATUS_OK { return false }
-                stream.dst_ptr = buf
-                stream.dst_size = 64 * 1024
-            }
+        if !data.isEmpty, let d = try? (Data(data) as NSData).compressed(using: .zlib) as Data, !d.isEmpty {
+            return d
         }
-        return ok ? out : nil
+        return Data(storeBlocks(data))
+    }
+
+    /// 不压缩的 deflate stored 块（BTYPE=00），保证任何情况下都能解出来。
+    private static func storeBlocks(_ raw: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        var offset = 0
+        let n = raw.count
+        if n == 0 { return [0x01, 0x00, 0x00, 0xFF, 0xFF] }
+        while offset < n {
+            let chunk = min(65535, n - offset)
+            let last = offset + chunk >= n
+            out.append(last ? 0x01 : 0x00)
+            out.append(UInt8(chunk & 0xFF)); out.append(UInt8((chunk >> 8) & 0xFF))
+            out.append(UInt8(~chunk & 0xFF)); out.append(UInt8((~chunk >> 8) & 0xFF))
+            out.append(contentsOf: raw[offset..<(offset + chunk)])
+            offset += chunk
+        }
+        return out
     }
 }
