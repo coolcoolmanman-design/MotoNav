@@ -33,6 +33,7 @@ jobs:
           for i in 1 2 3; do
             arduino-cli core install esp32:esp32@3.3.10 && break || sleep 15
           done
+          arduino-cli lib install "JPEGDEC"
 
       - name: Compile MotoNavFull OptionB (musicA.186)
         shell: bash
