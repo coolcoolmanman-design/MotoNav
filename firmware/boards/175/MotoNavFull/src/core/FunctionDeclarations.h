@@ -145,6 +145,7 @@ void parseViceGeometry(const uint8_t *p, uint32_t len, uint32_t pos, int bw, int
 void prepareVicePalette(const uint16_t *pal);
 void parseRasterLegacy(const uint8_t *p, uint32_t len);
 bool parseRaster(const uint8_t *p, uint32_t len);
+void mfcInitBufs();
 void parseCover(const uint8_t *p, uint32_t len);
 void parseBadge(const uint8_t *p, uint32_t len);
 void parseCsp(const uint8_t *p, uint32_t len);   // musicA.50 中央自定义精灵 bulk type 11

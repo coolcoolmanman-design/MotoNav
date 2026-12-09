@@ -18,7 +18,7 @@ static void *mfcAlloc(size_t n) { return ps_malloc(n); }
 static void mfcFree(void *p) { free(p); }
 
 // 开机时预分配双帧 PSRAM 缓冲（与 mapInit 同阶段），运行期原地解压缩+指针交换，彻底杜绝运行期 PSRAM 不足/碎片导致 [MFC] store fail。
-static void mfcInitBufs() {
+void mfcInitBufs() {
   if (!mfcCur.px) {
     mfcCur.px = (uint8_t *)ps_malloc(MAPFC_MAX_PX);
     mfcCur.cap = mfcCur.px ? MAPFC_MAX_PX : 0;
