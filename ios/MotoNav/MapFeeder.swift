@@ -121,9 +121,9 @@ final class MapFeeder: ObservableObject {
     private var mfcLastTry = Date.distantPast
     private var mfcAnchor: (x: Double, y: Double)?
     private var mfcBearing = Double.nan
-    static let mfcMinInterval: TimeInterval = 2.0
-    static let mfcMoveM = 15.0
-    static let mfcTurnDeg = 5.0
+    static let mfcMinInterval: TimeInterval = 1.5
+    static let mfcMoveM = 35.0
+    static let mfcTurnDeg = 10.0
 
     private var lastBearing: Double?
     private var requestSerial = 0
@@ -146,8 +146,10 @@ final class MapFeeder: ObservableObject {
     /// 0.16.2.135：样式 15/16 用高德源时，锁屏/后台取不到截图 → 固件瓦片过期后地图整块消失。
     /// 这类主题在后台改走天地图 HTTP 底图（无楼块），回前台再恢复高德截图 + 建筑轮廓。
     private var lockscreenHttpFallback: Bool {
-        guard Settings.shared.mapSource == Self.SRC_AMAP, !appActive, !satMode else { return false }
+        guard !appActive, !satMode else { return false }
         let t = Settings.shared.theme
+        if t == 18 { return !Settings.shared.tdtKeyInUse.isEmpty }
+        guard Settings.shared.mapSource == Self.SRC_AMAP else { return false }
         return (t == 15 || t == 16 || t == 17) && !Settings.shared.tdtKeyInUse.isEmpty
     }
     private var appActive: Bool { renderingAvailable && UIApplication.shared.applicationState == .active }
@@ -292,7 +294,7 @@ final class MapFeeder: ObservableObject {
         guard coords.count >= 2 else { return }
         preparedKey = key; preparedCoords = coords
         let f = ensureFrame(lat: coords[0].lat, lng: coords[0].lng), src = Settings.shared.mapSource
-        guard enabled, !satMode, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
+        guard enabled, !satMode, Settings.shared.theme != 18, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
         var hasher = Hasher()
         for c in coords { hasher.combine(c.lat); hasher.combine(c.lng) }
         let identity = "\(key)|\(hasher.finalize())|\(src)|\(buildingMode)"
@@ -352,9 +354,20 @@ final class MapFeeder: ObservableObject {
         var hdg = bearing
         if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
         BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
-        // musicA.185：样式18 专属 m04 语义帧推送（与瓦片/P3D 独立）
-        if Settings.shared.theme == 18, UIApplication.shared.applicationState == .active {
-            maybePushMapfc(x: x, y: y, bearing: hdg)
+        // musicA.188：样式18 前台独占 M04 3D 语义帧通道（跳过旧 2D 瓦片下载/发送，避免抢占 BLE 与高德截图导致地图消失/卡在“等圆屏收”）；
+        // 退到后台无法 GPU 截图时，若已填天地图 Key 则自动走 HTTP 2D 瓦片兜底保底图不断。
+        if Settings.shared.theme == 18 {
+            if appActive {
+                maybePushMapfc(x: x, y: y, bearing: hdg)
+                if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
+                checkResend()
+                return
+            }
+            if !lockscreenHttpFallback {
+                if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
+                checkResend()
+                return
+            }
         }
         if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
         // P3D 与瓦片（小地图）开关独立：瓦片关着也要推 P3D
@@ -1044,6 +1057,15 @@ final class MapFeeder: ObservableObject {
     /// iOS v0.6 首页用的一句话状态
     var shortStatus: String {
         if !enabled { return "已关闭" }
+        if Settings.shared.theme == 18 {
+            if !appActive {
+                return chunkAcked ? "后台 2D 兜底中（切回前台恢复 3D 楼块）" : "后台暂停 3D 截图"
+            }
+            if mfcAcked && mfcBytes != nil { return "圆屏已收到 3D 地图" }
+            if mfcBusy { return "正在生成 3D 地图" }
+            if mfcBytes != nil { return "正在传输 3D 地图" }
+            return "导航时自动生成 3D 地图"
+        }
         if chunkAcked { return "圆屏已收到地图" }
         if status.hasPrefix("地图下载失败") { return "下载失败，稍后自动重试" }
         if status.hasPrefix("正在下载") { return "正在下载" }

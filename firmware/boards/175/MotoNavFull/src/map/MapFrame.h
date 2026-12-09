@@ -127,14 +127,15 @@ void drawMapFrame() {
     if (p3dHasFrame()) viewScale = p3dSc;
     t3dBlend = 1.0f;
   }
-  if (isMapfcStyle()) {                                 // musicA.187：样式18 完整对齐 S3-Gate M04（0.42 m/px ≈ 2.381 px/m），
-    viewScale = 1.0f / 0.42f;                           // 实现 1:1 原生清晰像素，楼块与导航线逐像素对齐
+  const bool mfcHas = isMapfcStyle() && mfcUsableAt(cx, cy);
+  if (mfcHas) {                                         // musicA.188：样式18 M04 生效时对齐 0.55 m/px，退后台回退 2D 瓦片时恢复正常比例尺
+    viewScale = 1.0f / 0.55f;
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
   float viewR = (CX + (MAP_PY - CX) + 30) / sc;
   if (t3dActive) viewR *= 1.9f;                         // musicA.134 透视能看到更远，路线/路网剔除半径放大
 
-  float wk = sc / 0.6f;
+  float wk = mfcHas ? 1.15f : (sc / 0.6f);              // musicA.188：样式18 锁路线粗细（15px 描边 / 10px 内芯），不再按 sc 放大成 52px 粗条
   profT = micros();
   // 先铺主题陆地，避免瓦片外/未写像素残留纯黑弧（平切上方发黑）。
   // musicA.138：3D 鸟瞰且有位图时，背景由 rasterRows3D 在逐行遍历里一次写完（同为 T3D_FILL），

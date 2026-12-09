@@ -230,8 +230,10 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isMapfcStyle()) {                                // musicA.185：样式18「晨昏双景」m04 语义帧
-    mfcDrawScreen(RM.fb);                              // 底色已由 MapFrame 铺过（C_BLOCK）；帧外圆内用地面色补
+  if (isMapfcStyle()) {                                // musicA.188：样式18 M04 3D 语义帧优先；退后台出界时无缝回退 2D 瓦片防空白
+    if (!mfcDrawScreen(RM.fb, RM.cx, RM.cy) && rasterValid) {
+      parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
+    }
   } else if (p3dModeOn()) {                            // musicA.168：原生 3D 底图开着，只画 P3D（无帧时铺底色）
     p3dDrawScreen(RM.fb);
   } else if (t3dActive) {                              // musicA.134 3D 鸟瞰（楼块只在非平滑位图里才有）

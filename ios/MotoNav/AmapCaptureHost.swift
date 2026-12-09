@@ -454,9 +454,9 @@ final class AmapCaptureHost: NSObject {
     }
 
     static let m04Side = 530                 // 466 + 2 * MARGIN(32)，与 S3-Gate FullColor.geo 一致
-    static let m04TargetMpp = 0.42           // S3-Gate M04/M05 固定 0.42 m/px（~zoom 17，高德立体楼块最清晰）
+    static let m04TargetMpp = 0.55           // 0.55 m/px（291m×291m 覆盖，60km/h 前视 >12s 且楼块清晰不抖动）
     static let m04Tilt = 45.0                // S3-Gate M04/M05 固定 45° 倾角
-    private static var m04CachedZoom = 17.0
+    private static var m04CachedZoom = 16.6
     private var m04Job: M04Job?
     private var m04Pending: ((Result<M04Shot, Error>) -> Void)?
 
@@ -500,14 +500,15 @@ final class AmapCaptureHost: NSObject {
     private func applyM04Camera(_ job: M04Job) {
         guard m04Job?.id == job.id, let m = map else { return }
         let rad = job.bearing * Double.pi / 180
-        let cx = job.ax + sin(rad) * 24.0
-        let cy = job.ay + cos(rad) * 24.0
+        // 相机中心前移 60m（车位落在画面下方 av≈370），让车前多出 ~205m 前视余量，高速行驶不跑出上沿
+        let cx = job.ax + sin(rad) * 60.0
+        let cy = job.ay + cos(rad) * 60.0
         m.isShowsBuildings = false
         m.centerCoordinate = CLLocationCoordinate2D(latitude: job.frame.lat(cy), longitude: job.frame.lng(cx))
         m.setZoomLevel(CGFloat(job.zoom), animated: false)
         m.cameraDegree = CGFloat(Self.m04Tilt)
         m.rotationDegree = Self.perspRotation(for: job.bearing)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.calibrateM04(job) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.calibrateM04(job) }
     }
 
     private func m04ScreenPt(_ job: M04Job, forward: Double, lateral: Double) -> CGPoint? {
@@ -550,7 +551,7 @@ final class AmapCaptureHost: NSObject {
         let mmX = Int((100_000.0 / dxPx).rounded())
         let mmY = Int((50_000.0 / dyPx).rounded())
         let err = Double(mmX) / (Self.m04TargetMpp * 1000.0)
-        if abs(err - 1.0) > 0.04 && job.calibTries < 3 {
+        if abs(err - 1.0) > 0.015 && job.calibTries < 3 {
             var adj = job
             let dz = log2(err)
             adj.zoom = max(15.5, min(18.5, job.zoom + dz))
@@ -619,7 +620,7 @@ final class AmapCaptureHost: NSObject {
                     cur.plainPixels = pixels
                     self.m04Job = cur
                     m.isShowsBuildings = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in self?.shotM04(cur, buildings: true) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in self?.shotM04(cur, buildings: true) }
                     return
                 }
                 guard let plain = cur.plainPixels else {

@@ -35,14 +35,17 @@ bool parseMapfc(const uint8_t *p, uint32_t len) {
   return true;
 }
 
-// 语义帧现在能不能画：有帧、样式对、新鲜（<90s，配 iOS 12s 保活）、车还在 800m 范围内。
-static bool mfcUsable() {
+// 语义帧现在能不能画：有帧、样式对、新鲜（<90s）、车还在当前帧像素范围内（超界时允许自动回退 2D 后台瓦片）。
+static bool mfcUsableAt(float cx, float cy) {
   if (!mfcCur.have || !isMapfcStyle()) return false;
   if (millis() - mfcAt > 90000UL) return false;
-  float dE = posX - mfcCur.h.x_dm / 10.0f, dN = posY - mfcCur.h.y_dm / 10.0f;
-  if (fabsf(dE) > 800 || fabsf(dN) > 800) return false;
+  mapfc_xf_t xf;
+  mapfc_xform(&mfcCur.h, cx, cy, 0, &xf);
+  if (xf.cu < -16.0f || xf.cu >= (float)mfcCur.h.w + 16.0f ||
+      xf.cv < -16.0f || xf.cv >= (float)mfcCur.h.h + 16.0f) return false;
   return true;
 }
+static bool mfcUsable() { return mfcUsableAt(posX, posY); }
 
 // 严格采用 S3-Gate M04（moto_darkmap.c 夜）与 M05（moto_lightmap.c 昼）原版配色，展开 16 类 / 256 混色 RGB565 表。
 static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cacheKey) {
@@ -96,21 +99,20 @@ static inline uint8_t mfcSampleIdx(const mapfc_t *f, int u, int v) {
   return mapfc_idx(f, off);
 }
 
-// 仿射采样：严格照搬 S3-Gate uk_map.c（mfcCur 主采样 + 越界自动从 mfcOld 补边，彻底消除空白闪断）。
-void __attribute__((optimize("O3"))) mfcDrawScreen(uint16_t *fb) {
-  if (!mfcUsable()) return;
+// 仿射采样：严格照搬 S3-Gate uk_map.c（使用平滑插值后的 cx/cy，消除 1Hz 步进抖动；mfcCur 主采样 + 越界 mfcOld 补边）。
+bool __attribute__((optimize("O3"))) mfcDrawScreen(uint16_t *fb, float cx, float cy) {
+  if (!mfcUsableAt(cx, cy)) return false;
   mfcBuildPalFor(&mfcCur, mfcPalCur, &mfcPalKeyCur);
-  const bool hasOld = mfcOld.have && mfcOld.px && (millis() - mfcOld.t_ms < 20000UL);
+  const bool hasOld = mfcOld.have && mfcOld.px && (millis() - mfcOld.t_ms < 25000UL);
   if (hasOld) mfcBuildPalFor(&mfcOld, mfcPalOld, &mfcPalKeyOld);
 
   const mapfc_head_t *h = &mfcCur.h;
-  const float D = 3.14159265f / 180.0f;
   float k = 1000.0f / (viewScale * (float)h->mmx);
   if (k < 0.45f) k = 0.45f;
   if (k > 2.2f) k = 2.2f;
 
   mapfc_xf_t xf;
-  mapfc_xform_k(h, posX, posY, viewHdg, k, &xf);
+  mapfc_xform_k(h, cx, cy, viewHdg, k, &xf);
   int32_t fix = (int32_t)lroundf(xf.cs * 65536.0f), fiy = (int32_t)lroundf(xf.sn * 65536.0f);
 
   mapfc_xf_t oxf = {0};
@@ -119,7 +121,7 @@ void __attribute__((optimize("O3"))) mfcDrawScreen(uint16_t *fb) {
     float ok = 1000.0f / (viewScale * (float)mfcOld.h.mmx);
     if (ok < 0.45f) ok = 0.45f;
     if (ok > 2.2f) ok = 2.2f;
-    mapfc_xform_k(&mfcOld.h, posX, posY, viewHdg, ok, &oxf);
+    mapfc_xform_k(&mfcOld.h, cx, cy, viewHdg, ok, &oxf);
     ofix = (int32_t)lroundf(oxf.cs * 65536.0f);
     ofiy = (int32_t)lroundf(oxf.sn * 65536.0f);
   }
@@ -153,4 +155,5 @@ void __attribute__((optimize("O3"))) mfcDrawScreen(uint16_t *fb) {
       row[x] = color;
     }
   }
+  return true;
 }
