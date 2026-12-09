@@ -230,10 +230,11 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isMapfcStyle()) {                                // musicA.188：样式18 M04 3D 语义帧优先；退后台出界时无缝回退 2D 瓦片防空白
-    if (!mfcDrawScreen(RM.fb, RM.cx, RM.cy) && rasterValid) {
+  if (isMapfcStyle()) {                                // musicA.189：有 2D 瓦片时先铺 2D 兜底，再把 M04 3D 帧盖上去，帧外/退后台零空白
+    if (rasterValid) {
       parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
     }
+    mfcDrawScreen(RM.fb, RM.cx, RM.cy, rasterValid);
   } else if (p3dModeOn()) {                            // musicA.168：原生 3D 底图开着，只画 P3D（无帧时铺底色）
     p3dDrawScreen(RM.fb);
   } else if (t3dActive) {                              // musicA.134 3D 鸟瞰（楼块只在非平滑位图里才有）

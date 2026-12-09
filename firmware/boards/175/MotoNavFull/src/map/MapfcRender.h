@@ -35,10 +35,12 @@ bool parseMapfc(const uint8_t *p, uint32_t len) {
   return true;
 }
 
-// 语义帧现在能不能画：有帧、样式对、新鲜（<90s）、车还在当前帧像素范围内（超界时允许自动回退 2D 后台瓦片）。
+// 语义帧现在能不能画：有帧、样式对、新鲜（退后台超过 15s 且有 2D 瓦片时主动让位给 2D 瓦片；否则 90s 内保持）、车还在当前帧范围内。
 static bool mfcUsableAt(float cx, float cy) {
   if (!mfcCur.have || !isMapfcStyle()) return false;
-  if (millis() - mfcAt > 90000UL) return false;
+  unsigned long age = millis() - mfcAt;
+  if (age > 90000UL) return false;
+  if (rasterValid && age > 15000UL) return false;
   mapfc_xf_t xf;
   mapfc_xform(&mfcCur.h, cx, cy, 0, &xf);
   if (xf.cu < -16.0f || xf.cu >= (float)mfcCur.h.w + 16.0f ||
@@ -99,8 +101,8 @@ static inline uint8_t mfcSampleIdx(const mapfc_t *f, int u, int v) {
   return mapfc_idx(f, off);
 }
 
-// 仿射采样：严格照搬 S3-Gate uk_map.c（使用平滑插值后的 cx/cy，消除 1Hz 步进抖动；mfcCur 主采样 + 越界 mfcOld 补边）。
-bool __attribute__((optimize("O3"))) mfcDrawScreen(uint16_t *fb, float cx, float cy) {
+// 仿射采样：严格照搬 S3-Gate uk_map.c（平滑 cx/cy + 双帧补边；若底层已铺 2D 瓦片则帧外透出 2D 路网不盖灰雾）。
+bool __attribute__((optimize("O3"))) mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   if (!mfcUsableAt(cx, cy)) return false;
   mfcBuildPalFor(&mfcCur, mfcPalCur, &mfcPalKeyCur);
   const bool hasOld = mfcOld.have && mfcOld.px && (millis() - mfcOld.t_ms < 25000UL);
@@ -143,16 +145,18 @@ bool __attribute__((optimize("O3"))) mfcDrawScreen(uint16_t *fb, float cx, float
     uint16_t *row = fb + y * LCD_WIDTH;
     for (int x = xa; x <= xb; x++, u += fix, v += fiy, ou += ofix, ov += ofiy) {
       int ui = u >> 16, vi = v >> 16;
-      uint16_t color = fogC;
       if ((uint32_t)ui < W && (uint32_t)vi < H) {
-        color = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+        row[x] = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
       } else if (hasOld) {
         int oui = ou >> 16, ovi = ov >> 16;
         if ((uint32_t)oui < OW && (uint32_t)ovi < OH) {
-          color = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+          row[x] = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+        } else if (!hasBg2D) {
+          row[x] = fogC;
         }
+      } else if (!hasBg2D) {
+        row[x] = fogC;
       }
-      row[x] = color;
     }
   }
   return true;

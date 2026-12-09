@@ -160,7 +160,7 @@ enum MapfcEncoder {
 
     // MARK: - S3-Gate FullColor.Mix + ClassifyMix + paintMix + mixTable（fmt 3）
 
-    private static let mixQ = 16
+    private static let mixQ = 4
     private static func mixPure(_ c: Int) -> Int { c | (c << 4) }
     private static func mixOf(_ a: Int, _ b: Int, _ q: Int) -> Int {
         if a == b || q <= 0 { return mixPure(a) }
@@ -308,8 +308,8 @@ enum MapfcEncoder {
                 if y > 0 { let o = baseCls[i - w]; if o != c { diffCls = o; diffCnt += 1 } }
                 if y + 1 < h { let o = baseCls[i + w]; if o != c { diffCls = o; diffCnt += 1 } }
                 if diffCls >= 0 && diffCnt > 0 {
-                    // 按 4 邻域异类数量柔和抗锯齿（q = 2 / 4 / 6 / 8）
-                    mix[i] = mixOf(c, diffCls, min(mixQ / 2, diffCnt * 2))
+                    // 按 4 邻域异类数量柔和抗锯齿（25% / 50%）
+                    mix[i] = mixOf(c, diffCls, min(mixQ / 2, diffCnt))
                 } else {
                     mix[i] = mixPure(c)
                 }

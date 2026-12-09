@@ -220,6 +220,11 @@ final class MapFeeder: ObservableObject {
                 workToken.cancel(); requestSerial += 1; fetching = false
             }
             offlineMaps?.suspendCapture()
+            // 0.16.2.173：样式18 切后台立刻拉取一帧天地图 HTTP 2D 瓦片兜底，避免等下次定位或变空白
+            if Settings.shared.theme == 18, lockscreenHttpFallback, let f = frame, let p = pose, !fetching {
+                lastFetchFail = .distantPast
+                fetchChunk(f, p.x, p.y)
+            }
             MapPipelineTrace.event("rendering-paused",["satMode":satMode,"tdt":Settings.shared.mapSource==Self.SRC_TDT,"buildings":buildingMode])
         } else {
             // 回前台：清失败退避，立刻补齐缺口建筑包（锁屏期间只缓存了底图）。
@@ -228,7 +233,10 @@ final class MapFeeder: ObservableObject {
             lastRoofUpgradeProbe = .distantPast
             offlineMaps?.resumeForegroundCatchUp()
             tryUpgradeBuildings()
-            if buildingMode, let f = frame, let p = pose, !chunkBuildingsComplete, !fetching {
+            if Settings.shared.theme == 18, let p = pose {
+                mfcLastTry = .distantPast
+                maybePushMapfc(x: p.x, y: p.y, bearing: lastBearing ?? 0, force: true)
+            } else if buildingMode, let f = frame, let p = pose, !chunkBuildingsComplete, !fetching {
                 fetchChunk(f, p.x, p.y)
             }
             MapPipelineTrace.event("rendering-resumed", ["buildings": buildingMode, "chunkComplete": chunkBuildingsComplete])
@@ -873,9 +881,11 @@ final class MapFeeder: ObservableObject {
         guard BleLink.shared.isReady else { return "BLE 未就绪" }
         guard UIApplication.shared.applicationState == .active else { return "后台不取图" }
         if mfcBusy { return "正在取图" }
+        // 0.16.2.173：上一帧 type 14 仍在蓝牙发送队列中时禁止发新帧，防止 bulkQ.replace 把在途帧掐断导致高速永远收不到新帧
+        if !force, BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) { return "上一帧正在蓝牙传输" }
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
-        if Date().timeIntervalSince(mfcLastTry) > 12 { return nil }   // 0.16.2.169：每 12s 保活刷新，远小于固件 90s 超时，杜绝地图消失
+        if Date().timeIntervalSince(mfcLastTry) > 10 { return nil }   // 0.16.2.173：每 10s 保活刷新
         if let a = mfcAnchor, hypot(x - a.x, y - a.y) < Self.mfcMoveM,
            !mfcBearing.isNaN, abs(bearing - mfcBearing) < Self.mfcTurnDeg { return "位移/转向不足" }
         return nil
