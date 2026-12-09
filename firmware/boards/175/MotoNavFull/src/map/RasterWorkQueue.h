@@ -18,7 +18,13 @@ bool queueRasterWork(const uint8_t *p,uint32_t len,int id) {
   if(!rasterCheck(p,len,next,RASTER_MAX_PX,RASTER_BUF_BYTES))return false;
   if(next.dataEnd!=len)return parseRaster(p,len); // Existing optional geometry extension.
   if(!rasterBackBuf)rasterBackBuf=(uint8_t *)ps_malloc(RASTER_BUF_BYTES);
-  if(!rasterBackBuf)return false;
+  if(!rasterBackBuf) {
+    // musicA.194：PSRAM 紧张申请不到第二份 720KB 备用缓冲时，直接原地解进开机已分配的 rasterBuf（零额外 PSRAM）
+    rasterBackValid=false;
+    parseRasterLegacy(p,len);
+    Serial.printf("[RAS] inplace ok=%d frame=%u\n",(int)rasterValid,(unsigned)rasterFrame);
+    return rasterValid;
+  }
   RasterHeader old=currentRasterHeader();
   pendingRasterKeep=canKeepRaster(old,next);
   pendingRasterId=id;pendingRasterTheme=themeIdx;
