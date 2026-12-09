@@ -1149,9 +1149,10 @@ object NaviBridge {
     }
 
     /**
-     * v29 实时路况：优先调用 AMapNavi.getTrafficStatuses(0, allLength)（与安卓端高德玻璃柱/路线颜色同源的实时动态接口），
-     * 为空时再兜底 path.getTrafficStatuses()；自动识别列表是全程(0..allLength)还是剩余段((allLength-sum)..allLength)，
-     * 确保最外圈全览玻璃柱与 3D 导航线分段颜色逐米严格对齐安卓端！
+     * v32 实时路况：同时采样三条高德官方数据源并择优（对齐手机端 AMapNaviView 主屏）：
+     * 1) path.getTrafficStatuses()（高德 SDK 10.x 官方非废弃接口，与 AMapNaviView 光柱/路线同源）
+     * 2) path.steps -> links 的逐 link 路况（若每条 link 带有实时 trafficStatus，天然与官方里程表逐米对齐）
+     * 3) n.getTrafficStatuses(0, allLength)（兼容兜底）
      */
     private fun pushTraffic() {
         lastTrafficAt = now()
@@ -1159,64 +1160,150 @@ object NaviBridge {
         val path = n.naviPath ?: return
         val allLen = path.allLength.coerceAtLeast(0)
 
-        var srcTag = "navi"
-        var list: List<*>? = try {
+        val pathList = try {
+            Refl.call(path, "getTrafficStatuses").second as? List<*>
+        } catch (_: Throwable) { null }
+        val naviList = try {
             if (allLen > 0) n.getTrafficStatuses(0, allLen) else null
-        } catch (_: Throwable) {
-            null
+        } catch (_: Throwable) { null }
+
+        // 尝试从 steps -> links 抽取逐 link 路况（与 buildOfficialRouteGeometry 逐米同源）
+        val linkRaw = ArrayList<Pair<Int, Int>>() // (lenM, status 0..4)
+        var linkKnown = 0
+        try {
+            val steps = path.steps
+            if (!steps.isNullOrEmpty()) {
+                for (st in steps) {
+                    val links = st?.links ?: continue
+                    for (lk in links) {
+                        val lLen = lk?.length ?: 0
+                        if (lLen <= 0) continue
+                        val lSt = (Refl.int(lk, "getTrafficStatus") ?: Refl.int(lk, "getLinkTrafficStatus") ?: -1)
+                        if (lSt in 0..5) {
+                            val clamped = lSt.coerceIn(0, 4)
+                            if (clamped >= 1) linkKnown++
+                            linkRaw.add(lLen to clamped)
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) { linkRaw.clear(); linkKnown = 0 }
+
+        fun countNonUnknown(lst: List<*>?): Int {
+            if (lst.isNullOrEmpty()) return 0
+            var c = 0
+            for (o in lst) {
+                val l = Refl.int(o, "getLength") ?: 0
+                val s = Refl.int(o, "getStatus") ?: 0
+                if (l > 0 && s in 1..5) c++
+            }
+            return c
         }
-        if (list.isNullOrEmpty()) {
-            srcTag = "path"
-            list = Refl.call(path, "getTrafficStatuses").second as? List<*>
+        fun countTransitions(lst: List<*>?): Int {
+            if (lst.isNullOrEmpty()) return 0
+            var prev = -1; var t = 0
+            for (o in lst) {
+                val l = Refl.int(o, "getLength") ?: 0
+                if (l <= 0) continue
+                val s = (Refl.int(o, "getStatus") ?: 1).coerceIn(0, 4)
+                if (s != prev) { t++; prev = s }
+            }
+            return t
         }
-        if (list.isNullOrEmpty()) {
-            Wifi3DDebug.lastTrafficSummary = "未获取到路况段 (src=$srcTag all=${allLen}m)"
-            return
+        fun countLinkTransitions(): Int {
+            var prev = -1; var t = 0
+            for ((_, s) in linkRaw) {
+                if (s != prev) { t++; prev = s }
+            }
+            return t
         }
 
-        // 先统计总长以判定 SDK 返回的是「全程 0..allLength」还是「当前位置起剩余段」
-        var rawSum = 0
-        for (o in list) {
-            val l = Refl.int(o, "getLength") ?: 0
-            if (l > 0) rawSum += l
+        val pathKnown = countNonUnknown(pathList)
+        val naviKnown = countNonUnknown(naviList)
+        val pathTrans = countTransitions(pathList)
+        val naviTrans = countTransitions(naviList)
+        val linkTrans = if (linkKnown > 0) countLinkTransitions() else 0
+
+        // 优先官方 path.getTrafficStatuses()；若 links 分段更细且有真实色变则用 links；否则若 navi 更细则用 navi
+        val useLinks = linkKnown > 0 && linkTrans > maxOf(pathTrans, naviTrans)
+        val usePath = !useLinks && !pathList.isNullOrEmpty() && (pathTrans >= naviTrans || pathKnown >= naviKnown)
+        val srcTag = when {
+            useLinks -> "links"
+            usePath -> "path"
+            !naviList.isNullOrEmpty() -> "navi"
+            !pathList.isNullOrEmpty() -> "path"
+            else -> "none"
         }
-        val remNow = uiRemainM.coerceAtLeast(0)
-        val isRemainingOnly = allLen > 200 && remNow > 0 && remNow < (allLen * 0.85).toInt() &&
-            kotlin.math.abs(rawSum - remNow) < kotlin.math.abs(rawSum - allLen)
-        val baseOffset = if (isRemainingOnly) (allLen - rawSum).coerceAtLeast(0) else 0
 
         val bleSegs = ArrayList<IntArray>()
         val wifiSegs = ArrayList<Wifi3DStreamHost.TrafficSeg>()
         val counts = IntArray(5)
-        var pos = baseOffset
-        for (o in list) {
-            val len = Refl.int(o, "getLength") ?: continue
-            if (len <= 0) continue
-            val st = (Refl.int(o, "getStatus") ?: 1).coerceIn(0, 4)
-            counts[st]++
-            if (st >= 2) {
-                val last = bleSegs.lastOrNull()
-                if (last != null && last[2] == st && last[1] >= pos - 5) last[1] = pos + len
-                else bleSegs.add(intArrayOf(pos, pos + len, st))
-            }
-            val rawCoords = (Refl.call(o, "getCoordList").second as? List<*>)
-                ?: (Refl.call(o, "getCoords").second as? List<*>)
-            val segCoords = rawCoords?.mapNotNull { pt ->
-                val la = (Refl.call(pt, "getLatitude").second as? Number)?.toDouble()
-                val lo = (Refl.call(pt, "getLongitude").second as? Number)?.toDouble()
-                if (la != null && lo != null && la != 0.0) com.amap.api.maps.model.LatLng(la, lo) else null
-            } ?: emptyList()
+        var rawSum = 0
+        var baseOffset = 0
+        var pos = 0
 
-            val prevW = wifiSegs.lastOrNull()
-            if (prevW != null && prevW.status == st && prevW.endM >= pos - 2 && segCoords.isEmpty() && prevW.coords.isEmpty()) {
-                wifiSegs[wifiSegs.lastIndex] = prevW.copy(endM = pos + len)
-            } else {
-                wifiSegs.add(Wifi3DStreamHost.TrafficSeg(pos, pos + len, st, segCoords))
+        if (useLinks) {
+            for ((len, _) in linkRaw) rawSum += len
+            pos = 0
+            for ((len, st) in linkRaw) {
+                counts[st]++
+                if (st >= 2) {
+                    val last = bleSegs.lastOrNull()
+                    if (last != null && last[2] == st && last[1] >= pos - 5) last[1] = pos + len
+                    else bleSegs.add(intArrayOf(pos, pos + len, st))
+                }
+                val prevW = wifiSegs.lastOrNull()
+                if (prevW != null && prevW.status == st && prevW.endM >= pos - 2) {
+                    wifiSegs[wifiSegs.lastIndex] = prevW.copy(endM = pos + len)
+                } else {
+                    wifiSegs.add(Wifi3DStreamHost.TrafficSeg(pos, pos + len, st))
+                }
+                pos += len
             }
-            pos += len
+        } else {
+            val list = if (srcTag == "path") pathList else naviList
+            if (list.isNullOrEmpty()) {
+                Wifi3DDebug.lastTrafficSummary = "未获取到路况段 (all=${allLen}m path=${pathList?.size ?: 0} navi=${naviList?.size ?: 0} lk=${linkRaw.size})"
+                return
+            }
+            for (o in list) {
+                val l = Refl.int(o, "getLength") ?: 0
+                if (l > 0) rawSum += l
+            }
+            val remNow = uiRemainM.coerceAtLeast(0)
+            val isRemainingOnly = allLen > 200 && remNow > 0 && remNow < (allLen * 0.85).toInt() &&
+                kotlin.math.abs(rawSum - remNow) < kotlin.math.abs(rawSum - allLen)
+            baseOffset = if (isRemainingOnly) (allLen - rawSum).coerceAtLeast(0) else 0
+            pos = baseOffset
+            for (o in list) {
+                val len = Refl.int(o, "getLength") ?: continue
+                if (len <= 0) continue
+                val st = (Refl.int(o, "getStatus") ?: 1).coerceIn(0, 4)
+                counts[st]++
+                if (st >= 2) {
+                    val last = bleSegs.lastOrNull()
+                    if (last != null && last[2] == st && last[1] >= pos - 5) last[1] = pos + len
+                    else bleSegs.add(intArrayOf(pos, pos + len, st))
+                }
+                val rawCoords = (Refl.call(o, "getCoordList").second as? List<*>)
+                    ?: (Refl.call(o, "getCoords").second as? List<*>)
+                val segCoords = rawCoords?.mapNotNull { pt ->
+                    val la = (Refl.call(pt, "getLatitude").second as? Number)?.toDouble()
+                    val lo = (Refl.call(pt, "getLongitude").second as? Number)?.toDouble()
+                    if (la != null && lo != null && la != 0.0) com.amap.api.maps.model.LatLng(la, lo) else null
+                } ?: emptyList()
+
+                val prevW = wifiSegs.lastOrNull()
+                if (prevW != null && prevW.status == st && prevW.endM >= pos - 2 && segCoords.isEmpty() && prevW.coords.isEmpty()) {
+                    wifiSegs[wifiSegs.lastIndex] = prevW.copy(endM = pos + len)
+                } else {
+                    wifiSegs.add(Wifi3DStreamHost.TrafficSeg(pos, pos + len, st, segCoords))
+                }
+                pos += len
+            }
         }
         val totalTrafficM = maxOf(pos, allLen)
-        Wifi3DDebug.lastTrafficSummary = "src=$srcTag segs=${wifiSegs.size} sum=${rawSum}m all=${allLen}m off=${baseOffset}m [未知:${counts[0]} 绿:${counts[1]} 黄:${counts[2]} 红:${counts[3]} 深红:${counts[4]}]"
+        Wifi3DDebug.lastTrafficSummary = "src=$srcTag segs=${wifiSegs.size} sum=${rawSum}m all=${allLen}m off=${baseOffset}m (p=${pathList?.size ?: 0}/n=${naviList?.size ?: 0}/lk=$linkTrans) [未知:${counts[0]} 绿:${counts[1]} 黄:${counts[2]} 红:${counts[3]} 深红:${counts[4]}]"
         Wifi3DStreamHost.updateTraffic(wifiSegs, totalTrafficM)
 
         val sb = StringBuilder("#u")

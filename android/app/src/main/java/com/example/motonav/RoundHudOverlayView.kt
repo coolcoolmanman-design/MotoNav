@@ -179,9 +179,9 @@ class RoundHudOverlayView(context: Context) : View(context) {
         }
 
         // 3. Car chevron cursor pinned at (233, 326) using active palette colors
-        if (!hasCross) {
-            drawCarCursor(canvas, cx, 326f, spec)
-        }
+        //    v32: ALWAYS keep car cursor visible on the 3D route even when junction enlargement is active!
+        val carY = if (hasCross && state.lanes.size >= 2) 330f else 326f
+        drawCarCursor(canvas, cx, carY, spec)
 
         // 4. Dual concentric arcs:
         //    - Outer ring: AMap 5-state glass traffic bar (full-trip overview)
@@ -349,9 +349,9 @@ class RoundHudOverlayView(context: Context) : View(context) {
         val hasSingle = state.lightSec > 0 && state.lightColor in 1..3
         if (!hasCross) {
             if (hasMulti) {
-                drawHorizontalThreeCircleMultiLight(canvas, multi, spec, compact = false)
+                drawVerticalProposalAMultiLight(canvas, multi, state.dir, spec, compact = false)
                 if (state.camLimit > 0) {
-                    drawSpeedLimitBadge(canvas, 382f, 322f, state.camLimit, radius = 21f)
+                    drawSpeedLimitBadge(canvas, 382f, 330f, state.camLimit, radius = 21f)
                 }
             } else {
                 if (hasSingle) {
@@ -368,12 +368,12 @@ class RoundHudOverlayView(context: Context) : View(context) {
             }
         } else {
             // Junction enlargement active: place speed limit next to speed badge on left if traffic light is shown,
-            // and render compact 3-circle horizontal capsule cleanly below-right of cardRect!
+            // and render compact Proposal A vertical capsule cleanly below-right of cardRect!
             if (hasMulti) {
                 if (state.camLimit > 0) {
                     drawSpeedLimitBadge(canvas, 130f, 312f, state.camLimit, radius = 20f)
                 }
-                drawHorizontalThreeCircleMultiLight(canvas, multi, spec, compact = true)
+                drawVerticalProposalAMultiLight(canvas, multi, state.dir, spec, compact = true)
             } else if (hasSingle) {
                 if (state.camLimit > 0) {
                     drawSpeedLimitBadge(canvas, 130f, 312f, state.camLimit, radius = 20f)
@@ -649,148 +649,213 @@ class RoundHudOverlayView(context: Context) : View(context) {
     }
 
     /**
-     * v27 精修 A「大箭头顶置并排三圆环·读秒在圈内」多向信号灯胶囊：
-     * - 磨砂玻璃圆角胶囊 + 顶部极细高光描边（跟随当前 3D 配色方案）
-     * - 左转 / 直行 / 右转三枚独立圆环并排展示：
-     *   - 上方加粗大号方向箭头（~17px / 紧凑 14.5px），骑行距离一眼可辨
-     *   - 激活态：柔和外发光 + 饱和实心灯圆（直径 34px / 紧凑 29px）+ 圈内高对比粗体大读秒
-     *   - 无数据态：暗灰圆环 + 居中淡灰圆点，三灯位始终工整对齐
+     * v32 方案 A 精修版「右侧贴边竖排子胶囊 + 实心车规级矢量方向图标」：
+     * - 只渲染实际有效的 1~3 个方向（彻底告别死灰空占位圆）
+     * - 单相位智能去冗余：当多个方向同色且倒计时差 ≤ 1s（如圆盘满屏灯同时报「左:绿28s 直:绿27s」）时，
+     *   自动合并为当前导航转向单灯；多相位差异灯（如「左:红144s 直:红61s」）完整保留
+     * - 每行子胶囊为「左实心粗体方向图标 + 右饱满发光色圆大读秒」，当前行驶方向微亮强调
      */
-    private fun drawHorizontalThreeCircleMultiLight(
+    private fun drawVerticalProposalAMultiLight(
         canvas: Canvas,
         lights: List<AmapAutoTrafficReceiver.DirLight>,
+        navDir: String,
         spec: Wifi3DPalette.ThemeSpec,
         compact: Boolean
     ) {
-        val cols = lights.take(3)
-        if (cols.isEmpty()) return
+        val rawActive = lights.filter { it.color in 1..3 && it.seconds > 0 }
+        if (rawActive.isEmpty()) return
 
-        val circleR = if (compact) 14.0f else 17.0f
-        val stepX = if (compact) 37f else 44f
-        val padX = if (compact) 10.5f else 13f
-        val cardW = padX * 2f + (cols.size - 1) * stepX + circleR * 2f
-        val cardH = if (compact) 54f else 68f
-        val right = if (compact) 418f else 430f
-        val left = right - cardW
-        val top = if (compact) 284f else 216f
-        val rect = RectF(left, top, right, top + cardH)
-        val corner = if (compact) 19f else 22f
+        val preferredSlot = when (navDir) {
+            "L", "SL", "U" -> AmapAutoTrafficReceiver.DIR_LEFT
+            "R", "SR" -> AmapAutoTrafficReceiver.DIR_RIGHT
+            else -> AmapAutoTrafficReceiver.DIR_STRAIGHT
+        }
 
-        // 1. Frosted dark glass capsule + palette border + subtle top glass sheen
-        canvas.drawRoundRect(rect, corner, corner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = (spec.badgeFill and 0x00FFFFFF) or 0xE8000000.toInt()
-        })
-        canvas.drawRoundRect(rect, corner, corner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; strokeWidth = 1.9f; color = spec.badgeStroke
-        })
-        canvas.drawLine(
-            left + corner * 0.8f, top + 1.8f, right - corner * 0.8f, top + 1.8f,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x48FFFFFF; strokeWidth = 1.2f }
+        // 单相位同色同秒（差值 ≤ 1s）自动去重，避免单项圆盘灯同时出现左转+直行
+        val active: List<AmapAutoTrafficReceiver.DirLight> = if (rawActive.size >= 2) {
+            val firstColor = rawActive.first().color
+            val allSameColor = rawActive.all { it.color == firstColor }
+            val minSec = rawActive.minOf { it.seconds }
+            val maxSec = rawActive.maxOf { it.seconds }
+            if (allSameColor && (maxSec - minSec) <= 1) {
+                val chosen = rawActive.firstOrNull { it.dir == preferredSlot }
+                    ?: rawActive.firstOrNull { it.dir == AmapAutoTrafficReceiver.DIR_STRAIGHT }
+                    ?: rawActive.first()
+                listOf(chosen)
+            } else {
+                rawActive.take(3)
+            }
+        } else {
+            rawActive
+        }
+
+        val itemW = if (compact) 76f else 88f
+        val itemH = if (compact) 30f else 38f
+        val gap = if (compact) 5f else 7.5f
+        val pad = if (compact) 4.5f else 5.5f
+        val totalH = active.size * itemH + (active.size - 1) * gap
+        val centerY = if (compact) 308f else 246f
+        val startY = centerY - totalH / 2f
+        val rightX = if (compact) 416f else 426f
+        val dockRect = RectF(
+            rightX - itemW - pad,
+            startY - pad,
+            rightX + pad,
+            startY + totalH + pad
         )
+        val dockCorner = if (compact) 17f else 21f
 
-        val arrowCy = top + (if (compact) 13.0f else 15.5f)
-        val circleCy = top + cardH - circleR - (if (compact) 6.5f else 7.5f)
+        // 1. Sleek dark glass vertical dock + subtle rim + top sheen
+        canvas.drawRoundRect(dockRect, dockCorner, dockCorner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (spec.badgeFill and 0x00FFFFFF) or 0xE2000000.toInt()
+        })
+        canvas.drawRoundRect(dockRect, dockCorner, dockCorner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.6f; color = spec.badgeStroke
+        })
 
         val numP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
             textScaleX = 0.90f
         }
+        val rowBgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val rowRimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.0f }
         val haloP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.4f }
+        val rimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f }
 
-        cols.forEachIndexed { idx, item ->
-            val cxCircle = left + padX + circleR + idx * stepX
-            val active = item.color in 1..3 && item.seconds > 0
+        active.forEachIndexed { idx, item ->
+            val iy = startY + idx * (itemH + gap)
+            val ix = rightX - itemW
             val col = lightColorInt(item.color)
+            val isNavMatch = (item.dir == preferredSlot)
+            val rowRect = RectF(ix, iy, rightX, iy + itemH)
 
-            // Large bold directional arrow cleanly centered above circle (~17px normal / 14.5px compact)
+            // Inner row capsule: subtly highlighted for the active maneuver direction
+            rowBgP.color = if (isNavMatch) {
+                (col and 0x00FFFFFF) or 0x26000000
+            } else {
+                0x14FFFFFF
+            }
+            canvas.drawRoundRect(rowRect, itemH / 2f, itemH / 2f, rowBgP)
+            if (isNavMatch) {
+                rowRimP.color = (col and 0x00FFFFFF) or 0x66000000
+                canvas.drawRoundRect(rowRect, itemH / 2f, itemH / 2f, rowRimP)
+            }
+
+            // Left: refined automotive-grade SOLID vector direction arrow
+            val arrowCx = ix + (if (compact) 18.5f else 21.5f)
+            val arrowCy = iy + itemH / 2f
+            val aScale = if (compact) 0.78f else 0.96f
             canvas.save()
-            canvas.translate(cxCircle, arrowCy)
-            val aScale = if (compact) 0.78f else 0.92f
+            canvas.translate(arrowCx, arrowCy)
             canvas.scale(aScale, aScale)
-            drawDirSignalArrow(canvas, item.dir, 0f, 0f, if (active) col else 0x999EB2C0.toInt())
+            drawDirSignalArrow(canvas, item.dir, 0f, 0f, if (isNavMatch) Color.WHITE else 0xDCE8F0F6.toInt())
             canvas.restore()
 
-            if (active) {
-                // Soft outer glow halo
-                haloP.color = (col and 0x00FFFFFF) or 0x44000000
-                canvas.drawCircle(cxCircle, circleCy, circleR + 3.5f, haloP)
+            // Right: glowing filled countdown circle
+            val circleR = (itemH - 4f) / 2f
+            val circleCx = rightX - circleR - 2f
+            val circleCy = iy + itemH / 2f
 
-                // Vibrant filled signal circle
-                fillP.color = col
-                canvas.drawCircle(cxCircle, circleCy, circleR, fillP)
+            haloP.color = (col and 0x00FFFFFF) or 0x48000000
+            canvas.drawCircle(circleCx, circleCy, circleR + 3.0f, haloP)
 
-                // Crisp inner bevel rim for glass depth
-                rimP.color = 0x70FFFFFF
-                canvas.drawCircle(cxCircle, circleCy, circleR - 0.8f, rimP)
+            fillP.color = col
+            canvas.drawCircle(circleCx, circleCy, circleR, fillP)
 
-                // High-contrast bold countdown digits centered inside the circle
-                val secStr = item.seconds.coerceAtMost(999).toString()
-                val baseSize = when {
-                    secStr.length >= 3 -> if (compact) 12.5f else 14.5f
-                    else -> if (compact) 16.5f else 19.5f
-                }
-                numP.textSize = baseSize
-                if (item.color == 3) {
-                    numP.color = 0xFF1A1604.toInt()
-                    numP.clearShadowLayer()
-                } else {
-                    numP.color = Color.WHITE
-                    numP.setShadowLayer(2.5f, 0f, 1f, 0x88000000.toInt())
-                }
-                val baseline = circleCy - (numP.descent() + numP.ascent()) / 2f
-                canvas.drawText(secStr, cxCircle, baseline, numP)
-            } else {
-                // Inactive slot: muted dark slate circle with clean centered dot (arrow already clearly above)
-                fillP.color = 0xAA3A4852.toInt()
-                canvas.drawCircle(cxCircle, circleCy, circleR - 0.5f, fillP)
-                rimP.color = 0x509EB0BC
-                canvas.drawCircle(cxCircle, circleCy, circleR - 0.5f, rimP)
-                fillP.color = 0xB8B4C6D2.toInt()
-                canvas.drawCircle(cxCircle, circleCy, if (compact) 3.4f else 4.0f, fillP)
+            rimP.color = 0x68FFFFFF
+            canvas.drawCircle(circleCx, circleCy, circleR - 0.7f, rimP)
+
+            val secStr = item.seconds.coerceAtMost(999).toString()
+            val baseSize = when {
+                secStr.length >= 3 -> if (compact) 11.5f else 13.5f
+                else -> if (compact) 14.5f else 18.0f
             }
+            numP.textSize = baseSize
+            if (item.color == 3) {
+                numP.color = 0xFF1A1604.toInt()
+                numP.clearShadowLayer()
+            } else {
+                numP.color = Color.WHITE
+                numP.setShadowLayer(2.2f, 0f, 1f, 0x88000000.toInt())
+            }
+            val baseline = circleCy - (numP.descent() + numP.ascent()) / 2f
+            canvas.drawText(secStr, circleCx, baseline, numP)
         }
     }
 
+    /**
+     * v32 精修车规级实心矢量方向图标（替代简陋细线箭头）：
+     * 饱满粗实心杆身 + 宽翼实心三角箭头 + 圆角过渡，与高德/CarPlay 导航图标同级质感。
+     */
     private fun drawDirSignalArrow(canvas: Canvas, dir: Int, x: Float, y: Float, color: Int) {
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val fillP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color
-            style = Paint.Style.STROKE
-            strokeWidth = 3.6f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+            style = Paint.Style.FILL
+            setShadowLayer(2.0f, 0f, 1f, 0x66000000)
         }
+        canvas.save()
+        canvas.translate(x, y)
         when (dir) {
             AmapAutoTrafficReceiver.DIR_LEFT -> {
-                val path = Path().apply {
-                    moveTo(x + 4f, y + 9f)
-                    lineTo(x + 4f, y - 1f)
-                    quadTo(x + 4f, y - 6f, x - 1f, y - 6f)
-                    lineTo(x - 8f, y - 6f)
+                // Solid rounded L-turn shaft + bold filled left-pointing head
+                val shaft = Path().apply {
+                    moveTo(2.4f, 9.5f)
+                    lineTo(6.4f, 9.5f)
+                    lineTo(6.4f, -1.8f)
+                    quadTo(6.4f, -6.4f, 1.8f, -6.4f)
+                    lineTo(-2.2f, -6.4f)
+                    lineTo(-2.2f, -2.6f)
+                    lineTo(1.2f, -2.6f)
+                    quadTo(2.4f, -2.6f, 2.4f, -1.4f)
+                    close()
                 }
-                canvas.drawPath(path, p)
-                canvas.drawLine(x - 8f, y - 6f, x - 3.5f, y - 10.5f, p)
-                canvas.drawLine(x - 8f, y - 6f, x - 3.5f, y - 1.5f, p)
+                val head = Path().apply {
+                    moveTo(-9.6f, -4.5f)
+                    lineTo(-1.4f, -10.2f)
+                    lineTo(-1.4f, 1.2f)
+                    close()
+                }
+                canvas.drawPath(shaft, fillP)
+                canvas.drawPath(head, fillP)
             }
             AmapAutoTrafficReceiver.DIR_RIGHT -> {
-                val path = Path().apply {
-                    moveTo(x - 4f, y + 9f)
-                    lineTo(x - 4f, y - 1f)
-                    quadTo(x - 4f, y - 6f, x + 1f, y - 6f)
-                    lineTo(x + 8f, y - 6f)
+                // Mirrored solid rounded R-turn shaft + bold filled right-pointing head
+                val shaft = Path().apply {
+                    moveTo(-2.4f, 9.5f)
+                    lineTo(-6.4f, 9.5f)
+                    lineTo(-6.4f, -1.8f)
+                    quadTo(-6.4f, -6.4f, -1.8f, -6.4f)
+                    lineTo(2.2f, -6.4f)
+                    lineTo(2.2f, -2.6f)
+                    lineTo(-1.2f, -2.6f)
+                    quadTo(-2.4f, -2.6f, -2.4f, -1.4f)
+                    close()
                 }
-                canvas.drawPath(path, p)
-                canvas.drawLine(x + 8f, y - 6f, x + 3.5f, y - 10.5f, p)
-                canvas.drawLine(x + 8f, y - 6f, x + 3.5f, y - 1.5f, p)
+                val head = Path().apply {
+                    moveTo(9.6f, -4.5f)
+                    lineTo(1.4f, -10.2f)
+                    lineTo(1.4f, 1.2f)
+                    close()
+                }
+                canvas.drawPath(shaft, fillP)
+                canvas.drawPath(head, fillP)
             }
             else -> {
-                canvas.drawLine(x, y + 9f, x, y - 9f, p)
-                canvas.drawLine(x, y - 9f, x - 5.5f, y - 3.5f, p)
-                canvas.drawLine(x, y - 9f, x + 5.5f, y - 3.5f, p)
+                // Straight: bold solid vertical shaft + wide filled upward head
+                val shaft = RectF(-2.1f, -2.2f, 2.1f, 9.5f)
+                val head = Path().apply {
+                    moveTo(0f, -10.2f)
+                    lineTo(-7.2f, -1.4f)
+                    lineTo(7.2f, -1.4f)
+                    close()
+                }
+                canvas.drawRoundRect(shaft, 1.6f, 1.6f, fillP)
+                canvas.drawPath(head, fillP)
             }
         }
+        canvas.restore()
     }
 
     private fun drawLaneBar(

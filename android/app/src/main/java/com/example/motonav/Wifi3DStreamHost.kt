@@ -553,6 +553,10 @@ object Wifi3DStreamHost {
         mainHandler.post {
             trafficSegs = segs
             trafficTotalM = if (totalM > 0) totalM else (segs.maxOfOrNull { it.endM } ?: 0)
+            val night = isNightNow()
+            val fresh = NaviBridge.buildCurrentHudState()
+            val effTotal = if (trafficTotalM > 0) trafficTotalM else routeTotalM.toInt()
+            hudView?.update(fresh.copy(isNight = night, trafficSegs = trafficSegs, routeTotalM = effTotal))
             val m = aMap ?: return@post
             val pts = pendingRoutePoints ?: return@post
             drawRouteNow(m, pts)
