@@ -117,6 +117,9 @@ enum MapfcEncoder {
         return r >= 140 && b >= 140 && g * 2 < min(r, b)
     }
     private static func pinkish(_ c: UInt32) -> Bool { ((c >> 16) & 0xFF) > (c & 0xFF) + 4 }
+    /// warpPersp 的「高德未覆盖」哨兵色。r/b 都 255、g=0，会被 marked() 误判成楼，
+    /// 而且和路线色 0xFF00FF 撞，必须在分类前单独剔除。
+    private static let fog: UInt32 = 0xFFFF00FF
 
     // MARK: - 编码入口
 
@@ -130,19 +133,25 @@ enum MapfcEncoder {
         var cls = [UInt8](repeating: 0, count: n)
         var roofLum = [Int](repeating: 0, count: n)
         for i in 0..<n {
-            cls[i] = classify(Int(pixels[i]), cache: &cache).rawValue
-            roofLum[i] = lum(pixels[i])
+            let px = pixels[i]
+            if px == fog || (px >> 24) < 200 {          // 雾色 / 透明 → 地面，别进建筑分支
+                cls[i] = Cls.ground.rawValue
+                roofLum[i] = 0
+                continue
+            }
+            cls[i] = classify(Int(px), cache: &cache).rawValue
+            roofLum[i] = lum(px)
         }
         // 2) 楼块：认出的建筑像素，按相对楼顶亮度分 顶/亮墙/中墙/暗墙
         //    用连通块第 90 百分位亮度作楼顶基准；简化为局部最亮近邻（避免大数组排序开销）。
         for y in 1..<(h - 1) {
             for x in 1..<(w - 1) {
                 let i = y * w + x
-                guard marked(pixels[i]) else { continue }
+                guard marked(pixels[i]), roofLum[i] > 0 else { continue }   // 雾色 roofLum 已置 0，天然排除
                 var peak = roofLum[i]
                 for dy in -1...1 { for dx in -1...1 {
                     let o = (y + dy) * w + (x + dx)
-                    if marked(pixels[o]) { peak = max(peak, roofLum[o]) }
+                    if marked(pixels[o]), roofLum[o] > 0 { peak = max(peak, roofLum[o]) }
                 } }
                 let roof = max(1, peak)
                 let ratio = 1.0 - Float(roofLum[i]) / Float(roof)

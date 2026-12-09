@@ -321,6 +321,12 @@ final class AmapCaptureHost: NSObject {
     static let p3dScale = 0.6          // px/m，导航期间固件 viewScale 冻结到它
     static let p3dOut = 233            // 屏幕 466px 的一半；固件 2× 最近邻放大
     static let p3dFog: UInt32 = 0xFFFF00FF   // 高德未覆盖：编码成索引 15，固件画地面底色
+    /// 样式18 语义帧锚点：车在 warpPersp 输出图（p3dOut×p3dOut）里的像素位置，以及该处每输出像素的地面毫米数。
+    /// 由 warpPersp 的几何（cx=p3dOut、py=330、sc=p3dScale）推出：列 = p3dOut/2，行 = (330-1)/2 ≈ 164；
+    /// 输出 1 像素 = 屏幕 2 像素（固件 2× 上屏），锚点处地面各向同性 → 2·1000/sc 毫米。
+    static let perspCarOutX = p3dOut / 2
+    static let perspCarOutY = 164
+    static let perspMmPerOutPx = Int((2000.0 / p3dScale).rounded())
 
     private func shotPersp(_ job: PerspJob) {
         guard perspJob?.id == job.id, let m = map else { return }

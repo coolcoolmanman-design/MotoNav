@@ -878,19 +878,18 @@ final class MapFeeder: ObservableObject {
                 let shot = built.shot
                 let lat = LocationService.shared.location?.coordinate.latitude ?? 31.23
                 let lon = LocationService.shared.location?.coordinate.longitude ?? 121.47
-                // 每像素毫米：Web Mercator zoom + 纬度，纵向按 tilt 拉伸
-                let mpp = 156543.03392 * cos(lat * .pi / 180) / pow(2, shot.zoom) / 1.0
-                let mmx = max(1, Int((mpp * 1000).rounded()))
-                let mmY = max(1, Int((mpp * 1000 / cos(46 * .pi / 180)).rounded()))
+                // shot 已经是 warpPersp 出来的屏幕透视图（不是高德原图），比例由 p3dScale 钉死，
+                // 所以每像素毫米直接取 AmapCaptureHost 的几何常量，不能再按 zoom 算。
+                let mm = AmapCaptureHost.perspMmPerOutPx
                 let meta = MapfcEncoder.Meta(
                     tok: 1, frame: f.id,
                     xDm: Int32((x * 10).rounded()), yDm: Int32((y * 10).rounded()),
                     lat: lat, lon: lon, bearing: bearing,
-                    mmX: mmx, mmY: mmY, zoom: Float(shot.zoom), tilt: 46,
+                    mmX: mm, mmY: mm, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                     route: false, w: shot.width, h: shot.height,
-                    au: shot.width / 2, av: shot.height * 2 / 3)
+                    au: AmapCaptureHost.perspCarOutX, av: AmapCaptureHost.perspCarOutY)
                 packet = MapfcEncoder.encode(pixels: shot.pixels, w: shot.width, h: shot.height, meta: meta)
-                detail = "\(shot.width)×\(shot.height) \(mmx)/\(mmY)mm z\(String(format: "%.1f", shot.zoom))"
+                detail = "\(shot.width)×\(shot.height) \(mm)mm/px z\(String(format: "%.1f", shot.zoom))"
             } catch { detail = error.localizedDescription }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
