@@ -455,8 +455,8 @@ final class AmapCaptureHost: NSObject {
 
     static let m04Side = 530                 // 466 + 2 * MARGIN(32)，与 S3-Gate FullColor.geo 一致
     static let m04TargetMpp = 0.65           // 0.65 m/px（345m×345m 覆盖，60km/h 前视 ~15s，楼块清晰且永不跑出上沿）
-    static let m04Tilt = 28.0                // 0.16.2.176：28° 立体倾角（保留清晰 3D 屋顶与侧墙，同时把远近透视比从 1.75× 压到 1.15×，消除换帧放大跳变）
-    private static var m04CachedZoom = 16.4
+    static let m04Tilt = 18.0                // 0.16.2.177：18° 微倾立体视角（保留清晰 3D 屋顶与侧墙，远近透视比压至 1.06×，基本消除换帧放大跳变）
+    private static var m04CachedZoom = 16.45
     private var m04Job: M04Job?
     private var m04Pending: ((Result<M04Shot, Error>) -> Void)?
 
@@ -500,15 +500,15 @@ final class AmapCaptureHost: NSObject {
     private func applyM04Camera(_ job: M04Job) {
         guard m04Job?.id == job.id, let m = map else { return }
         let rad = job.bearing * Double.pi / 180
-        // 相机中心前移 65m（28° 倾角下车位落在画面下方 av≈365），保留 ~235m 前视余量
-        let cx = job.ax + sin(rad) * 65.0
-        let cy = job.ay + cos(rad) * 65.0
+        // 相机中心前移 55m（18° 倾角下车位落在画面下方 av≈355），保留 ~230m 前视余量
+        let cx = job.ax + sin(rad) * 55.0
+        let cy = job.ay + cos(rad) * 55.0
         m.isShowsBuildings = false
         m.centerCoordinate = CLLocationCoordinate2D(latitude: job.frame.lat(cy), longitude: job.frame.lng(cx))
         m.setZoomLevel(CGFloat(job.zoom), animated: false)
         m.cameraDegree = CGFloat(Self.m04Tilt)
         m.rotationDegree = Self.perspRotation(for: job.bearing)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.calibrateM04(job) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in self?.calibrateM04(job) }
     }
 
     private func m04ScreenPt(_ job: M04Job, forward: Double, lateral: Double) -> CGPoint? {
@@ -625,7 +625,7 @@ final class AmapCaptureHost: NSObject {
                     cur.plainPixels = pixels
                     self.m04Job = cur
                     m.isShowsBuildings = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.shotM04(cur, buildings: true) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.shotM04(cur, buildings: true) }
                     return
                 }
                 guard let plain = cur.plainPixels else {
@@ -647,7 +647,8 @@ final class AmapCaptureHost: NSObject {
         m04Pending = nil; m04Job = nil; serial += 1; timer?.invalidate(); timer = nil
         // 0.16.2.174：样式18 在前台连续出帧期间保持 MAMapView 热态（不归零 45° 倾角、不停渲染），
         // 避免每帧重新冷启动 GPU 导致 takeSnapshot 长时间重试/超时断帧；退后台或切出样式18 再停渲染。
-        let keepWarm = (UIApplication.shared.applicationState == .active && Settings.shared.theme == 18)
+        let t = Settings.shared.theme
+        let keepWarm = (UIApplication.shared.applicationState == .active && (t == 16 || t == 17 || t == 18))
         if !keepWarm {
             if UIApplication.shared.applicationState == .active {
                 map?.isShowsBuildings = false

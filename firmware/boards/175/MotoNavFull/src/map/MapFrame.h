@@ -62,7 +62,10 @@ void drawMapFrame() {
     if (t3dActive) t3dSyncBg();
   }
   const bool p3dOn = p3dModeOn();                       // musicA.168：原生 3D 底图开着 → 瓦片不参与绘制（与瓦片开关独立）
-  const bool mfcOn = isMapfcStyle();                    // musicA.185：样式18 走 m04 语义帧（type14），不吃普通瓦片
+  // musicA.195：样式16/17/18 前台有可用 M04 3D 语义帧时接管（mfcHas=true，关 t3dActive）；
+  // 退后台 M04 过期后 mfcHas=false：样式16/17 保持 t3dActive=true 和 useRaster=true，100% 沿用现有 3D 斜俯视 2D 瓦片效果！
+  const bool mfcHas = isMapfcStyle() && mfcUsableAt(cx, cy);
+  const bool mfcOn = (themeIdx == ST_MAPFC) || mfcHas;
   if (p3dOn || mfcOn) useRaster = false;
   if (mfcOn) t3dActive = false;
   // 路线/幽灵仍要求 frame 对齐，避免串进上一次导航的线。
@@ -127,8 +130,7 @@ void drawMapFrame() {
     if (p3dHasFrame()) viewScale = p3dSc;
     t3dBlend = 1.0f;
   }
-  const bool mfcHas = isMapfcStyle() && mfcUsableAt(cx, cy);
-  if (mfcHas) {                                         // musicA.190：样式18 M04 生效时对齐 0.65 m/px，退后台回退 2D 瓦片时恢复正常比例尺
+  if (mfcHas) {                                         // musicA.195：样式16/17/18 M04 生效时对齐 0.65 m/px，退后台回退原样式比例尺
     viewScale = 1.0f / 0.65f;
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);

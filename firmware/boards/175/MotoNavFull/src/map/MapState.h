@@ -141,8 +141,9 @@ int trailMode = 1;                                 // v3.0 走过的路线：1 �
 // v6.1 实际用的风格：复古纸地图到了夜间配色时换成霓虹
 static inline int styleIdx() { return (nightOn && themeIdx == ST_PAPER) ? ST_NEON : themeIdx; }
 static inline bool isGlassStyle() { const int s = styleIdx(); return s == ST_DAYNIGHT_GLASS || s == ST_VICE_GLASS; }
-// musicA.185：样式18「晨昏双景」走 m04 语义帧（type14），楼块明暗由手机端 16 类语义给出
-static inline bool isMapfcStyle() { return themeIdx == ST_MAPFC; }
+// musicA.195：样式16（昼夜通透）、17（GTA通透）、18（晨昏双景）前台统一走 m04 3D 语义楼宇帧（type14），
+// 退后台 M04 过期后 16/17 自动回退原有 t3dActive + rasterRows3D 斜俯视效果，18 回退平铺 2D。
+static inline bool isMapfcStyle() { return themeIdx == ST_MAPFC || themeIdx == ST_DAYNIGHT_GLASS || themeIdx == ST_VICE_GLASS; }
 // 罪恶都市轮廓 / 楼块管线：GTA6 共用；鸟瞰(15) 也要楼块脚印（Tilt3D 拉伸）
 static inline bool isViceLikeTheme() { return themeIdx == 1 || themeIdx == ST_GTA6 || themeIdx == ST_VECTOR_3D_BIRDSEYE; }
 static inline bool isRoofCarryTheme() { return isViceLikeTheme() || isGlassStyle(); }

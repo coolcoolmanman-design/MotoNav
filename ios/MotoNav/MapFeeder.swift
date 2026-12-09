@@ -121,9 +121,10 @@ final class MapFeeder: ObservableObject {
     private var mfcLastTry = Date.distantPast
     private var mfcAnchor: (x: Double, y: Double)?
     private var mfcBearing = Double.nan
-    static let mfcMinInterval: TimeInterval = 1.2
-    static let mfcMoveM = 30.0
-    static let mfcTurnDeg = 10.0
+    static let THEME_M04: Set<Int> = [16, 17, 18]  // 0.16.2.177：昼夜通透(16) / GTA通透(17) / 晨昏双景(18) 前台统一走 18° 3D 语义楼宇 + 后台免Key 2D兜底
+    static let mfcMinInterval: TimeInterval = 0.6
+    static let mfcMoveM = 20.0
+    static let mfcTurnDeg = 8.0
 
     private var lastBearing: Double?
     private var requestSerial = 0
@@ -143,24 +144,23 @@ final class MapFeeder: ObservableObject {
     private var renderingAvailable=true
     /// 卫星图 / 天地图 vec_w 只走网络 + CPU，不需要高德截图 / UIKit 渲染：锁屏、息屏、SDK 渲染暂停时仍可取底图。
     private var httpBasemap: Bool {
-        satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback || Settings.shared.theme == 18
+        satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback || Self.THEME_M04.contains(Settings.shared.theme)
     }
-    /// 0.16.2.135：样式 15/16 用高德源时，锁屏/后台取不到截图 → 固件瓦片过期后地图整块消失。
-    /// 0.16.2.176：样式 18 改用免 Key 高德 HTTP 2D 矢量瓦片，锁屏/后台无需天地图 Key 也 100% 可用。
+    /// 0.16.2.177：样式 16/17/18 后台改走免 Key 高德 HTTP 2D 矢量瓦片（不依赖天地图 Key，且 16/17 固件端保持原有 3D 斜俯视效果）。
     private var lockscreenHttpFallback: Bool {
         guard !appActive, !satMode else { return false }
         let t = Settings.shared.theme
-        if t == 18 { return true }
+        if Self.THEME_M04.contains(t) { return true }
         guard Settings.shared.mapSource == Self.SRC_AMAP else { return false }
-        return (t == 15 || t == 16 || t == 17) && !Settings.shared.tdtKeyInUse.isEmpty
+        return t == 15 && !Settings.shared.tdtKeyInUse.isEmpty
     }
     private var appActive: Bool { renderingAvailable && UIApplication.shared.applicationState == .active }
-    /// 底图：HTTP（天地图/卫星）可在锁屏取；高德截图须前台。
+    /// 底图：HTTP（天地图/卫星/高德HTTP）可在锁屏取；高德截图须前台。
     private var canCapture: Bool { httpBasemap || appActive }
-    /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 / 昼夜通透 建筑轮廓（高德双截图）：高德或天地图底图均可叠；**仅前台**。
+    /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 旧版建筑轮廓（样式 16/17/18 已升级 M04 3D 语义楼宇，不再走旧版双截图）
     private var buildingMode: Bool {
         let t = Settings.shared.theme
-        return (t == 1 || t == 14 || t == 15 || t == 16 || t == 17)   // musicA.147c：昼夜通透也要楼块脚印
+        return (t == 1 || t == 14 || t == 15)
             && (Settings.shared.mapSource == Self.SRC_AMAP || Settings.shared.mapSource == Self.SRC_TDT)
             && Settings.shared.buildings
             && BleLink.shared.buildingsSupported
@@ -222,8 +222,8 @@ final class MapFeeder: ObservableObject {
                 workToken.cancel(); requestSerial += 1; fetching = false
             }
             offlineMaps?.suspendCapture()
-            // 0.16.2.173：样式18 切后台立刻拉取一帧天地图 HTTP 2D 瓦片兜底，避免等下次定位或变空白
-            if Settings.shared.theme == 18, lockscreenHttpFallback, let f = frame, let p = pose, !fetching {
+            // 0.16.2.177：样式16/17/18 切后台立刻拉取一帧免 Key 高德 HTTP 2D 瓦片兜底（16/17 在固件端保持原有 3D 斜俯视效果）
+            if Self.THEME_M04.contains(Settings.shared.theme), lockscreenHttpFallback, let f = frame, let p = pose, !fetching {
                 lastFetchFail = .distantPast
                 fetchChunk(f, p.x, p.y)
             }
@@ -235,9 +235,9 @@ final class MapFeeder: ObservableObject {
             lastRoofUpgradeProbe = .distantPast
             offlineMaps?.resumeForegroundCatchUp()
             tryUpgradeBuildings()
-            if Settings.shared.theme == 18, let p = pose {
+            if Self.THEME_M04.contains(Settings.shared.theme), let p = pose {
                 mfcLastTry = .distantPast
-                maybePushMapfc(x: p.x, y: p.y, bearing: lastBearing ?? 0, force: true)
+                maybePushMapfc(x: p.x, y: p.y, bearing: lastBearing ?? 0, kmh: p.kmh, force: true)
             } else if buildingMode, let f = frame, let p = pose, !chunkBuildingsComplete, !fetching {
                 fetchChunk(f, p.x, p.y)
             }
@@ -273,8 +273,8 @@ final class MapFeeder: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self=self,Settings.shared.theme==requestedStyle,self.enabled,requestedStyle != 11,
                   let f=self.frame,let p=self.pose else {return}
-            if requestedStyle == 18 {
-                self.maybePushMapfc(x: p.x, y: p.y, bearing: self.lastBearing ?? 0, force: true)
+            if Self.THEME_M04.contains(requestedStyle) {
+                self.maybePushMapfc(x: p.x, y: p.y, bearing: self.lastBearing ?? 0, kmh: p.kmh, force: true)
                 return
             }
             guard !self.fetching else {return}
@@ -304,7 +304,7 @@ final class MapFeeder: ObservableObject {
         guard coords.count >= 2 else { return }
         preparedKey = key; preparedCoords = coords
         let f = ensureFrame(lat: coords[0].lat, lng: coords[0].lng), src = Settings.shared.mapSource
-        guard enabled, !satMode, Settings.shared.theme != 18, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
+        guard enabled, !satMode, !Self.THEME_M04.contains(Settings.shared.theme), !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
         var hasher = Hasher()
         for c in coords { hasher.combine(c.lat); hasher.combine(c.lng) }
         let identity = "\(key)|\(hasher.finalize())|\(src)|\(buildingMode)"
@@ -364,9 +364,9 @@ final class MapFeeder: ObservableObject {
         var hdg = bearing
         if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
         BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
-        // musicA.192：样式18 前台主跑 M04 3D 语义帧，同时在后台线程预热 2.4km 免 Key 高德 HTTP 2D 底图（不碰高德截图，纯 HTTP）；
-        // 首帧 2D 瓦片与 M04 同优先级发往圆屏，确保切后台前 2D 瓦片 100% 已在圆屏内存就绪。
-        if Settings.shared.theme == 18 {
+        // musicA.195：样式16/17/18 前台主跑 18° M04 3D 语义帧，同时在后台线程预热 2.4km 免 Key 高德 HTTP 2D 底图；
+        // 退后台后 16/17 在固件端保持原有 3D 斜俯视效果，18 平铺 2D，全程永不空白。
+        if Self.THEME_M04.contains(Settings.shared.theme) {
             if appActive {
                 maybePushMapfc(x: x, y: y, bearing: hdg, kmh: kmh)
                 if enabled, !fetching,
@@ -608,8 +608,8 @@ final class MapFeeder: ObservableObject {
         let buildings = node == nil && canCaptureBuildings && MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0)
         let half = HALF, satHalf = SAT_HALF
         let tdtKey = Settings.shared.tdtKeyInUse        // 主线程取值，后台只做网络/编码
-        // 0.16.2.176：样式18 的 2D 兜底始终走免 Key 高德 HTTP 瓦片（不碰高德截图，不依赖天地图 Key）
-        let amapHttpFallback = (style == 18)
+        // 0.16.2.177：样式16/17/18 的 2D 兜底始终走免 Key 高德 HTTP 瓦片（不碰高德截图，不依赖天地图 Key）
+        let amapHttpFallback = Self.THEME_M04.contains(style)
         let tdtFallback = lockscreenHttpFallback && !amapHttpFallback
         let baseSrc = tdtFallback ? Self.SRC_TDT : src
         // Cached packets can be read and sent even when iOS has suspended graphics rendering.
@@ -733,7 +733,7 @@ final class MapFeeder: ObservableObject {
         chunkSentAt = Date()
         let wire = BleLink.shared.buildingsSupported ? b : RasterPacket.forLegacy(b)
         MapPipelineTrace.packet(wire, type: chunkType, id: chunkId, ready: BleLink.shared.isReady)
-        let prio = (Settings.shared.theme == 18 && (!chunkAcked || !appActive)) ? 10 : -1
+        let prio = (Self.THEME_M04.contains(Settings.shared.theme) && (!chunkAcked || !appActive)) ? 10 : -1
         BleLink.shared.sendBulk(type: chunkType, id: chunkId, data: wire, prio: prio)
     }
 
@@ -885,7 +885,7 @@ final class MapFeeder: ObservableObject {
     // MARK: - 样式18「晨昏双景」m04 语义帧（0.16.2.168 / 固件 musicA.185）
 
     private func mfcGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
-        guard Settings.shared.theme == 18 else { return "非样式18" }
+        guard Self.THEME_M04.contains(Settings.shared.theme) else { return "非 M04 样式" }
         guard !Settings.shared.amapKeyInUse.isEmpty else { return "未填高德 Key" }
         guard BleLink.shared.isReady else { return "BLE 未就绪" }
         guard UIApplication.shared.applicationState == .active else { return "后台不取图" }
@@ -906,8 +906,8 @@ final class MapFeeder: ObservableObject {
         guard block == nil, let f = frame else { return }
         mfcLastTry = Date(); mfcBusy = true
         mfcAnchor = (x, y); mfcBearing = bearing
-        // 0.16.2.174：按车速前瞻 2.8s 提前布设锚点（如 60km/h 前移 46m），帧送达圆屏时车正好落在画面下方黄金位
-        let leadM = min(80.0, max(0.0, Double(kmh) / 3.6 * 2.8))
+        // 0.16.2.177：按车速前瞻 2.0s 提前布设锚点（如 60km/h 前移 33m），配 ~2s 出帧节奏衔接更紧
+        let leadM = min(65.0, max(0.0, Double(kmh) / 3.6 * 2.0))
         let rad = bearing * Double.pi / 180
         let axLead = (x + sin(rad) * leadM).rounded()
         let ayLead = (y + cos(rad) * leadM).rounded()
@@ -956,7 +956,7 @@ final class MapFeeder: ObservableObject {
     }
 
     private func sendMapfc() {
-        guard let b = mfcBytes, Settings.shared.theme == 18 else { return }
+        guard let b = mfcBytes, Self.THEME_M04.contains(Settings.shared.theme) else { return }
         MapPipelineTrace.event("mfc-send", ["id": mfcId, "bytes": b.count, "ready": BleLink.shared.isReady])
         BleLink.shared.sendBulk(type: Self.TYPE_MAPFC, id: mfcId, data: b, prio: 10)
     }
@@ -1081,7 +1081,7 @@ final class MapFeeder: ObservableObject {
     /// iOS v0.6 首页用的一句话状态
     var shortStatus: String {
         if !enabled { return "已关闭" }
-        if Settings.shared.theme == 18 {
+        if Self.THEME_M04.contains(Settings.shared.theme) {
             if !appActive {
                 return chunkAcked ? "后台 2D 地图兜底中（回前台恢复 3D）" : "后台正在传输 2D 地图…"
             }

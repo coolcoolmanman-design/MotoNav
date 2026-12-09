@@ -230,13 +230,14 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isMapfcStyle()) {                                // musicA.191：前台有 M04 3D 帧时纯画 1:1 3D 帧（避免底层 2D 被 3× 放大透出）；退后台出界后以正常 2D 比例尺画天地图
-    if (!mfcDrawScreen(RM.fb, RM.cx, RM.cy, false) && rasterValid) {
-      parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
-    }
+  if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
+    // musicA.195：样式16/17/18 前台有可用 M04 3D 语义帧时已双核画完
+  } else if (themeIdx == ST_MAPFC) {
+    // 样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片
+    if (rasterValid) parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
   } else if (p3dModeOn()) {                            // musicA.168：原生 3D 底图开着，只画 P3D（无帧时铺底色）
     p3dDrawScreen(RM.fb);
-  } else if (t3dActive) {                              // musicA.134 3D 鸟瞰（楼块只在非平滑位图里才有）
+  } else if (t3dActive) {                              // musicA.195：样式16/17 退后台自动落回这里，100% 保留原有 3D 斜俯视效果！
     t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
     // musicA.138：3D 行渲染现在自己写圆外背景（替代 fillScreen），必须覆盖整屏所有行。
     parallelRowsAt(rasterRows3D, 0, LCD_HEIGHT, t3dMid);   // musicA.143：按开销 + 实测用时分核

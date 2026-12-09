@@ -80,16 +80,64 @@ static bool mfcUsableAt(float cx, float cy) {
 }
 static bool mfcUsable() { return mfcUsableAt(posX, posY); }
 
-// 严格采用 S3-Gate M04（moto_darkmap.c 夜）与 M05（moto_lightmap.c 昼）原版配色，展开 16 类 / 256 混色 RGB565 表。
+// musicA.195：按当前样式（16 昼夜通透 / 17 GTA通透 / 18 晨昏双景 M04/M05）与昼夜展开 16 类 / 256 混色 RGB565 表。
 static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cacheKey) {
   if (!f->have) return;
-  uint32_t key = ((uint32_t)f->seq << 4) | (nightOn ? 1u : 0u) | 2u;
+  uint32_t key = ((uint32_t)f->seq << 8) | ((uint32_t)(themeIdx & 0x1F) << 2) | (nightOn ? 1u : 0u) | 2u;
   if (key == *cacheKey) return;
   uint32_t cls[MAPFC_NCLS];
   uint32_t col[4];
   uint32_t route, edge, passed, roof, side;
-  if (nightOn) {
-    // S3-Gate M04 (moto_darkmap.c) 原版暗色 3D 配色
+  if (themeIdx == ST_DAYNIGHT_GLASS) {
+    if (nightOn) {
+      // 样式16 昼夜通透·夜：OLED 深蓝黑底 / 钢蓝路面 / 深林绿 / 午夜蓝水 / 亮板岩楼顶 / 极暗侧墙
+      col[0] = 0x0C131C;
+      col[1] = 0x2C4A6E;
+      col[2] = 0x123326;
+      col[3] = 0x0A223D;
+      roof   = 0x22364D;
+      side   = 0x05080D;
+      route  = 0xFFD24D;
+      edge   = 0x483008;
+      passed = 0x5A6673;
+    } else {
+      // 样式16 昼夜通透·昼：通透天青底 / 纯白路面 / 薄荷绿地 / 晴空蓝水 / 冰白楼顶 / 冷灰蓝侧墙
+      col[0] = 0xB8DCED;
+      col[1] = 0xFFFFFF;
+      col[2] = 0x9CE0B8;
+      col[3] = 0x5BB6E5;
+      roof   = 0xEEF8FD;
+      side   = 0x6E9BB3;
+      route  = 0xFFD24D;
+      edge   = 0xA86018;
+      passed = 0x7A8C99;
+    }
+  } else if (themeIdx == ST_VICE_GLASS) {
+    if (nightOn) {
+      // 样式17 GTA通透·夜：深紫底 / 霓虹藕紫路 / 暗青绿 / 深靛水 / 亮兰紫楼顶 / 暗梅紫侧墙
+      col[0] = 0x1E102C;
+      col[1] = 0x6B3B7E;
+      col[2] = 0x123836;
+      col[3] = 0x13244A;
+      roof   = 0x3D2359;
+      side   = 0x0E0617;
+      route  = 0xFF4D94;
+      edge   = 0x7A1B48;
+      passed = 0x664C70;
+    } else {
+      // 样式17 GTA通透·昼：暖粉沙底 / 奶油白路 / 薄荷青绿 / 热带青水 / 浅粉奶油楼顶 / 暖陶粉侧墙
+      col[0] = 0xF2D4C4;
+      col[1] = 0xFFF7F0;
+      col[2] = 0x9BE0C8;
+      col[3] = 0x56C7D6;
+      roof   = 0xFFEBE0;
+      side   = 0xC48A7A;
+      route  = 0xE83878;
+      edge   = 0x9E2050;
+      passed = 0x9C847E;
+    }
+  } else if (nightOn) {
+    // 样式18 S3-Gate M04 (moto_darkmap.c) 原版暗色 3D 配色
     col[0] = 0x2A3542;   // C_MAP 地面
     col[1] = 0x4E5B6C;   // C_ROAD 灰蓝路面
     col[2] = 0x2B4739;   // C_GREEN 绿地
@@ -100,7 +148,7 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     edge   = 0x2C6ECF;
     passed = 0x5C636B;
   } else {
-    // S3-Gate M05 (moto_lightmap.c) 原版浅色 3D 配色
+    // 样式18 S3-Gate M05 (moto_lightmap.c) 原版浅色 3D 配色
     col[0] = 0xDCDDDA;   // C_BLOCK 浅灰地面
     col[1] = 0xFBFBFA;   // C_ROAD 白色路面
     col[2] = 0xC5DDBF;   // C_GREEN 绿地
@@ -184,7 +232,10 @@ bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   mfcCtx.fb = fb;
   mfcCtx.hasOld = hasOld;
   mfcCtx.hasBg2D = hasBg2D;
-  mfcCtx.fogC = mapfc_to565(nightOn ? 0x2A3542 : 0xDCDDDA);
+  uint32_t fogRgb = nightOn ? 0x2A3542 : 0xDCDDDA;
+  if (themeIdx == ST_DAYNIGHT_GLASS) fogRgb = nightOn ? 0x0C131C : 0xB8DCED;
+  else if (themeIdx == ST_VICE_GLASS) fogRgb = nightOn ? 0x1E102C : 0xF2D4C4;
+  mfcCtx.fogC = mapfc_to565(fogRgb);
   mfcCtx.W = h->w; mfcCtx.H = h->h;
   mfcCtx.OW = hasOld ? mfcOld.h.w : 0; mfcCtx.OH = hasOld ? mfcOld.h.h : 0;
 
