@@ -209,6 +209,120 @@ void rasterViceRows(int y0, int y1, int step) {
 }
 
 #include "Tilt3DRaster.h"                  // musicA.134 3D 鸟瞰：位图地面 + 楼块拉伸
+
+// musicA.198：样式16/17 单遍融合鸟瞰渲染（合并 rasterRows3D + mfcRows3D，省掉整屏第二遍读写，帧率 8fps → ~12fps）
+static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int step) {
+  const MfcRowCtx &C = mfcCtx;
+  uint16_t *fb = C.fb;
+  const uint16_t *pal = RM.pal;
+  const uint16_t haze = T3dSt.haze;
+  const float invSc = 1.0f / C.sc;
+  const int W1 = (int)C.W - 1, H1 = (int)C.H - 1;
+  const int OW1 = (int)C.OW - 1, OH1 = (int)C.OH - 1;
+  for (int y = y0; y < y1; y += step) {
+    uint16_t *row = fb + y * LCD_WIDTH;
+    if (fabsf(y + 0.5f - CX) >= DN_MAP_R) {
+      for (int x = 0; x < LCD_WIDTH; x++) row[x] = T3D_FILL;
+      continue;
+    }
+    const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
+    for (int x = 0; x < xa; x++) row[x] = T3D_FILL;
+    for (int x = xb + 1; x < LCD_WIDTH; x++) row[x] = T3D_FILL;
+
+    const T3dRow &r = t3dRows[y];
+    if (!r.ok) {
+      for (int x = xa; x <= xb; x++) row[x] = haze;
+      continue;
+    }
+
+    float s = (C.py - (y + 0.5f)) / C.span;
+    if (s < -1.5f) s = -1.5f;
+    const float k = 1.0f - s;
+    const float ry = (C.D * s / k) * invSc;
+    const float lat = invSc / k;
+    const float rx0 = (xa + 0.5f - CX) * lat;
+
+    const float du0 = (rx0 * C.xf.cs + ry * C.xf.sn) * C.invX;
+    const float dv0 = (rx0 * C.xf.sn - ry * C.xf.cs) * C.invY;
+    int32_t u = (int32_t)lroundf((C.xf.cu + du0 - 0.5f) * 65536.0f);
+    int32_t v = (int32_t)lroundf((C.xf.cv + dv0 - 0.5f) * 65536.0f);
+    const int32_t du = (int32_t)lroundf((lat * C.xf.cs * C.invX) * 65536.0f);
+    const int32_t dv = (int32_t)lroundf((lat * C.xf.sn * C.invY) * 65536.0f);
+
+    int32_t ou = 0, ov = 0, odu = 0, odv = 0;
+    if (C.hasOld) {
+      const float odu0 = (rx0 * C.oxf.cs + ry * C.oxf.sn) * C.oInvX;
+      const float odv0 = (rx0 * C.oxf.sn - ry * C.oxf.cs) * C.oInvY;
+      ou = (int32_t)lroundf((C.oxf.cu + odu0 - 0.5f) * 65536.0f);
+      ov = (int32_t)lroundf((C.oxf.cv + odv0 - 0.5f) * 65536.0f);
+      odu = (int32_t)lroundf((lat * C.oxf.cs * C.oInvX) * 65536.0f);
+      odv = (int32_t)lroundf((lat * C.oxf.sn * C.oInvY) * 65536.0f);
+    }
+
+    int32_t rU = r.U0 + (xa - CX) * r.DU;
+    int32_t rV = r.V0 + (xa - CX) * r.DV;
+    const uint16_t fog = r.fog;
+
+    for (int x = xa; x <= xb; x++, u += du, v += dv, ou += odu, ov += odv, rU += r.DU, rV += r.DV) {
+      int ui = u >> 16, vi = v >> 16;
+      uint16_t color;
+      if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
+        color = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+        if (C.hasBg2D) {
+          int ex = ui < (W1 - ui) ? ui : (W1 - ui);
+          int ey = vi < (H1 - vi) ? vi : (H1 - vi);
+          int ed = ex < ey ? ex : ey;
+          if (ed < 16) {
+            const int rui = rU >> 16, rvi = rV >> 16;
+            const uint8_t idx = t3dIdx(rui, rvi);
+            uint16_t bg;
+            if (idx == 0xFF) {
+              const uint8_t bi = t3dIdxClamped(rui, rvi, true);
+              bg = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+            } else {
+              bg = pal[idx];
+            }
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 16);
+          }
+        }
+      } else if (C.hasOld && (uint32_t)(ou >> 16) < C.OW && (uint32_t)(ov >> 16) < C.OH) {
+        int oui = ou >> 16, ovi = ov >> 16;
+        color = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+        if (C.hasBg2D) {
+          int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
+          int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
+          int ed = ex < ey ? ex : ey;
+          if (ed < 16) {
+            const int rui = rU >> 16, rvi = rV >> 16;
+            const uint8_t idx = t3dIdx(rui, rvi);
+            uint16_t bg;
+            if (idx == 0xFF) {
+              const uint8_t bi = t3dIdxClamped(rui, rvi, true);
+              bg = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+            } else {
+              bg = pal[idx];
+            }
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 16);
+          }
+        }
+      } else if (C.hasBg2D) {
+        const int rui = rU >> 16, rvi = rV >> 16;
+        const uint8_t idx = t3dIdx(rui, rvi);
+        if (idx == 0xFF) {
+          const uint8_t bi = t3dIdxClamped(rui, rvi, true);
+          color = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+        } else {
+          color = pal[idx];
+        }
+      } else {
+        color = haze;
+      }
+      if (fog) color = (fog >= 256) ? haze : blendF(color, haze, fog);
+      row[x] = color;
+    }
+  }
+}
+
 uint32_t rasMsAcc = 0;                     // v5.7 统计：底图用时
 void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   unsigned long t0 = millis();
@@ -230,13 +344,14 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isGlassStyle() && t3dActive && mfcUsableAt(RM.cx, RM.cy)) {
-    // musicA.197：样式16/17 先铺满全屏 1200m 鸟瞰底图（消除左右/远景空白），再叠加前台 M04 3D 建筑（边缘16px羽化无缝融合）
-    if (rasterValid) {
-      t3dPrepare(cx, cy, sc, cs, sn, false);
-      parallelRowsAt(rasterRows3D, 0, LCD_HEIGHT, t3dMid);
-    }
-    mfcDrawScreen(RM.fb, RM.cx, RM.cy, rasterValid);
+  if (isGlassStyle() && t3dActive && rasterValid && rasMpp > 0.0f && mfcPrepareCtx(RM.fb, RM.cx, RM.cy, true)) {
+    // musicA.198：样式16/17 单遍融合渲染（M04 3D 建筑 + 全屏 1200m 鸟瞰底图 + 16px 羽化，一趟写完）
+    t3dPrepare(cx, cy, sc, cs, sn, false);
+    mfcCtx.sc = sc;
+    mfcCtx.span = t3dSpan();
+    mfcCtx.py = t3dPy();
+    mfcCtx.D = t3dD();
+    parallelRows(mfcRows3DFused, 0, LCD_HEIGHT);
   } else if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
     // musicA.195：样式18 晨昏双景前台有可用 M04 3D 语义帧时已双核画完
   } else if (themeIdx == ST_MAPFC) {

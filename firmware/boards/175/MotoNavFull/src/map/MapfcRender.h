@@ -304,8 +304,8 @@ static void __attribute__((optimize("O3"))) mfcRows(int y0, int y1, int step) {
   }
 }
 
-// 仿射采样：双核并行渲染（parallelRows），将 M04 绘制耗时从 53ms 降至 ~26ms，帧率提升至 ~14-15 fps。
-bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
+// musicA.198：准备 M04 渲染上下文（供 Style 18 的 mfcDrawScreen 和 Style 16/17 的单遍融合 mfcRows3DFused 共用）
+bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   if (!mfcUsableAt(cx, cy)) return false;
   mfcBuildPalFor(&mfcCur, mfcPalCur, &mfcPalKeyCur);
   const bool hasOld = mfcOld.have && mfcOld.px && (millis() - mfcOld.t_ms < 25000UL);
@@ -334,7 +334,12 @@ bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   } else {
     mfcCtx.ofix = 0; mfcCtx.ofiy = 0;
   }
+  return true;
+}
 
+// 仿射采样：双核并行渲染（parallelRows），将 M04 绘制耗时从 53ms 降至 ~26ms，帧率提升至 ~14-15 fps。
+bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
+  if (!mfcPrepareCtx(fb, cx, cy, hasBg2D)) return false;
   if (isGlassStyle() && t3dActive) {
     mfcCtx.sc = viewScale;
     mfcCtx.span = t3dSpan();
