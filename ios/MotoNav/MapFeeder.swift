@@ -857,6 +857,7 @@ final class MapFeeder: ObservableObject {
         if mfcBusy { return "正在取图" }
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
+        if Date().timeIntervalSince(mfcLastTry) > 25 { return nil }   // 停车不动也要保活刷新，别让固件 60s 后判过期
         if let a = mfcAnchor, hypot(x - a.x, y - a.y) < Self.mfcMoveM,
            !mfcBearing.isNaN, abs(bearing - mfcBearing) < Self.mfcTurnDeg { return "位移/转向不足" }
         return nil
