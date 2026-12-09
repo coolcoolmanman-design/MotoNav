@@ -260,7 +260,12 @@ final class MapFeeder: ObservableObject {
         let requestedStyle=Settings.shared.theme
         DispatchQueue.main.async { [weak self] in
             guard let self=self,Settings.shared.theme==requestedStyle,self.enabled,requestedStyle != 11,
-                  !self.fetching,let f=self.frame,let p=self.pose else {return}
+                  let f=self.frame,let p=self.pose else {return}
+            if requestedStyle == 18 {
+                self.maybePushMapfc(x: p.x, y: p.y, bearing: self.lastBearing ?? 0, force: true)
+                return
+            }
+            guard !self.fetching else {return}
             self.fetchChunk(f,p.x,p.y)
         }
     }
@@ -851,7 +856,7 @@ final class MapFeeder: ObservableObject {
 
     private func mfcGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
         guard Settings.shared.theme == 18 else { return "非样式18" }
-        guard Settings.shared.mapSource == Self.SRC_AMAP else { return "非高德源" }   // warpPersp 只对高德相机有效
+        guard !Settings.shared.amapKeyInUse.isEmpty else { return "未填高德 Key" }
         guard BleLink.shared.isReady else { return "BLE 未就绪" }
         guard UIApplication.shared.applicationState == .active else { return "后台不取图" }
         if mfcBusy { return "正在取图" }
@@ -883,7 +888,7 @@ final class MapFeeder: ObservableObject {
                     guard let self else { return }
                     let meta = MapfcEncoder.Meta(
                         tok: 1, frame: f.id,
-                        xDm: Int32((x * 10).rounded()), yDm: Int32((y * 10).rounded()),
+                        xDm: Int32((x.rounded() * 10).rounded()), yDm: Int32((y.rounded() * 10).rounded()),
                         lat: lat, lon: lon, bearing: shot.bearing,
                         mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                         route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av

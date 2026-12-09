@@ -572,6 +572,20 @@ final class AmapCaptureHost: NSObject {
         shotM04(ready, buildings: false)
     }
 
+    private static func decodeExact(_ cg: CGImage, width: Int, height: Int) -> [UInt32]? {
+        guard width > 8, height > 8 else { return nil }
+        var pixels = [UInt32](repeating: 0, count: width * height)
+        let ok = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return ok ? pixels : nil
+    }
+
     private func shotM04(_ job: M04Job, buildings: Bool) {
         guard m04Job?.id == job.id, let m = map else { return }
         guard UIApplication.shared.applicationState == .active else { cancel(); return }
@@ -582,17 +596,30 @@ final class AmapCaptureHost: NSObject {
                     self.finishM04(.failure(MapProcessingError.invalid("M04 画面未就绪")))
                     return
                 }
+                let side = Self.m04Side
                 guard state == 1, let cg = image?.cgImage,
-                      let decoded = Self.decodePersp(cg),
-                      decoded.width == Self.m04Side, decoded.height == Self.m04Side else {
+                      let pixels = Self.decodeExact(cg, width: side, height: side) else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.shotM04(job, buildings: buildings) }
+                    return
+                }
+                // 确认下半区（车周区域）已真正渲染出不透明地图，避免 GPU 首拍空帧
+                let startIdx = (side / 4) * side
+                var opaque = 0, samples = 0
+                var idx = startIdx
+                while idx < pixels.count {
+                    samples += 1
+                    if (pixels[idx] >> 24) >= 200 { opaque += 1 }
+                    idx += 131
+                }
+                if samples == 0 || opaque * 10 < samples * 8 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.shotM04(job, buildings: buildings) }
                     return
                 }
                 if !buildings {
-                    cur.plainPixels = decoded.pixels
+                    cur.plainPixels = pixels
                     self.m04Job = cur
                     m.isShowsBuildings = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in self?.shotM04(cur, buildings: true) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in self?.shotM04(cur, buildings: true) }
                     return
                 }
                 guard let plain = cur.plainPixels else {
@@ -600,8 +627,8 @@ final class AmapCaptureHost: NSObject {
                     return
                 }
                 self.finishM04(.success(M04Shot(
-                    plain: plain, withBuildings: decoded.pixels,
-                    width: decoded.width, height: decoded.height,
+                    plain: plain, withBuildings: pixels,
+                    width: side, height: side,
                     au: cur.au, av: cur.av, mmX: cur.mmX, mmY: cur.mmY,
                     bearing: cur.bearing, pitch: Self.m04Tilt, zoom: Double(m.zoomLevel)
                 )))

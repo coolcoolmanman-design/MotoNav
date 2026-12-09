@@ -276,20 +276,43 @@ enum MapfcEncoder {
         let n = w * h
         guard plain.count == n, withBuildings.count == n else { return nil }
 
-        // 1) S3-Gate A7 双截图楼块掩膜
+        // 1) S3-Gate A7 双截图楼块掩膜（纯亮度差分，与高德底图配色无关）
         let mask = buildingMask(plain: plain, with: withBuildings, w: w, h: h)
         let basePixels = mask != nil ? plain : withBuildings
-        let keys = mask != nil ? plainKeys : allKeys
 
-        // 2) ClassifyMix（保住全部抗锯齿边缘）
-        var cache = [Int: Int](minimumCapacity: 2048)
-        var mix = [Int](repeating: 0, count: n)
+        // 2) 底图语义分类：复用 iOS 高德标准底图实测分类器（白路/黄橙主干道/灰高架/绿地/水面），
+        //    再按 4 邻域边缘软混色生成 fmt 3 抗锯齿过渡，彻底避免标准底图与自定义样式色表错配
+        let baseRaw = MapGeo.classifyAmapBase(basePixels, w: w, h: h)
+        var baseCls = [Int](repeating: Int(Cls.ground.rawValue), count: n)
         for i in 0..<n {
-            let px = basePixels[i]
-            if (px >> 24) < 200 {
-                mix[i] = mixPure(Int(Cls.ground.rawValue))
-            } else {
-                mix[i] = classifyMixPixel(Int(px), keys: keys, cache: &cache)
+            if (basePixels[i] >> 24) < 200 {
+                baseCls[i] = Int(Cls.ground.rawValue)
+                continue
+            }
+            switch baseRaw[i] {
+            case MapGeo.PX_ROAD:  baseCls[i] = Int(Cls.road.rawValue)
+            case MapGeo.PX_PARK:  baseCls[i] = Int(Cls.green.rawValue)
+            case MapGeo.PX_WATER: baseCls[i] = Int(Cls.water.rawValue)
+            default:              baseCls[i] = Int(Cls.ground.rawValue)
+            }
+        }
+        var mix = [Int](repeating: 0, count: n)
+        for y in 0..<h {
+            let row = y * w
+            for x in 0..<w {
+                let i = row + x
+                let c = baseCls[i]
+                var diffCls = -1, diffCnt = 0
+                if x > 0 { let o = baseCls[i - 1]; if o != c { diffCls = o; diffCnt += 1 } }
+                if x + 1 < w { let o = baseCls[i + 1]; if o != c { diffCls = o; diffCnt += 1 } }
+                if y > 0 { let o = baseCls[i - w]; if o != c { diffCls = o; diffCnt += 1 } }
+                if y + 1 < h { let o = baseCls[i + w]; if o != c { diffCls = o; diffCnt += 1 } }
+                if diffCls >= 0 && diffCnt > 0 {
+                    // 按 4 邻域异类数量柔和抗锯齿（q = 2 / 4 / 6 / 8）
+                    mix[i] = mixOf(c, diffCls, min(mixQ / 2, diffCnt * 2))
+                } else {
+                    mix[i] = mixPure(c)
+                }
             }
         }
 
