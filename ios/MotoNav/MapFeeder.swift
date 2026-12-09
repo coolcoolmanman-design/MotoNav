@@ -35,6 +35,7 @@ final class MapFeeder: ObservableObject {
     static let TYPE_RASTER = 3
     static let TYPE_GHOST = 4
     static let TYPE_PERSP = 13          // 0.16.2.137：原生 3D 底图（高德透视截图 + 距离表）
+    static let TYPE_MAPFC = 14          // 0.16.2.168：样式18「晨昏双景」m04 16 类语义帧
     static let perspMinInterval: TimeInterval = 3   // musicA.168：屏幕直出，最短 3 s 一帧
     static let perspMoveM = 20.0                    // 挪 20 m 换帧（固件 40 m 内仍可用）
     static let perspTurnDeg = 6.0                   // 转 6° 换帧（固件 8° 内可用）
@@ -111,6 +112,18 @@ final class MapFeeder: ObservableObject {
     private var perspLastTry = Date.distantPast
     private var perspAnchor: (x: Double, y: Double)?
     private var perspBearing = Double.nan
+
+    // 样式18「晨昏双景」m04 语义帧（bulk type 14）
+    private var mfcBytes: Data?
+    private var mfcId = 0
+    private var mfcAcked = true
+    private var mfcBusy = false
+    private var mfcLastTry = Date.distantPast
+    private var mfcAnchor: (x: Double, y: Double)?
+    private var mfcBearing = Double.nan
+    static let mfcMinInterval: TimeInterval = 3
+    static let mfcMoveM = 20.0
+    static let mfcTurnDeg = 6.0
 
     private var lastBearing: Double?
     private var requestSerial = 0
@@ -236,6 +249,7 @@ final class MapFeeder: ObservableObject {
         handoff.clear();confirmedCenter=nil;deferredRoofs=nil;upgradeBase=nil;lastRoofUpgradeProbe = .distantPast
         buildingInfo = ""; lastBuildingTry = .distantPast
         resetPersp()
+        resetMapfc()
         workToken.cancel(); requestSerial += 1; fetching = false
         haveChunk = false; lastFetchFail = .distantPast
         chunkBytes=nil;chunkStyle=nil;chunkAcked=false
@@ -333,6 +347,10 @@ final class MapFeeder: ObservableObject {
         var hdg = bearing
         if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
         BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
+        // musicA.185：样式18 专属 m04 语义帧推送（与瓦片/P3D 独立）
+        if Settings.shared.theme == 18, UIApplication.shared.applicationState == .active {
+            maybePushMapfc(x: x, y: y, bearing: hdg)
+        }
         if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
         // P3D 与瓦片（小地图）开关独立：瓦片关着也要推 P3D
         if !enabled { return }
@@ -825,6 +843,82 @@ final class MapFeeder: ObservableObject {
         let p = pose ?? (x: 0.0, y: 0.0, kmh: 0)
         perspLastTry = .distantPast
         maybePushPersp(x: p.x, y: p.y, bearing: lastBearing ?? 0, kmh: p.kmh, force: true)
+        mfcLastTry = .distantPast
+        maybePushMapfc(x: p.x, y: p.y, bearing: lastBearing ?? 0, force: true)
+    }
+
+    // MARK: - 样式18「晨昏双景」m04 语义帧（0.16.2.168 / 固件 musicA.185）
+
+    private func mfcGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
+        guard Settings.shared.theme == 18 else { return "非样式18" }
+        guard BleLink.shared.isReady else { return "BLE 未就绪" }
+        guard UIApplication.shared.applicationState == .active else { return "后台不取图" }
+        if mfcBusy { return "正在取图" }
+        if force { return nil }
+        if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
+        if let a = mfcAnchor, hypot(x - a.x, y - a.y) < Self.mfcMoveM,
+           !mfcBearing.isNaN, abs(bearing - mfcBearing) < Self.mfcTurnDeg { return "位移/转向不足" }
+        return nil
+    }
+
+    /// 样式18 专属：高德斜俯视出图 → MapfcEncoder 16 类语义 → type14 推给圆屏。
+    /// 复用 buildPersp 拿同一帧带侧面的透视截图（楼顶/墙明暗都在图里），不再另起相机。
+    private func maybePushMapfc(x: Double, y: Double, bearing: Double, force: Bool = false) {
+        let block = mfcGate(x: x, y: y, bearing: bearing, force: force)
+        guard block == nil, let f = frame else { return }
+        mfcLastTry = Date(); mfcBusy = true
+        mfcAnchor = (x, y); mfcBearing = bearing
+        worker.async { [weak self] in
+            guard let self else { return }
+            var packet: Data?
+            var detail = ""
+            do {
+                // 复用现有斜俯视截图（type13 的同一帧），pitch 46° 带真实侧面
+                let built = try AmapSdkRaster.buildPersp(f, ax: x, ay: y, bearing: bearing, shouldCancel: { false })
+                let shot = built.shot
+                let lat = LocationService.shared.location?.coordinate.latitude ?? 31.23
+                let lon = LocationService.shared.location?.coordinate.longitude ?? 121.47
+                // 每像素毫米：Web Mercator zoom + 纬度，纵向按 tilt 拉伸
+                let mpp = 156543.03392 * cos(lat * .pi / 180) / pow(2, shot.zoom) / 1.0
+                let mmx = max(1, Int((mpp * 1000).rounded()))
+                let mmY = max(1, Int((mpp * 1000 / cos(46 * .pi / 180)).rounded()))
+                let meta = MapfcEncoder.Meta(
+                    tok: 1, frame: f.id,
+                    xDm: Int32((x * 10).rounded()), yDm: Int32((y * 10).rounded()),
+                    lat: lat, lon: lon, bearing: bearing,
+                    mmX: mmx, mmY: mmY, zoom: Float(shot.zoom), tilt: 46,
+                    route: false, w: shot.width, h: shot.height,
+                    au: shot.width / 2, av: shot.height * 2 / 3)
+                packet = MapfcEncoder.encode(pixels: shot.pixels, w: shot.width, h: shot.height, meta: meta)
+                detail = "\(shot.width)×\(shot.height) \(mmx)/\(mmY)mm z\(String(format: "%.1f", shot.zoom))"
+            } catch { detail = error.localizedDescription }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.mfcBusy = false
+                guard let packet = packet else {
+                    self.status = "语义帧失败：\(detail)"
+                    MapPipelineTrace.event("mfc-failed", ["reason": detail])
+                    return
+                }
+                self.mfcBytes = packet
+                self.mfcId = (self.mfcId + 1) & 0xFF
+                self.mfcAcked = false
+                self.status = "晨昏双景语义帧 #\(self.mfcId)：\(packet.count / 1024) KB，\(detail)"
+                MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": packet.count])
+                self.sendMapfc()
+            }
+        }
+    }
+
+    private func sendMapfc() {
+        guard let b = mfcBytes, Settings.shared.theme == 18 else { return }
+        MapPipelineTrace.event("mfc-send", ["id": mfcId, "bytes": b.count, "ready": BleLink.shared.isReady])
+        BleLink.shared.sendBulk(type: Self.TYPE_MAPFC, id: mfcId, data: b, prio: 10)
+    }
+
+    private func resetMapfc() {
+        mfcBytes = nil; mfcAcked = true; mfcBusy = false
+        mfcAnchor = nil; mfcBearing = Double.nan; mfcLastTry = .distantPast
     }
 
     // MARK: - 路线
@@ -911,6 +1005,7 @@ final class MapFeeder: ObservableObject {
         if type == MapFeeder.TYPE_ROUTE && id == routeId { routeAcked = true }
         if type == MapFeeder.TYPE_GHOST && id == ghostId { ghostAcked = true }
         if type == Self.TYPE_PERSP && id == perspId { perspAcked = true }
+        if type == Self.TYPE_MAPFC && id == mfcId { mfcAcked = true }
     }
 
     /// 蓝牙重新连上 / 小地图重新打开：圆屏可能重启过，全部重发
