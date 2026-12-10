@@ -895,7 +895,9 @@ final class MapFeeder: ObservableObject {
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
         if Date().timeIntervalSince(mfcLastTry) > 10 { return nil }   // 0.16.2.173：每 10s 保活刷新
-        if let a = mfcAnchor, hypot(x - a.x, y - a.y) < Self.mfcMoveM,
+        let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
+        let moveThreshold = isGlass ? 35.0 : Self.mfcMoveM
+        if let a = mfcAnchor, hypot(x - a.x, y - a.y) < moveThreshold,
            !mfcBearing.isNaN, abs(bearing - mfcBearing) < Self.mfcTurnDeg { return "位移/转向不足" }
         return nil
     }
@@ -913,7 +915,11 @@ final class MapFeeder: ObservableObject {
         let ayLead = (y + cos(rad) * leadM).rounded()
         let lat = LocationService.shared.location?.coordinate.latitude ?? 31.23
         let lon = LocationService.shared.location?.coordinate.longitude ?? 121.47
-        AmapCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing) { [weak self] res in
+        let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
+        let targetMpp = isGlass ? AmapCaptureHost.m04GlassTargetMpp : AmapCaptureHost.m04TargetMpp
+        let centerFwd = isGlass ? 130.0 : 55.0
+        AmapCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
+                                          targetMpp: targetMpp, centerForward: centerFwd) { [weak self] res in
             guard let self else { return }
             switch res {
             case .failure(let err):

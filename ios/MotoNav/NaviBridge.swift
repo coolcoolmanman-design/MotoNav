@@ -959,28 +959,44 @@ final class NaviBridge: NSObject, ObservableObject {
         BleLink.shared.send("#z,0")
     }
 
-    /// 手机 GPS 车速（km/h）。导航中高德 AMapNaviLocation.speed 在真机恒为 0，
-    /// 手机 GPS 的 CLLocation.speed 才是用户在手机上看到的那个数（网页路线模式一直用的就是它）。
-    /// 定位过期 / 无有效速度时返回 nil，由调用方退回高德值。
-    static func phoneGpsKmh() -> Int? {
+    /// 手机 GPS 实时硬件速度（km/h，仅接受新鲜 < 5s 且精度 <= 65m 的有效多普勒测速）。
+    static func phoneRawGpsKmh() -> Int? {
         guard let c = LocationService.shared.location,
-              abs(c.timestamp.timeIntervalSinceNow) < 12 else { return nil }
-        if c.speed >= 0 { return Int((c.speed * 3.6).rounded()) }
+              c.speed >= 0,
+              c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 65,
+              abs(c.timestamp.timeIntervalSinceNow) < 5 else { return nil }
+        return Int((c.speed * 3.6).rounded())
+    }
+
+    /// 手机 GPS 位移推速兜底（仅接受新鲜 < 6s 的去漂移推速）。
+    static func phoneDerivedGpsKmh() -> Int? {
         let derived = LocationService.shared.derivedSpeedKmh
-        if derived >= 0 && Date().timeIntervalSince(LocationService.shared.derivedSpeedAt) < 12 {
+        if derived >= 0 && Date().timeIntervalSince(LocationService.shared.derivedSpeedAt) < 6 {
             return derived
         }
         return nil
     }
 
-    /// .163：真实导航中手机 GPS 直通兜底。
-    /// 1) 始终用手机 GPS 实时刷新车速（即使高德 mnLocation 断流 9s 也不归零）；
-    /// 2) 若高德 mnLocation 超过 2.5s 无帧，自动用手机 WGS84→GCJ02 接管圆屏定位与朝向。
+    static func phoneGpsKmh() -> Int? {
+        phoneRawGpsKmh() ?? phoneDerivedGpsKmh()
+    }
+
+    /// .178：真实导航中手机 GPS 直通兜底（修复车速虚高/滞后，及 mnLocation 停帧时朝向回正北 0° 的问题）。
     private var lastNaviPos: (lat: Double, lng: Double, at: Date)?
+    private var lastGoodHeading: Double?
+    private var phoneTrackPos: (lat: Double, lng: Double)?
+    private static func bearingDeg(fromLat: Double, fromLng: Double, toLat: Double, toLng: Double) -> Double {
+        let dN = (toLat - fromLat) * 111_320.0
+        let dE = (toLng - fromLng) * 111_320.0 * cos(fromLat * .pi / 180.0)
+        var deg = atan2(dE, dN) * 180.0 / .pi
+        if deg < 0 { deg += 360.0 }
+        return deg
+    }
+
     func onPhoneNavLocation(_ l: CLLocation) {
         guard navigating, !emulating, !cruising else { return }
         guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100 else { return }
-        if let kmh = Self.phoneGpsKmh() {
+        if let kmh = Self.phoneRawGpsKmh() ?? Self.phoneDerivedGpsKmh() {
             speedKmhNow = kmh
             speedMps = Double(kmh) / 3.6
             if uiSpeed != kmh { uiSpeed = kmh }
@@ -991,11 +1007,28 @@ final class NaviBridge: NSObject, ObservableObject {
         if Date().timeIntervalSince(lastLocAt) > 2.5 {
             let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
             myLat = g.lat; myLng = g.lng
-            let brg = l.course >= 0 ? l.course : cruiseHeading
-            if l.course >= 0 { cruiseHeading = l.course }
+            var courseOk = l.course >= 0 && l.speed >= 1.5
+            if #available(iOS 13.4, *), courseOk {
+                courseOk = l.courseAccuracy >= 0 && l.courseAccuracy <= 35
+            }
+            let brg: Double
+            if courseOk {
+                brg = l.course
+                lastGoodHeading = brg
+                cruiseHeading = brg
+            } else if l.horizontalAccuracy <= 25, let prev = phoneTrackPos,
+                      Self.distM(prev.lat, prev.lng, g.lat, g.lng) >= max(8.0, l.horizontalAccuracy * 0.6) {
+                brg = Self.bearingDeg(fromLat: prev.lat, fromLng: prev.lng, toLat: g.lat, toLng: g.lng)
+                lastGoodHeading = brg
+                cruiseHeading = brg
+                phoneTrackPos = (g.lat, g.lng)
+            } else {
+                brg = lastGoodHeading ?? cruiseHeading
+            }
+            if phoneTrackPos == nil && l.horizontalAccuracy <= 35 { phoneTrackPos = (g.lat, g.lng) }
             ShareGuide.shared.onLocation(myLat, myLng)
             MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: brg, kmh: speedKmhNow)
-            gpsLog("📱手机GPS接管(mn停\(Int(Date().timeIntervalSince(lastLocAt)))s) spd=\(speedKmhNow) 坐标=\(String(format: "%.5f,%.5f", myLat, myLng)) | " + LocationService.shared.debugStatus)
+            gpsLog("📱手机GPS接管(mn停\(Int(Date().timeIntervalSince(lastLocAt)))s) spd=\(speedKmhNow) brg=\(Int(brg)) 坐标=\(String(format: "%.5f,%.5f", myLat, myLng)) | " + LocationService.shared.debugStatus)
         }
     }
 
@@ -1254,10 +1287,15 @@ extension NaviBridge {
                 lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
             }
         }
-        let kmh = emulating ? naviKmh : (Self.phoneGpsKmh() ?? (naviKmh > 0 ? naviKmh : (naviDerived ?? 0)))
+        let kmh = emulating ? naviKmh : (Self.phoneRawGpsKmh() ?? (naviKmh > 0 ? naviKmh : (naviDerived ?? Self.phoneDerivedGpsKmh() ?? 0)))
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
+        if l.heading >= 0 && (kmh >= 3 || lastGoodHeading == nil) {
+            lastGoodHeading = l.heading
+            cruiseHeading = l.heading
+        }
+        let effHeading = (l.heading >= 0 && (kmh >= 3 || lastGoodHeading == nil)) ? l.heading : (lastGoodHeading ?? l.heading)
         let coord = l.coordinate.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "nil"
         // .160 坐标交叉校验：手机 WGS-84 转 GCJ-02 后与高德导航坐标对比，
         // 偏差 >200m 说明其中一路定位源在漂（正常应 <50m）。
@@ -1267,14 +1305,15 @@ extension NaviBridge {
             let delta = Self.distM(Double(nc.latitude), Double(nc.longitude), g.lat, g.lng)
             cross = String(format: "高德↔手机=%.0fm", delta)
         }
-        gpsLog("naviSpd=\(naviKmh) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(l.heading)) \(cross) | " + LocationService.shared.debugStatus)
+        gpsLog("naviSpd=\(naviKmh) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(effHeading)) \(cross) | " + LocationService.shared.debugStatus)
         lastLocAt = Date()
         if let c = l.coordinate {
             myLat = Double(c.latitude); myLng = Double(c.longitude)
+            phoneTrackPos = (myLat, myLng)
             if let p = tripPosition { let d = Self.distM(p.lat,p.lng,myLat,myLng); if d < 300 { tripMeters += d } }
             tripPosition = (myLat,myLng); tripMaxKmh = max(tripMaxKmh,kmh)
             ShareGuide.shared.onLocation(myLat, myLng)
-            MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: l.heading, kmh: kmh)
+            MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: effHeading, kmh: kmh)
         }
         let msg = "#v,\(kmh)"
         if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }

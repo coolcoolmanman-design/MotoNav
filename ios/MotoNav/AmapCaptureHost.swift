@@ -445,6 +445,8 @@ final class AmapCaptureHost: NSObject {
         let frame: MapGeo.Frame
         let ax: Double, ay: Double
         let bearing: Double
+        let targetMpp: Double
+        let centerForward: Double
         var zoom: Double
         var flipped: Bool
         var plainPixels: [UInt32]?
@@ -454,13 +456,16 @@ final class AmapCaptureHost: NSObject {
     }
 
     static let m04Side = 530                 // 466 + 2 * MARGIN(32)，与 S3-Gate FullColor.geo 一致
-    static let m04TargetMpp = 0.65           // 0.65 m/px（345m×345m 覆盖，60km/h 前视 ~15s，楼块清晰且永不跑出上沿）
+    static let m04TargetMpp = 0.65           // 样式18：0.65 m/px（345m×345m 原生 1:1 覆盖）
+    static let m04GlassTargetMpp = 1.45      // 0.16.2.178：样式16/17 鸟瞰宽幅 1.45 m/px（768m×768m，左右 ±384m 填满整个圆屏）
     static let m04Tilt = 18.0                // 0.16.2.177：18° 微倾立体视角（保留清晰 3D 屋顶与侧墙，远近透视比压至 1.06×，基本消除换帧放大跳变）
-    private static var m04CachedZoom = 16.45
+    private static var m04CachedZoomNarrow = 17.9
+    private static var m04CachedZoomWide = 16.75
     private var m04Job: M04Job?
     private var m04Pending: ((Result<M04Shot, Error>) -> Void)?
 
     func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
+                    targetMpp: Double = m04TargetMpp, centerForward: Double = 55.0,
                     completion: @escaping (Result<M04Shot, Error>) -> Void) {
         precondition(Thread.isMainThread)
         guard m04Pending == nil, perspPending == nil else {
@@ -479,9 +484,12 @@ final class AmapCaptureHost: NSObject {
             m.showsUserLocation = false
             m.isShowTraffic = false
             serial += 1
+            let initZoom = targetMpp > 1.0 ? Self.m04CachedZoomWide : Self.m04CachedZoomNarrow
             let job = M04Job(id: serial, frame: f, ax: ax.rounded(), ay: ay.rounded(),
-                             bearing: bearing, zoom: Self.m04CachedZoom, flipped: false,
-                             plainPixels: nil, au: side / 2, av: 307, mmX: 420, mmY: 420, calibTries: 0)
+                             bearing: bearing, targetMpp: targetMpp, centerForward: centerForward,
+                             zoom: initZoom, flipped: false,
+                             plainPixels: nil, au: side / 2, av: 307, mmX: Int((targetMpp * 1000).rounded()),
+                             mmY: Int((targetMpp * 1000).rounded()), calibTries: 0)
             m04Pending = completion
             m04Job = job
             started = Date()
@@ -500,9 +508,9 @@ final class AmapCaptureHost: NSObject {
     private func applyM04Camera(_ job: M04Job) {
         guard m04Job?.id == job.id, let m = map else { return }
         let rad = job.bearing * Double.pi / 180
-        // 相机中心前移 55m（18° 倾角下车位落在画面下方 av≈355），保留 ~230m 前视余量
-        let cx = job.ax + sin(rad) * 55.0
-        let cy = job.ay + cos(rad) * 55.0
+        // 按样式前移相机中心（样式18: 55m，样式16/17 宽幅鸟瞰: 130m），保留充足前视余量
+        let cx = job.ax + sin(rad) * job.centerForward
+        let cy = job.ay + cos(rad) * job.centerForward
         m.isShowsBuildings = false
         m.centerCoordinate = CLLocationCoordinate2D(latitude: job.frame.lat(cy), longitude: job.frame.lng(cx))
         m.setZoomLevel(CGFloat(job.zoom), animated: false)
@@ -550,24 +558,27 @@ final class AmapCaptureHost: NSObject {
         let dyPx = max(1.0, hypot(Double(fwd.x - back.x), Double(fwd.y - back.y)))
         let mmX = Int((100_000.0 / dxPx).rounded())
         let mmY = Int((50_000.0 / dyPx).rounded())
-        let err = Double(mmX) / (Self.m04TargetMpp * 1000.0)
+        let targetMm = job.targetMpp * 1000.0
+        let err = Double(mmX) / targetMm
         if abs(err - 1.0) > 0.015 && job.calibTries < 3 {
             var adj = job
             let dz = log2(err)
             adj.zoom = max(15.5, min(18.5, job.zoom + dz))
             adj.calibTries += 1
-            Self.m04CachedZoom = adj.zoom
+            if job.targetMpp > 1.0 { Self.m04CachedZoomWide = adj.zoom } else { Self.m04CachedZoomNarrow = adj.zoom }
             m04Job = adj
             m.setZoomLevel(CGFloat(adj.zoom), animated: false)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in self?.calibrateM04(adj) }
             return
         }
-        // 防止高德相机未就绪时测出异常 mmX（如 350 或 1100）导致画面突然放大/缩小
-        if mmX < 550 || mmX > 760 {
+        // 防止高德相机未就绪时测出异常 mmX 导致画面突然放大/缩小
+        let minMm = Int((targetMm * 0.80).rounded())
+        let maxMm = Int((targetMm * 1.22).rounded())
+        if mmX < minMm || mmX > maxMm {
             finishM04(.failure(MapProcessingError.invalid("M04 比例尺异常(\(mmX))，跳过本帧")))
             return
         }
-        Self.m04CachedZoom = job.zoom
+        if job.targetMpp > 1.0 { Self.m04CachedZoomWide = job.zoom } else { Self.m04CachedZoomNarrow = job.zoom }
         var ready = job
         let side = Self.m04Side
         ready.au = max(16, min(side - 16, Int(carPt.x.rounded())))
