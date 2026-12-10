@@ -1,3 +1,13 @@
+# MotoNav Android Wi-Fi 3D v35（修复白天矢量 3D 楼块不显示）
+
+## v35 修复
+- 白天矢量 3D 样式（冰川立体 / 晴空暖灰 / 极光透视）底图从 `MAP_TYPE_NAVI` 改回 `MAP_TYPE_NORMAL`。
+  - 高德 `MAP_TYPE_NAVI` 的 3D 楼块只在路口放大级（zoom≥18）渲染，常速导航 zoom≈17 时整屏无 3D 楼块，且 `showBuildings()` 仅对 NORMAL 生效；
+  - 改回 `MAP_TYPE_NORMAL` 后，常速导航（zoom 17.15–17.85，54° 倾角）即可渲染 3D 楼块，v33 高反差色矩阵照常生效；
+  - 夜间（`MAP_TYPE_NIGHT`）、暗夜黑金、实景卫星不受影响。
+
+---
+
 # MotoNav Android Wi-Fi 3D v33（5 套高反差 3D 地图风格全面升级 + v32 全部优化保留）
 
 ## v33 3D 小地图风格升级（共 5 套，白天/夜间独立可选）
