@@ -348,16 +348,21 @@ class RoundHudOverlayView(context: Context) : View(context) {
         val hasMulti = multi.any { it.color in 1..3 && it.seconds > 0 }
         val hasSingle = state.lightSec > 0 && state.lightColor in 1..3
         if (!hasCross) {
-            if (hasMulti) {
-                drawVerticalProposalAMultiLight(canvas, multi, state.dir, spec, compact = false)
+            if (hasMulti || hasSingle) {
+                val displayLights = if (hasMulti) multi else {
+                    val slot = when (state.dir) {
+                        "L", "SL", "U" -> AmapAutoTrafficReceiver.DIR_LEFT
+                        "R", "SR" -> AmapAutoTrafficReceiver.DIR_RIGHT
+                        else -> AmapAutoTrafficReceiver.DIR_STRAIGHT
+                    }
+                    listOf(AmapAutoTrafficReceiver.DirLight(slot, state.lightColor, state.lightSec))
+                }
+                drawVerticalProposalAMultiLight(canvas, displayLights, state.dir, spec, compact = false)
                 if (state.camLimit > 0) {
                     drawSpeedLimitBadge(canvas, 382f, 330f, state.camLimit, radius = 21f)
                 }
             } else {
-                if (hasSingle) {
-                    val col = lightColorInt(state.lightColor)
-                    drawRightAlertBadge(canvas, 396f, 240f, state.lightSec.toString(), col, night)
-                } else if (state.lightDistM in 1..300) {
+                if (state.lightDistM in 1..300) {
                     drawRightAlertBadge(canvas, 396f, 240f, "${state.lightDistM}m", 0xFFE53935.toInt(), night)
                 } else if (state.camDistM in 1..800 && state.camLimit > 0) {
                     drawRightAlertBadge(canvas, 396f, 240f, "${state.camDistM}m", 0xFFFF9500.toInt(), night)
@@ -369,17 +374,19 @@ class RoundHudOverlayView(context: Context) : View(context) {
         } else {
             // Junction enlargement active: place speed limit next to speed badge on left if traffic light is shown,
             // and render compact Proposal A vertical capsule cleanly below-right of cardRect!
-            if (hasMulti) {
+            if (hasMulti || hasSingle) {
                 if (state.camLimit > 0) {
                     drawSpeedLimitBadge(canvas, 130f, 312f, state.camLimit, radius = 20f)
                 }
-                drawVerticalProposalAMultiLight(canvas, multi, state.dir, spec, compact = true)
-            } else if (hasSingle) {
-                if (state.camLimit > 0) {
-                    drawSpeedLimitBadge(canvas, 130f, 312f, state.camLimit, radius = 20f)
+                val displayLights = if (hasMulti) multi else {
+                    val slot = when (state.dir) {
+                        "L", "SL", "U" -> AmapAutoTrafficReceiver.DIR_LEFT
+                        "R", "SR" -> AmapAutoTrafficReceiver.DIR_RIGHT
+                        else -> AmapAutoTrafficReceiver.DIR_STRAIGHT
+                    }
+                    listOf(AmapAutoTrafficReceiver.DirLight(slot, state.lightColor, state.lightSec))
                 }
-                val col = lightColorInt(state.lightColor)
-                drawRightAlertBadge(canvas, 378f, 310f, state.lightSec.toString(), col, night, radius = 24f)
+                drawVerticalProposalAMultiLight(canvas, displayLights, state.dir, spec, compact = true)
             } else if (state.camLimit > 0) {
                 drawSpeedLimitBadge(canvas, 388f, 312f, state.camLimit, radius = 22f)
             }
@@ -689,25 +696,25 @@ class RoundHudOverlayView(context: Context) : View(context) {
             rawActive
         }
 
-        val itemW = if (compact) 76f else 88f
-        val itemH = if (compact) 30f else 38f
+        val itemW = if (compact) 86f else 102f
+        val itemH = if (compact) 32f else 42f
         val gap = if (compact) 5f else 7.5f
         val pad = if (compact) 4.5f else 5.5f
         val totalH = active.size * itemH + (active.size - 1) * gap
         val centerY = if (compact) 308f else 246f
         val startY = centerY - totalH / 2f
-        val rightX = if (compact) 416f else 426f
+        val rightX = if (compact) 418f else 428f
         val dockRect = RectF(
             rightX - itemW - pad,
             startY - pad,
             rightX + pad,
             startY + totalH + pad
         )
-        val dockCorner = if (compact) 17f else 21f
+        val dockCorner = if (compact) 18f else 23f
 
-        // 1. Sleek dark glass vertical dock + subtle rim + top sheen
+        // 1. Sleek dark glass vertical dock + subtle rim
         canvas.drawRoundRect(dockRect, dockCorner, dockCorner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = (spec.badgeFill and 0x00FFFFFF) or 0xE2000000.toInt()
+            color = (spec.badgeFill and 0x00FFFFFF) or 0xE6000000.toInt()
         })
         canvas.drawRoundRect(dockRect, dockCorner, dockCorner, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE; strokeWidth = 1.6f; color = spec.badgeStroke
@@ -716,7 +723,7 @@ class RoundHudOverlayView(context: Context) : View(context) {
         val numP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
-            textScaleX = 0.90f
+            textScaleX = 0.94f
         }
         val rowBgP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val rowRimP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.0f }
@@ -743,45 +750,41 @@ class RoundHudOverlayView(context: Context) : View(context) {
                 canvas.drawRoundRect(rowRect, itemH / 2f, itemH / 2f, rowRimP)
             }
 
-            // Left: refined automotive-grade SOLID vector direction arrow
-            val arrowCx = ix + (if (compact) 18.5f else 21.5f)
-            val arrowCy = iy + itemH / 2f
-            val aScale = if (compact) 0.78f else 0.96f
-            canvas.save()
-            canvas.translate(arrowCx, arrowCy)
-            canvas.scale(aScale, aScale)
-            drawDirSignalArrow(canvas, item.dir, 0f, 0f, if (isNavMatch) Color.WHITE else 0xDCE8F0F6.toInt())
-            canvas.restore()
-
-            // Right: glowing filled countdown circle
-            val circleR = (itemH - 4f) / 2f
-            val circleCx = rightX - circleR - 2f
+            // v34 Left: glowing filled light circle with refined solid direction arrow INSIDE
+            val circleR = (itemH - 6f) / 2f
+            val circleCx = ix + circleR + 3f
             val circleCy = iy + itemH / 2f
 
-            haloP.color = (col and 0x00FFFFFF) or 0x48000000
-            canvas.drawCircle(circleCx, circleCy, circleR + 3.0f, haloP)
+            haloP.color = (col and 0x00FFFFFF) or 0x44000000
+            canvas.drawCircle(circleCx, circleCy, circleR + 2.6f, haloP)
 
             fillP.color = col
             canvas.drawCircle(circleCx, circleCy, circleR, fillP)
 
-            rimP.color = 0x68FFFFFF
+            rimP.color = 0x70FFFFFF
             canvas.drawCircle(circleCx, circleCy, circleR - 0.7f, rimP)
 
+            val aScale = if (compact) 0.66f else 0.84f
+            val arrowCol = if (item.color == 3) 0xFF1A1604.toInt() else Color.WHITE
+            canvas.save()
+            canvas.translate(circleCx, circleCy)
+            canvas.scale(aScale, aScale)
+            drawDirSignalArrow(canvas, item.dir, 0f, 0f, arrowCol)
+            canvas.restore()
+
+            // v34 Right (OUTSIDE circle): large crisp countdown digits matching the traffic light color!
             val secStr = item.seconds.coerceAtMost(999).toString()
             val baseSize = when {
-                secStr.length >= 3 -> if (compact) 11.5f else 13.5f
-                else -> if (compact) 14.5f else 18.0f
+                secStr.length >= 3 -> if (compact) 17.0f else 22.0f
+                else -> if (compact) 21.0f else 28.0f
             }
             numP.textSize = baseSize
-            if (item.color == 3) {
-                numP.color = 0xFF1A1604.toInt()
-                numP.clearShadowLayer()
-            } else {
-                numP.color = Color.WHITE
-                numP.setShadowLayer(2.2f, 0f, 1f, 0x88000000.toInt())
-            }
+            numP.color = col
+            numP.setShadowLayer(3.0f, 0f, 1.2f, 0xCC000000.toInt())
+            val numAreaLeft = circleCx + circleR + 2f
+            val numCx = (numAreaLeft + rightX - 3f) / 2f
             val baseline = circleCy - (numP.descent() + numP.ascent()) / 2f
-            canvas.drawText(secStr, circleCx, baseline, numP)
+            canvas.drawText(secStr, numCx, baseline, numP)
         }
     }
 

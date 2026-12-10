@@ -365,12 +365,14 @@ object NaviBridge {
             curDir = iconToDir(icon)
             val path = navi?.naviPath
             val key = "${path?.pathid}:$step:$icon"
-            // v2.0 路线变化（新规划、偏航重算）时把整条路线发给小地图
+            // v34 路线变化（新规划、偏航重算、临时切换更优路线）时用几何指纹判断，避免 pathid 复用漏刷新
             if (path != null) {
-                val pk = "${path.pathid}:${path.allLength}"
+                val clCheck = path.coordList
+                val midPt = if (clCheck != null && clCheck.isNotEmpty()) clCheck[clCheck.size / 2] else null
+                val pk = "${path.pathid}:${path.allLength}:${clCheck?.size ?: 0}:${midPt?.latitude?.times(1e4)?.toInt() ?: 0}:${midPt?.longitude?.times(1e4)?.toInt() ?: 0}"
                 if (pk != lastRouteKey) {
                     try {
-                        val cl = path.coordList
+                        val cl = clCheck
                         if (cl != null && cl.size >= 2) {
                             MapFeeder.onRoute(pk, cl.map { doubleArrayOf(it.latitude, it.longitude) }, routeLights())
                             lastRouteKey = pk
@@ -393,7 +395,7 @@ object NaviBridge {
                             }
                         }
                     } catch (_: Exception) {}
-                } else if (t - lastTrafficAt > 15_000L) {
+                } else if (t - lastTrafficAt > 8_000L) {
                     pushTraffic()
                 }
             }
@@ -444,7 +446,7 @@ object NaviBridge {
                 if (lightBase >= 0) pushLight(max(0, (lightBase - speed * ((now() - lightAt) / 1000.0 + leadS())).roundToInt()))
             }
             trackCamera()
-            if (now() - lastTrafficAt > 15_000) pushTraffic()                      // v20 每 15 秒刷新一次路况，与手机高德保持同步
+            if (now() - lastTrafficAt > 8_000) pushTraffic()                      // v34 每 8 秒刷新一次路况，与手机高德保持同步
             handler.postDelayed(this, TICK_MS)
         }
     }
@@ -914,11 +916,13 @@ object NaviBridge {
                     // v3.8 “手机系统语音”模式：高德把播报文字交给我们念；v5.1 高德自己念时用它来压低音乐
                     "onGetNavigationText" -> NaviVoice.onNaviText(args?.lastOrNull { it is String } as? String, usingComponent)
                     // v3.0 算路结果交给选路线页面
-                    "onCalculateRouteSuccess" -> { val cb = routeCallback; val a = args?.getOrNull(0); handler.post { if (arrivalSession.isOpen(epoch)) { cb?.invoke(true, a); setRerouting(false); ShareGuide.onCalcDone(true) } } }
+                    "onCalculateRouteSuccess" -> { val cb = routeCallback; val a = args?.getOrNull(0); handler.post { if (arrivalSession.isOpen(epoch)) { lastRouteKey = ""; lastTrafficAt = 0L; cb?.invoke(true, a); setRerouting(false); ShareGuide.onCalcDone(true); pushTraffic() } } }
                     "onCalculateRouteFailure" -> { val cb = routeCallback; val a = args?.getOrNull(0); handler.post { if (arrivalSession.isOpen(epoch)) { cb?.invoke(false, a); setRerouting(false); ShareGuide.onCalcDone(false) } } }
                     // v4.5 偏航：按分享路线导航时，高德重算完我们再按原路线重新规划；v4.9 圆屏显示“重新规划中”
-                    "onReCalculateRouteForYaw" -> handler.post { setRerouting(true); ShareGuide.onYaw() }
-                    "onReCalculateRouteForTrafficJam" -> handler.post { setRerouting(true) }
+                    "onReCalculateRouteForYaw" -> handler.post { lastRouteKey = ""; lastTrafficAt = 0L; setRerouting(true); ShareGuide.onYaw() }
+                    "onReCalculateRouteForTrafficJam" -> handler.post { lastRouteKey = ""; lastTrafficAt = 0L; setRerouting(true) }
+                    "onSwitchParallelRoad" -> handler.post { lastRouteKey = ""; lastTrafficAt = 0L; pushTraffic() }
+                    "onNaviRouteNotify" -> handler.post { lastRouteKey = ""; lastTrafficAt = 0L; pushTraffic() }
                     // v4.9 GPS 信号弱 / 更快路线 / 路况变化
                     "onGpsSignalWeak" -> (args?.getOrNull(0) as? Boolean)?.let { w -> handler.post { setGpsWeak(w) } }
                     "onSuggestChangePath" -> { val a = args; handler.post { onSuggestChangePath(a) } }
@@ -1166,6 +1170,10 @@ object NaviBridge {
         val naviList = try {
             if (allLen > 0) n.getTrafficStatuses(0, allLen) else null
         } catch (_: Throwable) { null }
+        val remStart = (allLen - uiRemainM.coerceAtLeast(0)).coerceIn(0, (allLen - 50).coerceAtLeast(0))
+        val remList = try {
+            if (remStart > 50 && allLen > remStart + 50) n.getTrafficStatuses(remStart, allLen) else null
+        } catch (_: Throwable) { null }
 
         // 尝试从 steps -> links 抽取逐 link 路况（与 buildOfficialRouteGeometry 逐米同源）
         val linkRaw = ArrayList<Pair<Int, Int>>() // (lenM, status 0..4)
@@ -1220,15 +1228,20 @@ object NaviBridge {
 
         val pathKnown = countNonUnknown(pathList)
         val naviKnown = countNonUnknown(naviList)
+        val remKnown = countNonUnknown(remList)
         val pathTrans = countTransitions(pathList)
         val naviTrans = countTransitions(naviList)
+        val remTrans = countTransitions(remList)
         val linkTrans = if (linkKnown > 0) countLinkTransitions() else 0
 
-        // 优先官方 path.getTrafficStatuses()；若 links 分段更细且有真实色变则用 links；否则若 navi 更细则用 navi
-        val useLinks = linkKnown > 0 && linkTrans > maxOf(pathTrans, naviTrans)
-        val usePath = !useLinks && !pathList.isNullOrEmpty() && (pathTrans >= naviTrans || pathKnown >= naviKnown)
+        // v34：优先选择色变最精细的官方实时路况源（新增 rem=n.getTrafficStatuses(traveled, allLen) 对齐手机端剩余光柱）
+        val bestListTrans = maxOf(pathTrans, naviTrans, remTrans)
+        val useLinks = linkKnown > 0 && linkTrans > bestListTrans
+        val useRem = !useLinks && !remList.isNullOrEmpty() && remKnown > 0 && (remTrans > maxOf(pathTrans, naviTrans) || (remTrans == maxOf(pathTrans, naviTrans) && remKnown > maxOf(pathKnown, naviKnown)))
+        val usePath = !useLinks && !useRem && !pathList.isNullOrEmpty() && (pathTrans >= naviTrans || pathKnown >= naviKnown)
         val srcTag = when {
             useLinks -> "links"
+            useRem -> "rem"
             usePath -> "path"
             !naviList.isNullOrEmpty() -> "navi"
             !pathList.isNullOrEmpty() -> "path"
@@ -1261,9 +1274,13 @@ object NaviBridge {
                 pos += len
             }
         } else {
-            val list = if (srcTag == "path") pathList else naviList
+            val list = when (srcTag) {
+                "rem" -> remList
+                "path" -> pathList
+                else -> naviList
+            }
             if (list.isNullOrEmpty()) {
-                Wifi3DDebug.lastTrafficSummary = "未获取到路况段 (all=${allLen}m path=${pathList?.size ?: 0} navi=${naviList?.size ?: 0} lk=${linkRaw.size})"
+                Wifi3DDebug.lastTrafficSummary = "未获取到路况段 (all=${allLen}m path=${pathList?.size ?: 0} navi=${naviList?.size ?: 0} rem=${remList?.size ?: 0} lk=${linkRaw.size})"
                 return
             }
             for (o in list) {
@@ -1271,8 +1288,8 @@ object NaviBridge {
                 if (l > 0) rawSum += l
             }
             val remNow = uiRemainM.coerceAtLeast(0)
-            val isRemainingOnly = allLen > 200 && remNow > 0 && remNow < (allLen * 0.85).toInt() &&
-                kotlin.math.abs(rawSum - remNow) < kotlin.math.abs(rawSum - allLen)
+            val isRemainingOnly = srcTag == "rem" || (allLen > 200 && remNow > 0 && remNow < (allLen * 0.85).toInt() &&
+                kotlin.math.abs(rawSum - remNow) < kotlin.math.abs(rawSum - allLen))
             baseOffset = if (isRemainingOnly) (allLen - rawSum).coerceAtLeast(0) else 0
             pos = baseOffset
             for (o in list) {

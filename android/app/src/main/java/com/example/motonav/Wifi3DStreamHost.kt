@@ -456,9 +456,9 @@ object Wifi3DStreamHost {
                 curTraveledM = projM
                 anchorRouteM = projM
                 anchorOnRoute = distSq <= 25.0 * 25.0
-                // v30：已走灰线重绘间隔放宽到 60m，且正在转弯（|bearingVel|>12°/s）时延后至出弯回正再刷，消除过弯 GL 抖动
-                val turningNow = kotlin.math.abs(bearingVel) > 12f
-                if (!turningNow && kotlin.math.abs(curTraveledM - lastTraveledRedrawM) >= 60.0) {
+                // v34：已走灰线每 10m 实时刷灰，避免身后残留长段绿/黄线；仅急转弯(>28°/s)略微延后
+                val turningNow = kotlin.math.abs(bearingVel) > 28f
+                if (!turningNow && kotlin.math.abs(curTraveledM - lastTraveledRedrawM) >= 10.0) {
                     val m = aMap
                     val pts = pendingRoutePoints
                     if (m != null && pts != null) drawRouteNow(m, pts)
@@ -613,7 +613,7 @@ object Wifi3DStreamHost {
         val night = curNightMode == true
         val spec = Wifi3DPalette.specFor(night)
         lastTraveledRedrawM = curTraveledM
-        val greyDone = spec.traveledColor
+        val greyDone = if (night) 0xFF565E66.toInt() else 0xFF949CA4.toInt()
         val wScale = spec.routeWidthScale
 
         routeOutline = m.addPolyline(
@@ -638,26 +638,47 @@ object Wifi3DStreamHost {
             hasRun = false
         }
 
-        for (i in 0 until points.size - 1) {
-            val midM = if (hasCum) (routeCumM[i] + routeCumM[i + 1]) * 0.5 else 0.0
-            val segCol = if (hasCum && routeCumM[i + 1] <= curTraveledM - 6.0) {
-                greyDone
-            } else {
-                trafficColor(statusAtMeter(midM * scaleToTraffic), night)
-            }
+        fun emitSeg(a: LatLng, b: LatLng, segCol: Int) {
             if (!hasRun) {
                 curColor = segCol
                 hasRun = true
-                runPts.add(points[i])
-                runPts.add(points[i + 1])
+                runPts.add(a)
+                runPts.add(b)
             } else if (segCol == curColor) {
-                runPts.add(points[i + 1])
+                runPts.add(b)
             } else {
                 flushRun()
                 curColor = segCol
                 hasRun = true
-                runPts.add(points[i])
-                runPts.add(points[i + 1])
+                runPts.add(a)
+                runPts.add(b)
+            }
+        }
+
+        for (i in 0 until points.size - 1) {
+            val pA = points[i]
+            val pB = points[i + 1]
+            if (!hasCum) {
+                emitSeg(pA, pB, trafficColor(statusAtMeter(0.0), night))
+                continue
+            }
+            val m0 = routeCumM[i]
+            val m1 = routeCumM[i + 1]
+            if (m1 <= curTraveledM) {
+                emitSeg(pA, pB, greyDone)
+            } else if (m0 < curTraveledM && m1 > curTraveledM && (m1 - m0) > 0.2) {
+                // v34：在车辆当前位置精确切分折线段，车后立即变灰、车前紧接实时路况色
+                val frac = ((curTraveledM - m0) / (m1 - m0)).coerceIn(0.0, 1.0)
+                val splitPt = LatLng(
+                    pA.latitude + (pB.latitude - pA.latitude) * frac,
+                    pA.longitude + (pB.longitude - pA.longitude) * frac
+                )
+                emitSeg(pA, splitPt, greyDone)
+                val aheadCol = trafficColor(statusAtMeter((curTraveledM + m1) * 0.5 * scaleToTraffic), night)
+                emitSeg(splitPt, pB, aheadCol)
+            } else {
+                val midM = (m0 + m1) * 0.5
+                emitSeg(pA, pB, trafficColor(statusAtMeter(midM * scaleToTraffic), night))
             }
         }
         flushRun()
