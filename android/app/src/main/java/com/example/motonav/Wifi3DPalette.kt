@@ -10,13 +10,17 @@ import com.amap.api.maps.AMap
 /**
  * v33: 5 genuinely distinct, high-contrast 3D visual styles for the Wi-Fi 3D round-screen minimap
  * (Day and Night can each choose a different style independently):
- * 0. 冰川立体（高反差冷调）: MAP_TYPE_NAVI + 1.22x day / 1.52x night contrast, crisp 3D building shadows + ice-cyan HUD
- * 1. 晴空暖灰（Apple 质感）: MAP_TYPE_NAVI neutral warm daylight / deep indigo night + Apple-blue HUD
+ * 0. 冰川立体（高反差冷调）: MAP_TYPE_NORMAL + 1.22x day / 1.52x night contrast, crisp 3D building shadows + ice-cyan HUD
+ * 1. 晴空暖灰（Apple 质感）: MAP_TYPE_NORMAL neutral warm daylight / deep indigo night + Apple-blue HUD
  * 2. 极光透视（极简立体）: Slate-pressed ground so 3D white buildings & roads float boldly + aurora-cyan HUD
  * 3. 暗夜黑金（运动仪表）: Forced AMap NIGHT all-day + OLED carbon black + amber-gold HUD/car/arc
  * 4. 实景卫星 3D（航拍实景）: AMap SATELLITE aerial imagery + high-contrast pure-black HUD + 1.22x bold route
  *
  * AMap 5-state traffic route colors (green/yellow/red/dark-red/blue) stay consistent across all 5 styles.
+ *
+ * v35: 白天矢量 3D 样式必须用 MAP_TYPE_NORMAL（不能用 MAP_TYPE_NAVI）——
+ * MAP_TYPE_NAVI 的 3D 楼块只在路口放大级 zoom≥18 才渲染，常速导航 zoom≈17 整屏无楼块；
+ * 且 showBuildings() 只对 MAP_TYPE_NORMAL 生效。高反差矩阵仍照常生效。
  */
 object Wifi3DPalette {
     data class ThemeSpec(
@@ -69,7 +73,7 @@ object Wifi3DPalette {
             name = "冰川立体（高反差冷调）",
             subtitle = "白天冷灰立体白模 / 夜间冰蓝轮廓",
             day = ThemeSpec(
-                mapType = AMap.MAP_TYPE_NAVI,
+                mapType = AMap.MAP_TYPE_NORMAL,
                 // 1.22x mid-tone contrast lift + balanced cool ground drop -> crisp building roofs & shaded walls
                 mapMatrix = floatArrayOf(
                     1.18f, 0.00f, 0.00f, 0f, -38f,
@@ -124,7 +128,7 @@ object Wifi3DPalette {
             name = "晴空暖灰（Apple 质感）",
             subtitle = "白天自然暖灰立体 / 夜间深靛蓝轮廓",
             day = ThemeSpec(
-                mapType = AMap.MAP_TYPE_NAVI,
+                mapType = AMap.MAP_TYPE_NORMAL,
                 // Neutral warm-gray daylight contrast: zero cyan tint, sculpted warm-gray walls & pure white roads
                 mapMatrix = floatArrayOf(
                     1.26f, 0.00f, 0.00f, 0f, -40f,
@@ -179,7 +183,7 @@ object Wifi3DPalette {
             name = "极光透视（极简立体）",
             subtitle = "白天石板灰浮雕楼群 / 夜间深钴极光轮廓",
             day = ThemeSpec(
-                mapType = AMap.MAP_TYPE_NAVI,
+                mapType = AMap.MAP_TYPE_NORMAL,
                 // Pressed slate-gray ground + strong 1.34x contrast makes white roads & 3D buildings pop dramatically
                 mapMatrix = floatArrayOf(
                     1.28f, 0.00f, 0.00f, 0f, -58f,
