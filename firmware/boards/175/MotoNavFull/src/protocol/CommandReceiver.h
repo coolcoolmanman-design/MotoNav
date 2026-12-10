@@ -616,7 +616,16 @@ void handleText(const String &m) {
     return;
   }
 
-  if (m.startsWith("#v,")) { speedKmh = m.substring(3).toInt(); navDirty = true; return; }
+  if (m.startsWith("#v,")) {
+    // musicA.200：#v（仪表车速）和 #p（位置帧内嵌车速）是两条独立通道，之前互不同步。
+    // #p 的 kmh 为 0 时 predictPose 的位置外推完全停摆（车速=0 → 不外推），
+    // 地图就会「卡住不跟车」或明显滞后。这里让 #v 有正值时补上 posKmh，
+    // 让位置外推和缩放都能用上真实车速；#v 为 0（停车/断流）时不覆盖 #p 的值。
+    int v = m.substring(3).toInt();
+    speedKmh = v;
+    if (v > 0 && posAt && (millis() - posAt) < 3000UL) posKmh = v;
+    navDirty = true; return;
+  }
   if (m.startsWith("#G,")) {                           // v7.12.9-ui.7 手机传感器 G 值 "#G,<总G>,<转速°/s>"
     float gv = 0, rv = 0;
     if (sscanf(m.c_str(), "#G,%f,%f", &gv, &rv) >= 1) {
@@ -696,7 +705,13 @@ void handleText(const String &m) {
         if (ex * ex + ey * ey < 60 * 60) { corrX = ex; corrY = ey; corrAt = nowMs; }
         else { corrX = corrY = 0; corrAt = 0; }
       }
-      posFrame = fr; posX = xd / 10.0f; posY = yd / 10.0f; posHdg = hd; posKmh = kmh; posAt = nowMs;
+      posFrame = fr; posX = xd / 10.0f; posY = yd / 10.0f; posHdg = hd;
+      // musicA.200：#p 内嵌的 kmh 为 0 时不要直接清掉 posKmh。
+      // 车速归零会让 predictPose 的位置外推停摆（地图不跟车），
+      // 此时若 #v 通道有有效车速就沿用它，否则保留上一帧的 posKmh 由 predictPose 自己按时间衰减。
+      if (kmh > 0) posKmh = kmh;
+      else if (speedKmh > 0 && (nowMs - posAt) < 3000UL) posKmh = speedKmh;
+      posAt = nowMs;
       hdgRate = hdgRate * 0.3f + newRate * 0.7f;          // v6.7 稍微平滑一下，GPS 朝向偶尔抖一下不至于乱转
       if (inNav) navDirty = true;
     }
