@@ -457,7 +457,7 @@ final class AmapCaptureHost: NSObject {
 
     static let m04Side = 530                 // 466 + 2 * MARGIN(32)，与 S3-Gate FullColor.geo 一致
     static let m04TargetMpp = 0.65           // 样式18：0.65 m/px（345m×345m 原生 1:1 覆盖）
-    static let m04GlassTargetMpp = 1.45      // 0.16.2.178：样式16/17 鸟瞰宽幅 1.45 m/px（768m×768m，左右 ±384m 填满整个圆屏）
+    static let m04GlassTargetMpp = 0.9       // 0.16.2.179：样式16/17 路网锐度折中 0.9 m/px（约 477m×477m，较 1.45 路网显著变清晰）
     static let m04Tilt = 18.0                // 0.16.2.177：18° 微倾立体视角（保留清晰 3D 屋顶与侧墙，远近透视比压至 1.06×，基本消除换帧放大跳变）
     private static var m04CachedZoomNarrow = 17.9
     private static var m04CachedZoomWide = 16.75

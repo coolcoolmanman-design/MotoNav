@@ -302,12 +302,15 @@ enum MapfcEncoder {
             for x in 0..<w {
                 let i = row + x
                 let c = baseCls[i]
+                // 0.16.2.179：白色路网（PX_ROAD→roadMinor/road/roadMain）走纯色，不参与 4 邻域软混色，
+                // 否则细白线被揉成灰边发虚；roadEdge 仍是边缘过渡类，保留混色。
+                let isRoadBody = (c == Cls.roadMinor.rawValue || c == Cls.road.rawValue || c == Cls.roadMain.rawValue)
                 var diffCls = -1, diffCnt = 0
                 if x > 0 { let o = baseCls[i - 1]; if o != c { diffCls = o; diffCnt += 1 } }
                 if x + 1 < w { let o = baseCls[i + 1]; if o != c { diffCls = o; diffCnt += 1 } }
                 if y > 0 { let o = baseCls[i - w]; if o != c { diffCls = o; diffCnt += 1 } }
                 if y + 1 < h { let o = baseCls[i + w]; if o != c { diffCls = o; diffCnt += 1 } }
-                if diffCls >= 0 && diffCnt > 0 {
+                if !isRoadBody && diffCls >= 0 && diffCnt > 0 {
                     // 按 4 邻域异类数量柔和抗锯齿（25% / 50%）
                     mix[i] = mixOf(c, diffCls, min(mixQ / 2, diffCnt))
                 } else {

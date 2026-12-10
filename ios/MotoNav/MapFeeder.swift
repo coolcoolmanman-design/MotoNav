@@ -894,7 +894,7 @@ final class MapFeeder: ObservableObject {
         if !force, BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) { return "上一帧正在蓝牙传输" }
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
-        if Date().timeIntervalSince(mfcLastTry) > 10 { return nil }   // 0.16.2.173：每 10s 保活刷新
+        if Date().timeIntervalSince(mfcLastTry) > 6 { return nil }   // 0.16.2.179：每 6s 保活刷新，与固件 25s 门闸对齐消除空窗
         let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
         let moveThreshold = isGlass ? 35.0 : Self.mfcMoveM
         if let a = mfcAnchor, hypot(x - a.x, y - a.y) < moveThreshold,
