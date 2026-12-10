@@ -189,32 +189,34 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         return "权限\(st)\(accNote) 还没有任何定位帧"
     }
 
-    /// .178：优化手机 GPS 速度来源：
-    /// 1) 硬件多普勒速度 c.speed >= 0 时直接对齐并重置位移锚点；
-    /// 2) 仅在 c.speed < 0 且精度 <= 40m、窗口 <= 6s 时用位移推速，并按精度滤除静止漂移。
+    /// .163：用手机 GPS 位移反推车速（km/h）。窗口放宽至 0.7~12s、精度 <=100m，
+    /// 避免 iOS 节流到 4~5s 一帧时把位移推速直接清零成 -1。
+    /// .200：恢复 .163 的宽松门槛（.178 收紧到 dt<=6s / acc<=40m / 噪声地板 acc*0.25，
+    /// 在 iOS 节流到 4~6s 一帧 + acc≈18m 的实测条件下双路车速同时失效 → 圆屏车速恒 0）。
+    /// 同时修掉 .178 引入的锚点污染：多普勒有效时不再无条件覆盖 speedAnchor，
+    /// 否则多普勒一失效，位移窗口只剩一帧间隔、必然推不出速度。
     private func updateDerivedSpeed(_ c: CLLocation) {
-        if c.speed >= 0 && c.horizontalAccuracy >= 0 && c.horizontalAccuracy <= 65 {
-            speedAnchor = c
+        if c.speed >= 0 && c.horizontalAccuracy >= 0 && c.horizontalAccuracy <= 100 {
+            // 多普勒有效：只更新速度，不动 speedAnchor（留给多普勒失效时的位移推速用）
             derivedSpeedKmh = Int((c.speed * 3.6).rounded())
             derivedSpeedAt = Date()
             return
         }
-        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 40 else { return }
+        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100 else { return }
         let now = c.timestamp
         guard let a = speedAnchor else { speedAnchor = c; return }
         let dt = now.timeIntervalSince(a.timestamp)
         guard dt >= 0.7 else { return }
         speedAnchor = c
-        if dt > 6.0 { derivedSpeedKmh = -1; return }
+        if dt > 12.0 { derivedSpeedKmh = -1; return }
         let d = c.distance(from: a)
-        let noiseFloor = max(3.5, c.horizontalAccuracy * 0.25)
-        if d < noiseFloor {
+        if d < 2.0 {
             derivedSpeedKmh = 0
             derivedSpeedAt = Date()
             return
         }
         let rawKmh = min(300.0, d / dt * 3.6)
-        if derivedSpeedKmh > 0 && Date().timeIntervalSince(derivedSpeedAt) < 3.5 {
+        if derivedSpeedKmh > 0 && Date().timeIntervalSince(derivedSpeedAt) < 4.0 {
             derivedSpeedKmh = Int((rawKmh * 0.65 + Double(derivedSpeedKmh) * 0.35).rounded())
         } else {
             derivedSpeedKmh = Int(rawKmh.rounded())

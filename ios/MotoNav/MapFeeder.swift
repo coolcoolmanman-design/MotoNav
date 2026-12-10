@@ -362,7 +362,11 @@ final class MapFeeder: ObservableObject {
                 "confirmedCovered": confirmedCenter.map { MapCoveragePolicy.covers(x: x, y: y, cx: $0.x, cy: $0.y, kmh: max(120, kmh)) } ?? false])
         }
         var hdg = bearing
-        if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
+        // .200：低速（等红灯）时不再把朝向冻结成旧值。
+        // 旧写法「kmh>=4 才更新 lastBearing，否则沿用旧值」在车速频繁归 0 时
+        // 会让圆屏地图朝向长时间停在旧方向——这正是「定位不准」的直接观感来源。
+        // 现在只要 bearing 有效就采用；无效才回退到上一个有效值。
+        if bearing >= 0 { lastBearing = bearing } else if let lb = lastBearing { hdg = lb }
         BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
         // musicA.195：样式16/17/18 前台主跑 18° M04 3D 语义帧，同时在后台线程预热 2.4km 免 Key 高德 HTTP 2D 底图；
         // 退后台后 16/17 在固件端保持原有 3D 斜俯视效果，18 平铺 2D，全程永不空白。

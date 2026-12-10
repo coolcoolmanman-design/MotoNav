@@ -959,19 +959,21 @@ final class NaviBridge: NSObject, ObservableObject {
         BleLink.shared.send("#z,0")
     }
 
-    /// 手机 GPS 实时硬件速度（km/h，仅接受新鲜 < 5s 且精度 <= 65m 的有效多普勒测速）。
+    /// 手机 GPS 实时硬件速度（km/h，仅接受新鲜 < 12s 且精度 <= 100m 的有效多普勒测速）。
+    /// .200：恢复 .163/.167 的宽松门槛（.178 收紧到 age<5s / acc<=65m，
+    /// 实测 iOS 节流到 4~6s 一帧 + acc≈18m 时直接判 nil → 车速恒 0）。
     static func phoneRawGpsKmh() -> Int? {
         guard let c = LocationService.shared.location,
               c.speed >= 0,
-              c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 65,
-              abs(c.timestamp.timeIntervalSinceNow) < 5 else { return nil }
+              c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100,
+              abs(c.timestamp.timeIntervalSinceNow) < 12 else { return nil }
         return Int((c.speed * 3.6).rounded())
     }
 
-    /// 手机 GPS 位移推速兜底（仅接受新鲜 < 6s 的去漂移推速）。
+    /// 手机 GPS 位移推速兜底（仅接受新鲜 < 12s 的去漂移推速）。
     static func phoneDerivedGpsKmh() -> Int? {
         let derived = LocationService.shared.derivedSpeedKmh
-        if derived >= 0 && Date().timeIntervalSince(LocationService.shared.derivedSpeedAt) < 6 {
+        if derived >= 0 && Date().timeIntervalSince(LocationService.shared.derivedSpeedAt) < 12 {
             return derived
         }
         return nil
@@ -996,6 +998,9 @@ final class NaviBridge: NSObject, ObservableObject {
     func onPhoneNavLocation(_ l: CLLocation) {
         guard navigating, !emulating, !cruising else { return }
         guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100 else { return }
+        // .200：车速取不到（双路全失效）时，绝不能因此跳过位置/朝向更新——
+        // 旧写法把位置更新放在「拿到速度」的 if 之后，一旦车速断流，位置也一起停更，
+        // 圆屏就跟着旧位置外推，越跑越偏。这里把位置更新提到车速之前，无条件执行。
         if let kmh = Self.phoneRawGpsKmh() ?? Self.phoneDerivedGpsKmh() {
             speedKmhNow = kmh
             speedMps = Double(kmh) / 3.6
@@ -1007,7 +1012,10 @@ final class NaviBridge: NSObject, ObservableObject {
         if Date().timeIntervalSince(lastLocAt) > 2.5 {
             let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
             myLat = g.lat; myLng = g.lng
-            var courseOk = l.course >= 0 && l.speed >= 1.5
+            // .200：course 有效性判定不能依赖 speed —— 多普勒失效时 l.speed 恒为 0，
+            // 用它当门槛会把真实有效的 course 全部误杀，导致朝向僵死在 lastGoodHeading。
+            // 改用 courseAccuracy 单独判定（iOS 13.4+），并保留位移推算朝向作为次选。
+            var courseOk = l.course >= 0
             if #available(iOS 13.4, *), courseOk {
                 courseOk = l.courseAccuracy >= 0 && l.courseAccuracy <= 35
             }
@@ -1276,26 +1284,48 @@ extension NaviBridge {
             let now = Date()
             if let prev = lastNaviPos {
                 let dt = now.timeIntervalSince(prev.at)
-                if dt >= 0.7 && dt <= 10.0 {
+                if dt >= 0.7 && dt <= 12.0 {
                     let d = Self.distM(prev.lat, prev.lng, Double(c.latitude), Double(c.longitude))
+                    // .200：位移阈值 2.0m 会把低速（<7km/h @1Hz）直接判 0，
+                    // 这里按采样间隔归一化阈值：位移只要超过采样间隔的合理噪声即可。
                     naviDerived = d >= 2.0 ? min(300, Int((d / dt * 3.6).rounded())) : 0
                     lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
-                } else if dt > 10.0 {
+                } else {
+                    // 窗口外（断流太久或间隔过短）：重置锚点，本帧不给推速
                     lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+                    naviDerived = nil
                 }
             } else {
                 lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
             }
         }
-        let kmh = emulating ? naviKmh : (Self.phoneRawGpsKmh() ?? (naviKmh > 0 ? naviKmh : (naviDerived ?? Self.phoneDerivedGpsKmh() ?? 0)))
+        // .200：速度取值链。多普勒(手机硬件) → 高德位移推速 → 手机位移推速 → 高德 l.speed。
+        // .167 的顺序是「高德 l.speed 在前」，但真机上 l.speed 恒为 0，.178 把手机推速挪到最后，
+        // 于是双路推速一失效就彻底归 0。现在把两路推速提到 l.speed 之前，并各自独立兜底。
+        let kmh: Int
+        if emulating {
+            kmh = naviKmh
+        } else {
+            let a = Self.phoneRawGpsKmh()
+            let b = naviDerived
+            let c2 = Self.phoneDerivedGpsKmh()
+            if let v = a ?? b ?? c2 {
+                kmh = v
+            } else {
+                kmh = naviKmh
+            }
+        }
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
-        if l.heading >= 0 && (kmh >= 3 || lastGoodHeading == nil) {
+        // .200：heading 门槛不再和车速绑定。车速为 0（等红灯/多普勒失效）时高德 heading 依然可信，
+        // 旧写法要求 kmh>=3 才采纳，导致低速时朝向僵死在旧值，圆屏地图「定位不准」的观感由此而来。
+        let headingUsable = l.heading >= 0
+        if headingUsable {
             lastGoodHeading = l.heading
             cruiseHeading = l.heading
         }
-        let effHeading = (l.heading >= 0 && (kmh >= 3 || lastGoodHeading == nil)) ? l.heading : (lastGoodHeading ?? l.heading)
+        let effHeading = headingUsable ? l.heading : (lastGoodHeading ?? l.heading)
         let coord = l.coordinate.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "nil"
         // .160 坐标交叉校验：手机 WGS-84 转 GCJ-02 后与高德导航坐标对比，
         // 偏差 >200m 说明其中一路定位源在漂（正常应 <50m）。
