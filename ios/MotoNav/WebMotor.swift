@@ -187,6 +187,9 @@ final class WebMotorSession: ObservableObject {
     @Published var turnMetres = 0
     @Published var turnDirection = "S"
     @Published var remainingSeconds = 0
+    /// 0.16.2.186：下一个转向预告（Apple Maps 风格「之后」条）
+    @Published var nextInstruction = ""
+    @Published var nextTurnMetres = 0
     /// 地图车头向上用的航向（度，正北为 0，顺时针）
     @Published private(set) var headingDegrees: Double = 0
     private var watchdog: Timer?
@@ -334,6 +337,13 @@ final class WebMotorSession: ObservableObject {
         turnMetres=distance;turnDirection=step.dir
         if simulation { tripMeters = progress; tripMax = max(tripMax,speed) }
         instruction = step.instruction.isEmpty ? step.road : step.instruction
+        // 0.16.2.186：下一个转向预告（海外 Apple Maps 风格「之后」条）
+        if stepIndex + 1 < route.steps.count {
+            let nextStep = route.steps[stepIndex + 1]
+            nextInstruction = nextStep.instruction.isEmpty ? nextStep.road : nextStep.instruction
+            let endIdx = min(cum.count - 1, max(0, nextStep.end))
+            nextTurnMetres = max(0, Int(cum[endIdx] - progress))
+        } else { nextInstruction = ""; nextTurnMetres = 0 }
         let ahead = at(min(cum.last ?? 0,progress+20))
         let geometryHeading = atan2((ahead.lng-p.lng)*cos(p.lat * .pi/180),ahead.lat-p.lat)*180 / .pi
         let heading = simulation ? geometryHeading : (realHeading ?? geometryHeading)
@@ -358,7 +368,14 @@ final class WebMotorSession: ObservableObject {
             footerSent = footer
             if let img = TextImage.render(footer,maxW:240,size:19,minSize:15) { BleLink.shared.sendImage(slot:1,w:img.w,h:img.h,data:img.data) }
         }
-        if off <= 60, announced != "\(stepIndex)-\(distance/100)", distance <= 500 {
+        if Settings.shared.overseasNav {
+            // 0.16.2.186：海外三档播报（500/180/50），国内独立导航维持原有逐百米逻辑不动
+            let tier = distance > 180 ? 500 : (distance > 50 ? 180 : 50)
+            if off <= 60, distance <= tier, announced != "\(stepIndex)-\(tier)" {
+                announced = "\(stepIndex)-\(tier)"
+                Speech.shared.speak(tier == 50 ? "现在，\(instruction)" : "前方\(tier)米，\(instruction)")
+            }
+        } else if off <= 60, announced != "\(stepIndex)-\(distance/100)", distance <= 500 {
             announced = "\(stepIndex)-\(distance/100)"; Speech.shared.speak("前方\(distance)米，\(instruction)")
         }
         let end = route.points.last!
@@ -496,10 +513,13 @@ struct OverseasMotorMap: UIViewRepresentable {
     var heading: Double = 0
     var follow: Bool = true
     var onUserCameraChange: (() -> Void)? = nil
+    /// 0.16.2.186：Apple Maps 风格——蓝色路线 + 跟车 3D 视角（仅海外导航页传入）
+    var appleStyle: Bool = false
 
     func makeCoordinator() -> OverseasMotorMapCoordinator {
         let c = OverseasMotorMapCoordinator()
         c.onUserCameraChange = onUserCameraChange
+        c.appleStyle = appleStyle
         return c
     }
 
@@ -524,6 +544,7 @@ struct OverseasMotorMap: UIViewRepresentable {
     func updateUIView(_ map: MKMapView, context: Context) {
         let c = context.coordinator
         c.onUserCameraChange = onUserCameraChange
+        c.appleStyle = appleStyle
         map.overrideUserInterfaceStyle = Settings.shared.paletteNight ? .dark : .light
 
         let key = route.id.uuidString
@@ -570,9 +591,12 @@ struct OverseasMotorMap: UIViewRepresentable {
             c.didFitOverview = false
             let course = ((heading.truncatingRemainder(dividingBy: 360)) + 360)
                 .truncatingRemainder(dividingBy: 360)
+            // Apple Maps 风格：更近的相机 + 俯仰 55°（3D 跟车透视）；默认保持原平面跟车。
+            let dist: CLLocationDistance = appleStyle ? 480 : 900
+            let pitch: CGFloat = appleStyle ? 55 : 0
             let camera = MKMapCamera(
                 lookingAtCenter: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng),
-                fromDistance: 900, pitch: 0, heading: course)
+                fromDistance: dist, pitch: pitch, heading: course)
             map.setCamera(camera, animated: false)
             c.programmatic = false
         }
@@ -584,6 +608,7 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     var programmatic = false
     var routeKey: String?
     var didFitOverview = false
+    var appleStyle = false
     private weak var map: MKMapView?
     private var pan: UIPanGestureRecognizer?
     private var pinch: UIPinchGestureRecognizer?
@@ -613,10 +638,17 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
         guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
         let r = MKPolylineRenderer(polyline: polyline)
-        r.strokeColor = Settings.shared.paletteNight
-            ? UIColor(red: 0.36, green: 0.78, blue: 1.0, alpha: 1)
-            : UIColor(red: 0.86, green: 0.12, blue: 0.44, alpha: 1)
-        r.lineWidth = 6
+        if appleStyle {
+            r.strokeColor = Settings.shared.paletteNight
+                ? UIColor(red: 0.25, green: 0.62, blue: 1.0, alpha: 1)
+                : UIColor(red: 0.05, green: 0.45, blue: 0.95, alpha: 1)
+            r.lineWidth = 8
+        } else {
+            r.strokeColor = Settings.shared.paletteNight
+                ? UIColor(red: 0.36, green: 0.78, blue: 1.0, alpha: 1)
+                : UIColor(red: 0.86, green: 0.12, blue: 0.44, alpha: 1)
+            r.lineWidth = 6
+        }
         r.lineCap = .round
         r.lineJoin = .round
         return r

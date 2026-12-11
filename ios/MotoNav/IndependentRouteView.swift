@@ -218,13 +218,15 @@ struct IndependentNavigationView: View {
                 Group {
                     if settings.overseasNav {
                         // 高德没有海外底图：国外导航手机端改用系统 MapKit。
+                        // 0.16.2.186：Apple Maps 风格（蓝色路线 + 3D 跟车视角）
                         OverseasMotorMap(
                             route: route,
                             position: guide.position,
                             overview: guide.overview,
                             heading: guide.headingDegrees,
                             follow: follow && !guide.overview,
-                            onUserCameraChange: { userBrokeFollow() }
+                            onUserCameraChange: { userBrokeFollow() },
+                            appleStyle: true
                         )
                     } else {
                         MotorMap(
@@ -247,6 +249,16 @@ struct IndependentNavigationView: View {
                         Text(guide.status).font(.caption).foregroundColor(ContentView.sub)
                     };Spacer(minLength:0)
                 }.padding(18).liquidGlass(RoundedRectangle(cornerRadius: 24))
+                // 0.16.2.186：海外态「之后」下一转向预告条（Apple Maps 风格；国内态不显示）
+                if settings.overseasNav, !guide.nextInstruction.isEmpty, !guide.overview {
+                    HStack(spacing:8){
+                        Text("之后").font(.caption.weight(.semibold)).foregroundColor(AppTheme.text)
+                        Text("\(NaviBridge.distText(guide.nextTurnMetres))后 · \(guide.nextInstruction)").font(.caption)
+                            .foregroundColor(ContentView.sub).lineLimit(1)
+                        Spacer(minLength:0)
+                    }.padding(.horizontal,14).padding(.vertical,8)
+                        .liquidGlass(RoundedRectangle(cornerRadius: 14))
+                }
                 Spacer()
                 VStack(spacing:12){
                     HStack{
@@ -255,6 +267,13 @@ struct IndependentNavigationView: View {
                         VStack(alignment:.trailing){Text("剩余 \(NaviBridge.distText(guide.remaining))").bold();Text("约 \(NaviBridge.durText(guide.remainingSeconds))").font(.caption)}
                     }
                     if !metadata.status.isEmpty {Text(metadata.status).font(.caption2).foregroundColor(ContentView.sub)}
+                    // 0.16.2.186：海外态 ETA 行（到达时刻 + 数据源徽标）
+                    if settings.overseasNav {
+                        let eta = Date().addingTimeInterval(TimeInterval(guide.remainingSeconds))
+                        let fm = DateFormatter(); fm.dateFormat = "HH:mm"
+                        Text("预计 \(fm.string(from: eta)) 到达 · 数据源 \(settings.overseasProvider == .google ? "Google" : "Apple")")
+                            .font(.caption2).foregroundColor(ContentView.sub)
+                    }
                     HStack(spacing:10){
                         GlassChip(title: guide.overview ? "回到跟随" : "看全程", icon: guide.overview ? "location.fill" : "map", tint: ContentView.cyan, foreground: ContentView.cyan, compact: true, frosted: true){
                             guide.overview.toggle()

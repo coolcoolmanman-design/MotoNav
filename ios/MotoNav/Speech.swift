@@ -43,6 +43,18 @@ final class Speech: NSObject, AVSpeechSynthesizerDelegate {
         return automaticVoice
     }
 
+    /// 0.16.2.186：按文本主语言选音色——海外导航的街名/指令多为英文，
+    /// 中文音色念英文生硬；CJK 占比低时改用英语音色（用户手选 voice_id 仅对中文生效）。
+    private func voice(for text: String) -> AVSpeechSynthesisVoice? {
+        let cjk = text.unicodeScalars.filter { ($0.value >= 0x4E00 && $0.value <= 0x9FFF) || ($0.value >= 0x3400 && $0.value <= 0x4DBF) }.count
+        if cjk * 2 < text.count {
+            let id = UserDefaults.standard.string(forKey: "voice_id_en") ?? ""
+            if !id.isEmpty, let v = AVSpeechSynthesisVoice(identifier: id) { return v }
+            return AVSpeechSynthesisVoice(language: "en-US") ?? selectedVoice()
+        }
+        return selectedVoice()
+    }
+
     private func configureSession(active: Bool) {
         let s = AVAudioSession.sharedInstance()
         do {
@@ -69,7 +81,7 @@ final class Speech: NSObject, AVSpeechSynthesizerDelegate {
         busy += 1
         isSpeaking = true
         let u = AVSpeechUtterance(string: t)
-        u.voice = selectedVoice()
+        u.voice = voice(for: t)
         u.rate = Float(UserDefaults.standard.object(forKey: "voice_rate") as? Double ?? Double(AVSpeechUtteranceDefaultSpeechRate))
         u.pitchMultiplier = Float(UserDefaults.standard.object(forKey: "voice_pitch") as? Double ?? 1.0)
         synth.speak(u)

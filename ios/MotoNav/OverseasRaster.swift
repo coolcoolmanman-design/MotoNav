@@ -85,6 +85,9 @@ enum OverseasRaster {
     private static func encodeAdaptive(raw: (pixels: [UInt32], w: Int, h: Int),
                                        frameId: Int, x0: Int, y0: Int,
                                        shouldCancel: () -> Bool) throws -> Data {
+        // 0.16.2.186：文字增黑预处理——街名是图上最暗元素，先把抗锯齿文字压到近黑，
+        // 降采样平均后文字核心仍是深色，16 色量化时占住专属色槽，圆屏上文字才够实。
+        let boosted = boostText(raw.pixels)
         var cached600: (grid: Int, quant: (indices: [UInt8], palette: [Int]))?
         var last: Data?
         for level in levels {
@@ -93,7 +96,7 @@ enum OverseasRaster {
             if level.grid == 600, let cached = cached600 {
                 quant = cached.quant
             } else {
-                let grid = blockAverage(raw.pixels, w: raw.w, h: raw.h, to: level.grid)
+                let grid = blockAverage(boosted, w: raw.w, h: raw.h, to: level.grid)
                 guard grid.count == level.grid * level.grid else { throw Fail("国外底图缩放失败") }
                 // 16 色量化，保留真实配色（固件 palette 模式按索引查 RGB565，不套高德语义色表）
                 quant = MapStyles.original(grid)
@@ -110,6 +113,32 @@ enum OverseasRaster {
         }
         if let last, last.count <= hardPacketBytes, RasterPacket.valid(last) { return last }
         throw Fail("国外底图压缩后过大（\(last?.count ?? 0) 字节）")
+    }
+
+    /// 0.16.2.186：文字增黑。街道图里街名/门牌是最暗元素；把明显暗于背景的像素统一压成
+    /// 深灰蓝（30,34,40），抗锯齿灰边不再参与平均——文字核心在 600 网格和 16 色量化后
+    /// 仍保持高对比。背景亮度取抽样亮度中位数，昼夜、城乡底图都自适应。
+    private static func boostText(_ pixels: [UInt32]) -> [UInt32] {
+        guard pixels.count >= 256 else { return pixels }
+        var lums = [UInt32](); lums.reserveCapacity(pixels.count / 16 + 1)
+        var i = 0
+        while i < pixels.count {
+            let p = pixels[i]
+            lums.append(((p >> 16) & 255) * 54 + ((p >> 8) & 255) * 183 + (p & 255) * 19)
+            i += 16
+        }
+        lums.sort()
+        let bg = lums[lums.count / 2]                       // 0..255*256 加权亮度
+        let threshold = bg * 45 / 100
+        guard threshold > 0 else { return pixels }
+        let dark = UInt32(0xFF00_0000) | (UInt32(30) << 16) | (UInt32(34) << 8) | UInt32(40)
+        var out = pixels
+        for k in out.indices {
+            let p = out[k]
+            let lum = ((p >> 16) & 255) * 54 + ((p >> 8) & 255) * 183 + (p & 255) * 19
+            if lum < threshold { out[k] = dark }
+        }
+        return out
     }
 
     private static func blockAverage(_ pixels: [UInt32], w: Int, h: Int, to n: Int) -> [UInt32] {
@@ -185,8 +214,9 @@ enum OverseasRaster {
             let opts = MKMapSnapshotter.Options()
             opts.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: lat, longitude: lng),
                                              latitudinalMeters: meters, longitudinalMeters: meters)
-            // MKMapSnapshotter 在超大尺寸上可能直接返回空图；1024 足够（后面会降到 600 网格再放大回 1200）。
-            opts.scale = 1.0
+            // 0.16.2.186：scale=2 输出 2048px——街名文字像素翻倍，降采样后笔画仍成块，
+            // 量化后文字才不会洗成灰雾（1024 实拍文字发虚）。快照失败会走双源回退。
+            opts.scale = 2.0
             opts.size = CGSize(width: 1024, height: 1024)
             opts.mapType = .standard
             let snap = MKMapSnapshotter(options: opts)
