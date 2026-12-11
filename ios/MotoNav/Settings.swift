@@ -545,6 +545,19 @@ final class Settings: ObservableObject {
         amapKeyInUse.isEmpty || ((mapSource == MapFeeder.SRC_TDT || theme == 10) && tdtKeyInUse.isEmpty)
     }
 
+    // MARK: - 国外导航（0.16.2.182 新增；国内高德/天地图链路完全不动）
+    /// 导航区域：false = 国内（高德/天地图，原逻辑），true = 国外（Apple/Google 成对切换）。
+    @Published var overseasNav: Bool { didSet { ud.set(overseasNav, forKey: "overseas_nav"); MapFeeder.shared.resetForRegionSwitch() } }
+    /// 国外数据源成对选择：0 Apple（MKDirections + MKMapSnapshotter）/ 1 Google（Directions REST + GMSMapView）。
+    @Published private(set) var overseasProviderRaw: Int {
+        didSet { ud.set(overseasProviderRaw, forKey: "overseas_provider"); MapFeeder.shared.resetChunk() }
+    }
+    var overseasProvider: OverseasProvider { OverseasProvider(rawValue: overseasProviderRaw) ?? .apple }
+    func setOverseasProvider(_ p: OverseasProvider) { if p.rawValue != overseasProviderRaw { overseasProviderRaw = p.rawValue } }
+    /// Google Maps API Key（Directions + Static/Snapshot 底图；只存本机）。
+    @Published var googleKey: String { didSet { ud.set(googleKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_google") } }
+    var googleKeyInUse: String { googleKey.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     // MARK: 外观 + 折叠屏适配（FO-204：自动 / 手动白 / 手动黑）
     /// 外观：0 自动（跟随系统白夜），1 手动白，2 手动黑
     @Published var appearance: Int { didSet { ud.set(appearance, forKey: "appearance") } }
@@ -569,6 +582,9 @@ final class Settings: ObservableObject {
     private init() {
         amapKey = ud.string(forKey: "key_amap") ?? ""
         tdtKey = ud.string(forKey: "key_tdt") ?? ""
+        overseasNav = ud.bool(forKey: "overseas_nav")
+        overseasProviderRaw = OverseasProvider(rawValue: ud.integer(forKey: "overseas_provider"))?.rawValue ?? OverseasProvider.apple.rawValue
+        googleKey = ud.string(forKey: "key_google") ?? ""
         theme = [1, 14, 15, 16, 17, 18, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
         rotationDeg = ud.object(forKey: "screen_rot_deg") as? Int
             ?? ((ud.object(forKey: "screen_rot") as? Int ?? 0) & 3) * 90   // 老版本只存了 0~3 档

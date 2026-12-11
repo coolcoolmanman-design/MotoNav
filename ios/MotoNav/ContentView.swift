@@ -107,7 +107,10 @@ struct ContentView: View {
                 softenSegmentedChrome()
                 // Path A：显式避免自定义 UITabBarAppearance 背景扼杀 iOS 26 Liquid Glass
                 Self.stripCustomTabBarAppearance()
-                if !ContentView.keyPrompted && settings.keysMissing {
+                let needKey = settings.overseasNav
+                    ? (settings.overseasProvider == .google && settings.googleKeyInUse.isEmpty)
+                    : settings.keysMissing
+                if !ContentView.keyPrompted && needKey {
                     ContentView.keyPrompted = true
                     showKeys = true
                 }
@@ -1332,8 +1335,37 @@ struct ContentView: View {
             }
             Text("启动自动连接、圆屏页「连接」都会弹出 AirPods 式 3D 动画。重置后下一次视为首次配对。")
                 .font(.caption2).foregroundColor(ContentView.sub)
+            // 国外导航（0.16.2.182）：手动切换国内/国外；国外 Apple/Google 成对切换，国内链路完全不动。
+            Text("导航区域").foregroundColor(AppTheme.text)
+            Picker("导航区域", selection: Binding(
+                get: { settings.overseasNav },
+                set: { settings.overseasNav = $0 }
+            )) {
+                Text("国内").tag(false)
+                Text("国外").tag(true)
+            }
+            .pickerStyle(.segmented)
+            Text(settings.overseasNav
+                 ? "国外：Apple 免 Key；Google 需在 Key 设置填 Google Maps API Key。规划路线时前台预取沿线底图，切后台靠缓存继续供图。"
+                 : "国内：高德 SDK 导航 + 高德/天地图底图，保持原有行为。")
+                .font(.caption2).foregroundColor(ContentView.sub)
+            if settings.overseasNav {
+                Text("国外数据源").foregroundColor(AppTheme.text)
+                Picker("国外数据源", selection: Binding(
+                    get: { settings.overseasProvider },
+                    set: { settings.setOverseasProvider($0) }
+                )) {
+                    Text("Apple").tag(OverseasProvider.apple)
+                    Text("Google").tag(OverseasProvider.google)
+                }
+                .pickerStyle(.segmented)
+                if settings.overseasProvider == .google && settings.googleKeyInUse.isEmpty {
+                    Text("未填 Google Key：请在下方 Key 设置粘贴（Directions + 底图截图都要用）。")
+                        .font(.caption2).foregroundColor(.orange)
+                }
+            }
             Toggle("小地图", isOn: $settings.mapOn).foregroundColor(AppTheme.text).tint(ContentView.pink)
-            if settings.mapOn {
+            if settings.mapOn && !settings.overseasNav {
                 Text("地图来源").foregroundColor(AppTheme.text)
                 Picker("地图来源", selection: Binding(
                     get: { settings.mapSource },

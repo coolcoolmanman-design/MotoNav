@@ -74,10 +74,15 @@ final class RouteOfflineMaps {
             timer?.invalidate(); timer = nil; return
         }
         let appActive = UIApplication.shared.applicationState == .active
+        let overseas = Settings.shared.overseasNav
         // 天地图 HTTP 底图可在锁屏预取；高德底图与任何建筑双截图必须前台。
+        // 国外 SDK 截图（Apple/Google）必须前台预取；切后台后由缓存继续供图，保证图不断。
         let allowHttpBase = source == MapFeeder.SRC_TDT
         guard appActive || allowHttpBase else {
             onStatus("沿线离线地图：\(baseCount)/\(ready.count) 块可用；回到 App 前台继续下载"); return
+        }
+        if overseas && !appActive {
+            onStatus("国外底图：\(baseCount)/\(ready.count) 块已缓存，切后台继续用缓存供图"); return
         }
         guard !foregroundBusy() else { return }
         let now=Date()
@@ -96,7 +101,13 @@ final class RouteOfflineMaps {
             let result = Result { () throws -> Data in
                 if self.token.isCancelled { throw MapProcessingError.cancelled }
                 let packet: Data
-                if self.source == MapFeeder.SRC_AMAP {
+                if Settings.shared.overseasNav {
+                    // 国外导航：SDK 截图（Apple/Google）→ 16 色底图包，写同一缓存管线。
+                    packet = try OverseasRaster.build(self.frame, cx: node.x, cy: node.y,
+                        provider: Settings.shared.overseasProvider,
+                        shouldCancel: { self.token.isCancelled || job.isCancelled })
+                    DispatchQueue.main.async { if !self.token.isCancelled { self.baseReady[i] = true; self.onReady(node) } }
+                } else if self.source == MapFeeder.SRC_AMAP {
                     packet = try AmapSdkRaster.build(self.frame, cx: node.x, cy: node.y, includeBuildings: includeBuildings,
                         shouldCancel: { self.token.isCancelled || job.isCancelled }, onBaseReady: { base in
                             guard !self.token.isCancelled else { return }

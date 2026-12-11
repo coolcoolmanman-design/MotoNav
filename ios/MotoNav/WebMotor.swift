@@ -89,6 +89,10 @@ enum MotorRoutes {
         return MotorRoute(request:request,points:points,steps:steps.isEmpty ? [MotorStep(instruction:"沿路线前进",road:"",action:"",end:points.count-1)] : steps,seconds:r.timeS)
     }
     static func load(_ request: MotorRequest) async throws -> [MotorRoute] {
+        // 国外导航：按成对选择的 Apple/Google 源规划，国内高德/天地图链路完全不碰。
+        if Settings.shared.overseasNav {
+            return try await OverseasRouteQuery.load(request, provider: Settings.shared.overseasProvider)
+        }
         if request.bicycle { return try await BicycleRouteQuery.load(request) }
         var url = URLComponents(string: "https://amap-pc-ssr.amap.com/ssr/api/getMotorRoutePlan")!
         url.queryItems = [.init(name: "fromX", value: "\(request.start.lng)"), .init(name: "fromY", value: "\(request.start.lat)"), .init(name: "toX", value: "\(request.end.lng)"), .init(name: "toY", value: "\(request.end.lat)")]

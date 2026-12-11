@@ -256,6 +256,13 @@ final class MapFeeder: ObservableObject {
         pose = nil; frame = nil; confirmedCenter = nil
         haveChunk = false; chunkBytes = nil; chunkStyle = nil; chunkAcked = false
     }
+    /// 国内/国外导航区域切换：连同坐标系原点一起清掉，避免跨国/跨城市沿用旧 frame 导致位置错乱。
+    func resetForRegionSwitch() {
+        frame = nil
+        preparedCoords = []; preparedKey = ""
+        resetChunk()
+    }
+
     func resetChunk() {
         Settings.shared.syncBuildingContinuity()
         handoff.clear();confirmedCenter=nil;deferredRoofs=nil;upgradeBase=nil;lastRoofUpgradeProbe = .distantPast
@@ -304,7 +311,10 @@ final class MapFeeder: ObservableObject {
         guard coords.count >= 2 else { return }
         preparedKey = key; preparedCoords = coords
         let f = ensureFrame(lat: coords[0].lat, lng: coords[0].lng), src = Settings.shared.mapSource
-        guard enabled, !satMode, !Self.THEME_M04.contains(Settings.shared.theme), !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
+        // 国外导航必须做沿线预取（切后台靠缓存图不断），不受 M04 样式提前返回限制。
+        let overseas = Settings.shared.overseasNav
+        guard enabled, !satMode, (overseas || !Self.THEME_M04.contains(Settings.shared.theme)),
+              !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
         var hasher = Hasher()
         for c in coords { hasher.combine(c.lat); hasher.combine(c.lng) }
         let identity = "\(key)|\(hasher.finalize())|\(src)|\(buildingMode)"
@@ -649,7 +659,12 @@ final class MapFeeder: ObservableObject {
             var bytes: Data?, type = Self.TYPE_RASTER, gotSat = false, errorText = "", info = ""
             do {
                 if token.isCancelled { throw MapProcessingError.cancelled }
-                if sat {
+                if Settings.shared.overseasNav {
+                    // 国外：缓存未命中时前台 SDK 截图；切后台时上面缓存命中分支已返回，不会走到这里。
+                    bytes = try OverseasRaster.build(f, cx: cx, cy: cy,
+                        provider: Settings.shared.overseasProvider, shouldCancel: { token.isCancelled })
+                    info = "\(Settings.shared.overseasProvider.label)底图（国外）"
+                } else if sat {
                     bytes = try TdtRaster.buildSat(f, cx: cx, cy: cy, half: satHalf, key: tdtKey).bytes
                     gotSat = true; info = "天地图卫星图（img_w）"
                 } else if amapHttpFallback {

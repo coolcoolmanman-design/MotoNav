@@ -9,6 +9,7 @@ struct KeySetupView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var amapIn = Settings.shared.amapKey
     @State private var tdtIn = Settings.shared.tdtKey
+    @State private var googleIn = Settings.shared.googleKey
     @State private var copied = false
 
     private var bundleID: String { Bundle.main.bundleIdentifier ?? "" }
@@ -69,6 +70,25 @@ struct KeySetupView: View {
                         }
                     }
 
+                    // 国外导航：Google Maps API Key（Apple 源免 key）
+                    CardView {
+                        HStack {
+                            Text("Google Maps API Key").foregroundColor(AppTheme.text).bold()
+                            Text("国外/Google 源必填").font(.caption).foregroundColor(ContentView.pink)
+                            Spacer()
+                            Text(Settings.mask(settings.googleKeyInUse)).font(.caption).foregroundColor(ContentView.sub)
+                        }
+                        Text("国外导航选 Google 源时用：算路线（Directions API）+ 底图截图。Apple 源不需要这个 Key。")
+                            .font(.caption).foregroundColor(ContentView.sub)
+                        step(1, "打开 Google Cloud 控制台，创建项目并启用 Directions API 与 Maps SDK for iOS")
+                        step(2, "「凭据」→「创建凭据」→「API 密钥」")
+                        step(3, "把 Key 复制粘贴到下面（只存本机 UserDefaults `key_google`）")
+                        keyField("粘贴 Google Maps API Key", text: $googleIn)
+                        Link(destination: URL(string: "https://console.cloud.google.com/google/maps-apis/credentials")!) {
+                            Label("打开 Google Cloud 凭据页", systemImage: "safari").font(.subheadline).foregroundColor(ContentView.cyan)
+                        }
+                    }
+
                     CardView {
                         WeatherSettingsView()
                     }
@@ -106,11 +126,12 @@ struct KeySetupView: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(ContentView.bg))
     }
     private func save() {
-        let oldAmap = settings.amapKeyInUse, oldTdt = settings.tdtKeyInUse
+        let oldAmap = settings.amapKeyInUse, oldTdt = settings.tdtKeyInUse, oldGoogle = settings.googleKeyInUse
         settings.amapKey = amapIn
         settings.tdtKey = tdtIn
+        settings.googleKey = googleIn
         if settings.amapKeyInUse != oldAmap { settings.applyAmapKey() }     // 马上生效，不用重启
-        if settings.tdtKeyInUse != oldTdt { MapFeeder.shared.resetChunk() } // 天地图/卫星瓦片换了 key 要重取
+        if settings.tdtKeyInUse != oldTdt || settings.googleKeyInUse != oldGoogle { MapFeeder.shared.resetChunk() }
         dismiss()
     }
 }

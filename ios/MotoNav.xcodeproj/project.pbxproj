@@ -132,6 +132,10 @@
 
 		637279724CB8969F644B3AC5 /* WebMotor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 971EA77C65E2C989914BC80A /* WebMotor.swift */; };
 
+		0A0000000000000000000001 /* OverseasRouteQuery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000002 /* OverseasRouteQuery.swift */; };
+
+		0A0000000000000000000003 /* OverseasRaster.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A0000000000000000000004 /* OverseasRaster.swift */; };
+
 		6858BB9A033F1A212B9C5A4B /* WebRouteMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39875FF77DBF047AA1EBA757 /* WebRouteMetadata.swift */; };
 
 		6B90C21D4B66F0C12248FD31 /* BicycleRoutes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C24EC3EE8F89E19A49E95D0 /* BicycleRoutes.swift */; };
@@ -370,6 +374,10 @@
 
 		971EA77C65E2C989914BC80A /* WebMotor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebMotor.swift; sourceTree = "<group>"; };
 
+		0A0000000000000000000002 /* OverseasRouteQuery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverseasRouteQuery.swift; sourceTree = "<group>"; };
+
+		0A0000000000000000000004 /* OverseasRaster.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverseasRaster.swift; sourceTree = "<group>"; };
+
 		99A30D9B90438DDBEA274681 /* SatelliteRaster.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SatelliteRaster.swift; sourceTree = "<group>"; };
 
 		A1D7000200000000000000A2 /* TdtRaster.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TdtRaster.swift; sourceTree = "<group>"; };
@@ -575,6 +583,10 @@
 				78E8A2074569BFBA9955CD8D /* AppTheme.swift */,
 
 				971EA77C65E2C989914BC80A /* WebMotor.swift */,
+
+				0A0000000000000000000002 /* OverseasRouteQuery.swift */,
+
+				0A0000000000000000000004 /* OverseasRaster.swift */,
 
 				F9154BD7E2FA8E8CAF5D39F2 /* MotorRouteTracker.swift */,
 
@@ -1118,6 +1130,10 @@
 
 				637279724CB8969F644B3AC5 /* WebMotor.swift in Sources */,
 
+				0A0000000000000000000001 /* OverseasRouteQuery.swift in Sources */,
+
+				0A0000000000000000000003 /* OverseasRaster.swift in Sources */,
+
 				3B8784BF43A12D42870A243A /* MotorRouteTracker.swift in Sources */,
 
 				MR01A0010000000000000001 /* MotorReroutePolicy.swift in Sources */,
@@ -1329,7 +1345,7 @@
 
 				CODE_SIGN_STYLE = Automatic;
 
-CURRENT_PROJECT_VERSION = 165;
+CURRENT_PROJECT_VERSION = 166;
 
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 
@@ -1351,7 +1367,7 @@ CURRENT_PROJECT_VERSION = 165;
 
 				);
 
-MARKETING_VERSION = 0.16.2.181;
+MARKETING_VERSION = 0.16.2.182;
 
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav;
 
@@ -1497,7 +1513,7 @@ MARKETING_VERSION = 0.16.2.181;
 
 				CODE_SIGN_STYLE = Automatic;
 
-CURRENT_PROJECT_VERSION = 165;
+CURRENT_PROJECT_VERSION = 166;
 
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 
@@ -1517,7 +1533,7 @@ CURRENT_PROJECT_VERSION = 165;
 
 				);
 
-MARKETING_VERSION = 0.16.2.181;
+MARKETING_VERSION = 0.16.2.182;
 
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.share;
 
@@ -1547,7 +1563,7 @@ MARKETING_VERSION = 0.16.2.181;
 
 				CODE_SIGN_STYLE = Automatic;
 
-CURRENT_PROJECT_VERSION = 165;
+CURRENT_PROJECT_VERSION = 166;
 
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 
@@ -1567,7 +1583,7 @@ CURRENT_PROJECT_VERSION = 165;
 
 				);
 
-MARKETING_VERSION = 0.16.2.181;
+MARKETING_VERSION = 0.16.2.182;
 
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.share;
 
@@ -1601,7 +1617,7 @@ MARKETING_VERSION = 0.16.2.181;
 
 				CODE_SIGN_STYLE = Automatic;
 
-CURRENT_PROJECT_VERSION = 165;
+CURRENT_PROJECT_VERSION = 166;
 
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 
@@ -1623,7 +1639,7 @@ CURRENT_PROJECT_VERSION = 165;
 
 				);
 
-MARKETING_VERSION = 0.16.2.181;
+MARKETING_VERSION = 0.16.2.182;
 
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav;
 
@@ -1648,7 +1664,7 @@ MARKETING_VERSION = 0.16.2.181;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 165;
+				CURRENT_PROJECT_VERSION = 166;
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MotoNavWidget/Info.plist;
@@ -1658,7 +1674,7 @@ MARKETING_VERSION = 0.16.2.181;
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.16.2.181;
+				MARKETING_VERSION = 0.16.2.182;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -1673,7 +1689,7 @@ MARKETING_VERSION = 0.16.2.181;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 165;
+				CURRENT_PROJECT_VERSION = 166;
 				DEVELOPMENT_TEAM = NWW8R88N2N;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MotoNavWidget/Info.plist;
@@ -1683,7 +1699,7 @@ MARKETING_VERSION = 0.16.2.181;
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.16.2.181;
+				MARKETING_VERSION = 0.16.2.182;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;

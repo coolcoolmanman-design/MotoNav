@@ -19,12 +19,20 @@ final class IndependentPlanner: ObservableObject {
     func invalidate() { generation=UUID();task?.cancel();task=nil;routes=[];selected=0;busy=false }
     func plan(_ mode: IndependentMode) {
         guard !WebMotorSession.shared.running,!NaviBridge.shared.navigating,!NaviBridge.shared.cruising else { message="请先结束当前导航或巡航";return }
-        guard !Settings.shared.keysMissing else { message="请先在地图 Key 页面填写自己的高德 iOS Key";return }
+        let overseas = Settings.shared.overseasNav
+        // 国外导航：Apple 免 key；Google 只查自己的 key；国内链路仍要求高德 key（原逻辑不动）。
+        if !overseas {
+            guard !Settings.shared.keysMissing else { message="请先在地图 Key 页面填写自己的高德 iOS Key";return }
+        } else if Settings.shared.overseasProvider == .google && Settings.shared.googleKeyInUse.isEmpty {
+            message="请先在 Key 设置页填写 Google Maps API Key";return
+        }
         let origin: MotorPoint
         if let start=start { origin=start }
         else {
             guard let fix=LocationService.shared.location,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<=100,abs(fix.timestamp.timeIntervalSinceNow)<15 else { message="当前位置尚未就绪，请等待定位或手动选择起点";LocationService.shared.start();return }
-            let g=MapGeo.wgsToGcj(fix.coordinate.latitude,fix.coordinate.longitude)
+            // 国外源用 WGS-84 直通；国内维持 wgs→gcj（原逻辑一行不动）。
+            let g = overseas ? (lat: fix.coordinate.latitude, lng: fix.coordinate.longitude)
+                             : MapGeo.wgsToGcj(fix.coordinate.latitude,fix.coordinate.longitude)
             origin=MotorPoint(lat:g.lat,lng:g.lng,name:"我的位置")
         }
         guard let end=end else { message="请选择目的地";return }

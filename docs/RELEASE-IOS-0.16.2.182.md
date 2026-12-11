@@ -1,0 +1,46 @@
+# MotoNav iOS 0.16.2.182 — 国外导航（Apple / Google 双源）
+
+> 配套固件：`musicA.201`（**固件不改动**，国外导航为纯 iOS 新增；请用你已有的 musicA.201 OptionB 双模固件）。
+> 本版基于 iOS 0.16.2.181 源码；国内导航链路（高德 SDK + 高德/天地图底图）完全不变。
+
+## 新增：国外导航
+
+在「圆屏设置 → 小地图」顶部新增 **导航区域** 开关：
+
+- **国内**（默认）：与 0.16.2.181 完全一致，高德/天地图两源、路线、底图、建筑轮廓全部照旧，一行未动。
+- **国外**：Apple / Google 双源，成对切换（路线 + 底图同源于一家），提供独立的路线规划与底图截图链路。
+
+### 国外双源
+
+| 源 | 路线规划 | 底图 | Key |
+|---|---|---|---|
+| Apple | `MKDirections`（机动车） | `MKMapSnapshotter` 系统 SDK 截图 | 免 Key |
+| Google | Directions REST API | Static Maps HTTP（可后台预取） | 需填 Google Maps API Key |
+
+- 两源都收敛成现有 `MotorRoute(points/steps/seconds)`，走 `TYPE_ROUTE` 推屏；固件零改动。
+- 坐标全程 WGS-84，海外经 `MapGeo.outOfChina()` 直通，不做 GCJ 转换。
+- Google Key 在「Key 设置」页填写，只存本机 UserDefaults `key_google`。
+
+### 导航图不断（核心）
+
+- 规划路线后，**前台**用所选源的 SDK/HTTP 截图把沿线每个节点底图写进 `RouteMapCache`（复用现有 `RouteOfflineMaps` 预取管线）。
+- 导航中（含切后台）从缓存取包推屏；缓存未命中才前台重新截图。切后台只读缓存，不会因无法截图而断图。
+- 底图转 16 色 palette `RasterPacket`，固件按 RGB565 调色板查色，真实还原国外地图配色。
+
+### 转向箭头
+
+国外两源的转向文本（Apple 本地化字符串 / Google maneuver 枚举）不与高德中文关键词兼容，改用 `RouteShape.bearing()` 从相邻路线点几何算向（L/R/SL/SR/U/S）生成箭头指令；国内高德的 `MotorStep.dir` 逻辑保持不变。
+
+## 明确的边界
+
+- 国外导航**不使用天地图数据**（底图来自 Apple / Google）。
+- 国外两源均为机动车几何，**不针对摩托**（禁摩路段不避开）——按需求国外不考虑摩托。
+- 路况分色（`#u`）、车道（`#j`）、电子眼/红绿灯（`#c`）仍来自高德独立通道，国外源不提供，圆屏对应显示会留空。
+- Google 免费额度为 Directions + Static Maps 每月各有免费层，超出按量计费；Key 建议设 API 与 Bundle ID 限制。
+
+## 验证要点
+
+1. 国外区域选 Apple，规划一条海外路线：确认能出方案、开始导航后车标沿线走、底图显示真实配色。
+2. 导航中切后台 1~2 分钟再回前台：确认圆屏底图一直有显示（缓存供图），无空白/跳回。
+3. 换 Google 源并填 Key：确认路线与底图都来自 Google；Key 无效时有明确提示。
+4. 切回国内：确认高德/天地图底图、摩托路线、建筑轮廓全部与 0.16.2.181 一致。
