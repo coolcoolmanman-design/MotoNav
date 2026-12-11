@@ -78,7 +78,7 @@ struct PlacePickerView: View {
                     }
                 }
                 if search.results.isEmpty && query.isEmpty {
-                    ForEach(History.shared.places) { p in
+                    ForEach(History.shared.placesOV) { p in
                         Button(p.name){choose(MotorPoint(lat:p.lat,lng:p.lng,name:p.name));dismiss()}
                     }
                 }

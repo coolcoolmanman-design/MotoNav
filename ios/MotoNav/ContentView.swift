@@ -753,6 +753,27 @@ struct ContentView: View {
                 Divider().background(ContentView.stroke)
             }
 
+            // 0.16.2.190：海外「最近去过」常驻——只显示海外历史（国内历史归国内导航卡片），
+            // 点选进当前选中的起点/终点框；搜索结果非空时让位。
+            if search.results.isEmpty && !history.placesOV.isEmpty {
+                Text("最近去过").font(.caption).foregroundColor(ContentView.sub).padding(.top, 4)
+                ForEach(history.placesOV.prefix(6)) { p in
+                    Button { ovPickPlace(p) } label: {
+                        HStack(alignment: .center, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(p.name).foregroundColor(AppTheme.text)
+                                if !p.address.isEmpty { Text(p.address).font(.caption).foregroundColor(ContentView.sub).lineLimit(1) }
+                            }
+                            Spacer(minLength: 4)
+                            if let d = distanceTo(p) { Text(d).font(.caption).foregroundColor(ContentView.cyan) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                    }
+                    Divider().background(ContentView.stroke)
+                }
+                GlassChip(title: "清除记录", foreground: ContentView.sub, compact: true) { history.clear() }
+            }
+
             // 规划按钮
             GlassButton(title: ovBusy ? "规划中…" : "规划海外路线", icon: "map", style: .prominent, tint: Self.pink, enabled: !ovBusy && ovEnd != nil) {
                 planOverseas()
@@ -999,9 +1020,9 @@ struct ContentView: View {
                 }
             }
             // 0.16.2.15：最近去过常驻——规划好路线后也不消失（只让位给正在显示的搜索结果）
-            if search.results.isEmpty && !history.places.isEmpty {
+            if search.results.isEmpty && !history.placesCN.isEmpty {
                 Text(addingVia ? "从最近去过里选途经点" : "最近去过").font(.caption).foregroundColor(ContentView.sub).padding(.top, 4)
-                ForEach(history.places.prefix(8)) { p in
+                ForEach(history.placesCN.prefix(8)) { p in
                     Button { choose(p) } label: {
                         HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {

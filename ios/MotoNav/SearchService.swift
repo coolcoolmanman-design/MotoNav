@@ -135,7 +135,7 @@ final class SearchService: NSObject, ObservableObject {
         if let s = NaviBridge.shared.manualStart, !inChina(s.lat, s.lng) {
             return CLLocationCoordinate2D(latitude: s.lat, longitude: s.lng)
         }
-        if let h = History.shared.places.first(where: { !inChina($0.lat, $0.lng) }) {
+        if let h = History.shared.placesOV.first {
             return CLLocationCoordinate2D(latitude: h.lat, longitude: h.lng)
         }
         return nil
@@ -215,7 +215,8 @@ final class SearchService: NSObject, ObservableObject {
 
     // MARK: - 区域自动识别（0.16.2.182）
     /// 中国边界框（与 MapGeo.outOfChina 一致）。GCJ 与 WGS 在这个尺度上判定结果相同。
-    private static func inChina(_ lat: Double, _ lng: Double) -> Bool {
+    /// 中国边界框（与固件判定一致）。fileprivate：同文件的 History 分桶也要用。
+    fileprivate static func inChina(_ lat: Double, _ lng: Double) -> Bool {
         lng >= 72.004 && lng <= 137.8347 && lat >= 0.8293 && lat <= 55.8271
     }
 
@@ -255,34 +256,65 @@ final class SearchService: NSObject, ObservableObject {
 }
 
 /// iOS v0.4 最近去过（和安卓版一样：最多 12 个，同名且相距 50 米以内算同一个地方，存在手机上）
+/// 0.16.2.190：按中国边界框拆成国内/海外两个桶——海外点不再混进国内「最近去过」，
+/// 国内卡片只显示国内历史，海外卡片/起点选择器只显示海外历史。
+/// 旧版单列表（key "nav_history"）首次启动自动按坐标迁移拆分，海外点自动归位。
 final class History: ObservableObject {
     static let shared = History()
-    @Published private(set) var places: [SearchService.Place] = []
-    private let key = "nav_history"
+    /// 国内历史（点在中国边界框内）
+    @Published private(set) var placesCN: [SearchService.Place] = []
+    /// 海外历史（点在中国边界框外）
+    @Published private(set) var placesOV: [SearchService.Place] = []
+    /// 兼容旧调用点：跟随当前导航区域态（国内卡片看国内桶，海外卡片看海外桶）。
+    var places: [SearchService.Place] { Settings.shared.overseasNav ? placesOV : placesCN }
+    private let keyCN = "nav_history"
+    private let keyOV = "nav_history_overseas"
 
     private init() {
-        let arr = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
-        places = arr.compactMap { o in
-            guard let n = o["n"] as? String, let la = o["la"] as? Double, let lo = o["lo"] as? Double else { return nil }
-            return SearchService.Place(name: n, address: o["a"] as? String ?? "", lat: la, lng: lo)
+        let ud = UserDefaults.standard
+        if ud.array(forKey: keyOV) == nil, let arr = ud.array(forKey: keyCN) as? [[String: Any]] {
+            // 0.16.2.190 迁移：旧单列表按坐标拆两桶（海外点自动从国内列表里分出去）
+            for p in arr.compactMap(Self.decode) {
+                if SearchService.inChina(p.lat, p.lng) { placesCN.append(p) } else { placesOV.append(p) }
+            }
+            saveCN(); saveOV()
+        } else {
+            placesCN = (ud.array(forKey: keyCN) as? [[String: Any]] ?? []).compactMap(Self.decode)
+            placesOV = (ud.array(forKey: keyOV) as? [[String: Any]] ?? []).compactMap(Self.decode)
         }
     }
 
+    private static func decode(_ o: [String: Any]) -> SearchService.Place? {
+        guard let n = o["n"] as? String, let la = o["la"] as? Double, let lo = o["lo"] as? Double else { return nil }
+        return SearchService.Place(name: n, address: o["a"] as? String ?? "", lat: la, lng: lo)
+    }
+    private static func encode(_ p: SearchService.Place) -> [String: Any] {
+        ["n": p.name, "a": p.address, "la": p.lat, "lo": p.lng]
+    }
+
+    /// 按坐标自动归桶：国内点进国内历史，海外点进海外历史（搜索点选/规划/导入分享统一走这里，调用方不用关心区域）。
     func add(_ p: SearchService.Place) {
-        var list = [p]
-        for o in places where !(o.name == p.name && NaviBridge.distM(o.lat, o.lng, p.lat, p.lng) < 50) {
-            if list.count >= 12 { break }
-            list.append(o)
+        if SearchService.inChina(p.lat, p.lng) { add(p, to: &placesCN) } else { add(p, to: &placesOV) }
+        saveCN(); saveOV()
+    }
+
+    private func add(_ p: SearchService.Place, to list: inout [SearchService.Place]) {
+        var next = [p]
+        for o in list where !(o.name == p.name && NaviBridge.distM(o.lat, o.lng, p.lat, p.lng) < 50) {
+            if next.count >= 12 { break }
+            next.append(o)
         }
-        places = list
-        save()
+        list = next
     }
 
-    func clear() { places = []; save() }
-
-    private func save() {
-        UserDefaults.standard.set(places.map { ["n": $0.name, "a": $0.address, "la": $0.lat, "lo": $0.lng] as [String: Any] }, forKey: key)
+    /// 清除当前区域态的历史（国内卡片按钮清国内桶，海外卡片清海外桶）。
+    func clear() {
+        if Settings.shared.overseasNav { placesOV = [] } else { placesCN = [] }
+        saveCN(); saveOV()
     }
+
+    private func saveCN() { UserDefaults.standard.set(placesCN.map(Self.encode), forKey: keyCN) }
+    private func saveOV() { UserDefaults.standard.set(placesOV.map(Self.encode), forKey: keyOV) }
 }
 
 /// 手机当前位置（搜索时优先附近、查天气、规划路线起点用）。导航中直接用高德导航的定位。
