@@ -655,7 +655,7 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     private func applyNightStyle(_ map: GMSMapView) {
         guard Settings.shared.paletteNight else { return }
         let json = "[{\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#242f3e\"}]},{\"featureType\":\"poi\",\"stylers\":[{\"visibility\":\"off\"}]},{\"featureType\":\"transit\",\"stylers\":[{\"visibility\":\"off\"}]},{\"featureType\":\"road\",\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#38414e\"}]},{\"featureType\":\"road\",\"elementType\":\"labels.text.fill\",\"stylers\":[{\"color\":\"#9ca5b3\"}]}]"
-        map.mapStyle = try? GMSMapStyle(fromJSONString: json)
+        map.mapStyle = try? GMSMapStyle(jsonString: json)
     }
 
     // MARK: - 状态应用（两个后端统一入口）
