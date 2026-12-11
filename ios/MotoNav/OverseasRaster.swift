@@ -89,7 +89,7 @@ enum OverseasRaster {
 
     private static func blockAverage(_ pixels: [UInt32], w: Int, h: Int, to n: Int) -> [UInt32] {
         guard w > 0, h > 0, n > 0, pixels.count == w * h else { return [] }
-        var out = [UInt32](repeating: 0xFF000000, count: n * n)
+        var out = [UInt32](repeating: UInt32(0xFF00_0000), count: n * n)
         for y in 0..<n {
             let y0 = y * h / n, y1 = min(h, max(y0 + 1, (y + 1) * h / n))
             for x in 0..<n {
@@ -104,7 +104,7 @@ enum OverseasRaster {
                     }
                 }
                 if count == 0 { continue }
-                out[y * n + x] = 0xFF000000
+                out[y * n + x] = UInt32(0xFF00_0000)
                     | (UInt32(r / count) << 16)
                     | (UInt32(g / count) << 8)
                     | UInt32(b / count)
