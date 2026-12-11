@@ -50,8 +50,11 @@ enum OverseasRouteQuery {
         }
     }
 
+    /// MKMultiPoint 取点：points() 返回原始指针（Swift 里没有 point(at:)）。
     private static func polylineCoords(_ poly: MKPolyline) -> [CLLocationCoordinate2D] {
-        (0..<poly.pointCount).map { MKCoordinateForMapPoint(poly.point(at: $0)) }
+        guard poly.pointCount > 0 else { return [] }
+        let ptr = poly.points()
+        return (0..<poly.pointCount).map { MKCoordinateForMapPoint(ptr[$0]) }
     }
 
     private static func mkRequest(_ request: MotorRequest) -> MKDirections.Request {
@@ -59,10 +62,8 @@ enum OverseasRouteQuery {
         req.source = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: request.start.lat, longitude: request.start.lng)))
         req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: request.end.lat, longitude: request.end.lng)))
         req.transportType = .automobile
-        for via in request.vias {
-            let item = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: via.lat, longitude: via.lng)))
-            req.waypoints = (req.waypoints ?? []) + [item]
-        }
+        req.requestsAlternateRoutes = true
+        // MKDirections.Request 不支持途经点（Apple 能力限制）：Apple 源忽略 vias，Google 源支持。
         return req
     }
 
@@ -73,10 +74,10 @@ enum OverseasRouteQuery {
         let all = polylineCoords(route.polyline)
         guard all.count > 1 else { return [] }
         for step in route.steps {
-            // MKRoute.Step.polyline 是 MKPolyline（符合 MKMultiPoint）：取最后一点作该段终点。
+            // MKRoute.Step.polyline 是 MKPolyline：用 points() 指针取最后一点作该段终点。
             let poly = step.polyline
             guard poly.pointCount > 0 else { continue }
-            let end = MKCoordinateForMapPoint(poly.point(at: poly.pointCount - 1))
+            let end = MKCoordinateForMapPoint(poly.points()[poly.pointCount - 1])
             var best = 0, bestD = Double.greatestFiniteMagnitude
             for (i, p) in all.enumerated() {
                 let d = (p.latitude - end.latitude) * (p.latitude - end.latitude) + (p.longitude - end.longitude) * (p.longitude - end.longitude)
@@ -139,10 +140,14 @@ enum OverseasRouteQuery {
         var turnPoints: [Int] = []
         if let steps = leg["steps"] as? [[String: Any]] {
             for step in steps {
-                guard let end = (step["end_location"] as? [String: Any]).flatMap({ ($0["lat"] as? Double, $0["lng"] as? Double) }) else { continue }
-                var best = 0, bestD = Double.greatestFiniteMagnitude
+                guard let loc = step["end_location"] as? [String: Any],
+                      let endLat = loc["lat"] as? Double, let endLng = loc["lng"] as? Double else { continue }
+                var best = 0
+                var bestD = Double.greatestFiniteMagnitude
                 for (i, p) in pts.enumerated() {
-                    let d = (p.lat - end.0) * (p.lat - end.0) + (p.lng - end.1) * (p.lng - end.1)
+                    let dLat = p.lat - endLat
+                    let dLng = p.lng - endLng
+                    let d = dLat * dLat + dLng * dLng
                     if d < bestD { bestD = d; best = i }
                 }
                 if best > 0 { turnPoints.append(best) }

@@ -1016,7 +1016,7 @@ final class NaviBridge: NSObject, ObservableObject {
         if LocationService.hasValidDopplerSpeed(l) {
             speedMps = l.speed
         } else if let kmh = Self.phoneDerivedGpsKmh() {
-            speedMps = kmh / 3.6                    // invalid Doppler → displacement fallback, never fabricate 0
+            speedMps = Double(kmh) / 3.6            // invalid Doppler → displacement fallback, never fabricate 0
         } else { speedMps = -1 }
         let external = CLLocation(
             coordinate: l.coordinate,
