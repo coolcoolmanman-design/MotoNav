@@ -79,29 +79,74 @@ final class SearchService: NSObject, ObservableObject {
 
     // MARK: - 国外搜索（0.16.2.182）
     /// Apple：MKLocalSearch，系统框架免 key，返回 WGS-84。
+    /// 0.16.2.187 修复：MKLocalSearch 不设 region 时以设备当前位置做强偏置——人在国内搜海外地址，
+    /// 返回的全是国内同名/近似 POI（.182 当时以为不设 region 就是全球检索，实测不成立）。
+    /// 现在三层：① 已知海外锚点做 region 偏置；② 结果过滤国内点；③ 只剩国内点时 CLGeocoder 全球地理编码兜底。
     private var appleSearch: MKLocalSearch?
     private func searchApple(text: String) {
         status = "搜索中…"
         let req = MKLocalSearch.Request()
         req.naturalLanguageQuery = text
-        // 0.16.2.182：不再硬设 region——原来以当前位置为中心、span 1°（约 110km），等于把搜索锁在中国附近，
-        // 搜纽约/东京等海外地址必然为空。去掉后让 Apple 按自然语言全球检索；建议带城市名提高命中率。
+        if let c = Self.overseasAnchor() {
+            req.region = MKCoordinateRegion(center: c, latitudinalMeters: 60000, longitudinalMeters: 60000)
+        }
+        appleSearch?.cancel()          // 防上一次未回的搜索覆盖新结果
         let search = MKLocalSearch(request: req)
         appleSearch = search
         search.start { [weak self] response, error in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                let items = (response?.mapItems ?? []).prefix(20).map { item -> Place in
+                if let e = error, (response?.mapItems ?? []).isEmpty {
+                    self.results = []; self.status = "Apple 搜索失败：\(e.localizedDescription)"
+                    return
+                }
+                let all = (response?.mapItems ?? []).prefix(20).map { item -> Place in
                     let c = item.placemark.coordinate
                     return Place(name: item.name ?? "", address: self.appleAddress(item.placemark),
                                  lat: c.latitude, lng: c.longitude)
                 }
-                // 区域由首页「导航区域」显式选择，搜索不再按坐标自动切源。
-                self.results = items
-                self.cache[text] = items
-                self.status = items.isEmpty
-                    ? (error != nil ? "Apple 搜索失败：\(error!.localizedDescription)" : "没找到，换个说法试试")
-                    : ""
+                // 海外态只留海外点（inChina 边界框与固件判定一致）
+                let items = all.filter { !Self.inChina($0.lat, $0.lng) }
+                if !items.isEmpty {
+                    self.results = items
+                    self.cache[text] = items
+                    self.status = ""
+                    return
+                }
+                // MKLocalSearch 只给出国内点 → CLGeocoder 全球地理编码兜底
+                self.geocodeApple(text) { geo in
+                    self.results = geo
+                    self.cache[text] = geo
+                    self.status = geo.isEmpty ? "没找到。海外搜索建议带城市名，如「东京 银座」" : ""
+                }
+            }
+        }
+    }
+
+    /// 0.16.2.187：海外搜索的 region 偏置锚点（WGS-84）。
+    /// 优先手动起点（海外），其次最近一次选中的海外历史点；都没有则 nil（不偏置，走 CLGeocoder 兜底）。
+    private static func overseasAnchor() -> CLLocationCoordinate2D? {
+        if let s = NaviBridge.shared.manualStart, !inChina(s.lat, s.lng) {
+            return CLLocationCoordinate2D(latitude: s.lat, longitude: s.lng)
+        }
+        if let h = History.shared.places.first(where: { !inChina($0.lat, $0.lng) }) {
+            return CLLocationCoordinate2D(latitude: h.lat, longitude: h.lng)
+        }
+        return nil
+    }
+
+    /// 0.16.2.187：Apple 全球地理编码兜底（免 key），只留海外点，返回 WGS-84。
+    private func geocodeApple(_ text: String, done: @escaping ([Place]) -> Void) {
+        CLGeocoder().geocodeAddressString(text) { placemarks, _ in
+            DispatchQueue.main.async {
+                let items = (placemarks ?? []).prefix(20).compactMap { pm -> Place? in
+                    guard let c = pm.location?.coordinate, !Self.inChina(c.latitude, c.longitude) else { return nil }
+                    let name = pm.name ?? text
+                    let addr = [pm.locality, pm.administrativeArea, pm.country, pm.thoroughfare, pm.subThoroughfare]
+                        .compactMap { $0 }.joined(separator: " ")
+                    return Place(name: name, address: addr, lat: c.latitude, lng: c.longitude)
+                }
+                done(items)
             }
         }
     }
