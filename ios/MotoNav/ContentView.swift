@@ -45,6 +45,7 @@ struct ContentView: View {
     @State private var shareStatus = ""
     @State private var cruiseNote = ""
     @State private var addingVia = false               // 正在搜途经点
+    @State private var pickingStart = false            // 0.16.2.182：正在搜起点
     /// musicA.41：圆屏设置四分页（壁纸 / 六槽 / 音乐 / 方向·亮度）
     @State private var roundSettingsTab = 0
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -653,7 +654,7 @@ struct ContentView: View {
             homeHeroCopyBand
             HStack(spacing: 10) {
                 // 只在按键盘上的“搜索”或右边按钮时才查高德（边打字边查太费额度）
-                TextField(addingVia ? "搜索途经点（比如加油站）" : "搜索地点、地址", text: $query)
+                TextField(pickingStart ? "搜索起点（默认当前位置）" : addingVia ? "搜索途经点（比如加油站）" : "搜索地点、地址", text: $query)
                     .textFieldStyle(.plain)
                     .padding(12)
                     .background(RoundedRectangle(cornerRadius: 12).fill(ContentView.bg.opacity(dark ? 1 : 0.92)))
@@ -663,6 +664,12 @@ struct ContentView: View {
                     .onChange(of: query) { if $0.isEmpty { search.clear() } }
                 GlassButton(title: "搜索", icon: "magnifyingglass", style: .tinted, tint: Self.pink, compact: true) {
                     hideKeyboard(); if !needAmapKey() { search.search(query) }
+                }
+                // 0.16.2.182：起点入口（默认当前定位，点此改为搜索选起点）
+                GlassButton(title: pickingStart ? "取消" : "起点", icon: pickingStart ? "xmark" : "location.fill", style: .tinted, tint: pickingStart ? ContentView.sub : ContentView.cyan, compact: true) {
+                    hideKeyboard()
+                    pickingStart.toggle()
+                    query = ""; search.clear()
                 }
             }
             // 合盖外屏：单主「规划路线」；展开：粘贴分享 | 摩托车/非机动车（Group 包齐 ViewBuilder 分支）
@@ -696,6 +703,10 @@ struct ContentView: View {
             }
             if !shareStatus.isEmpty { Text(shareStatus).font(.footnote).foregroundColor(ContentView.sub) }
             if !search.status.isEmpty { Text(search.status).font(.footnote).foregroundColor(ContentView.sub) }
+            if pickingStart {
+                Text("在下面选一个地点作为起点（默认是当前定位）；选好后会自动重新规划路线")
+                    .font(.caption2).foregroundColor(Color.orange)
+            }
             ForEach(search.results.prefix(8)) { p in
                 Button { choose(p) } label: {
                     HStack(alignment: .center, spacing: 8) {
@@ -712,6 +723,20 @@ struct ContentView: View {
                 Divider().background(ContentView.stroke)
             }
             if let d = dest {
+                // 0.16.2.182：起点行——默认当前定位，可搜索改，也可一键恢复
+                HStack(spacing: 8) {
+                    Label("起点：\(navi.manualStartName)", systemImage: navi.manualStart == nil ? "location.fill" : "mappin.circle.fill")
+                        .font(.footnote).foregroundColor(ContentView.sub)
+                    Spacer()
+                    if navi.manualStart != nil {
+                        GlassChip(title: "用当前位置", icon: "location", tint: ContentView.cyan, foreground: ContentView.cyan, compact: true) {
+                            navi.useMyLocationAsStart()
+                        }
+                    }
+                    GlassChip(title: "改起点", icon: "square.and.pencil", compact: true) {
+                        pickingStart = true; query = ""; search.clear(); hideKeyboard()
+                    }
+                }
                 HStack(spacing: 8) {
                     Text("目的地：\(d.name)").font(.footnote).foregroundColor(AppTheme.text)
                     GlassChip(title: "收藏", icon: "star", tint: Self.cyan, compact: true) { favorites.add(d) }
@@ -826,6 +851,12 @@ struct ContentView: View {
         guard !WebMotorSession.shared.running else { shareStatus = "请先结束网页导航"; return }
         search.clear()
         hideKeyboard()
+        if pickingStart {                              // 0.16.2.182：选起点
+            pickingStart = false
+            query = dest?.name ?? ""
+            navi.setStart(lat: p.lat, lng: p.lng, name: p.name)
+            return
+        }
         if addingVia {
             addingVia = false
             query = dest?.name ?? ""

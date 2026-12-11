@@ -88,6 +88,9 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published var selectedRouteID = -1
     @Published var shareMatch = ""                  // 和分享路线的吻合程度
     @Published private(set) var shareRoute: AmapShare.Route?
+    // 0.16.2.182：手动起点（高德坐标）。nil = 用当前定位；replan 会沿用，切“不走高速”不丢起点。
+    @Published private(set) var manualStart: (lat: Double, lng: Double)? = nil
+    @Published var manualStartName = "我的位置"
     struct Via { let name: String; let lat: Double; let lng: Double }
     @Published private(set) var vias: [Via] = []     // iOS v0.4 途经点（分享的路线自带途经点，不用这个）
     var destCoord: CLLocationCoordinate2D? { destLat.isNaN ? nil : CLLocationCoordinate2D(latitude: destLat, longitude: destLng) }
@@ -261,6 +264,20 @@ final class NaviBridge: NSObject, ObservableObject {
         return nil
     }
 
+    /// 0.16.2.182：设自定义起点（高德坐标），并重规划现有目的地
+    func setStart(lat: Double, lng: Double, name: String) {
+        manualStart = (lat, lng)
+        manualStartName = name
+        if !destLat.isNaN { replan() }
+    }
+
+    /// 0.16.2.182：起点恢复为当前定位，并重规划
+    func useMyLocationAsStart() {
+        manualStart = nil
+        manualStartName = "我的位置"
+        if !destLat.isNaN { replan() }
+    }
+
     /// 规划去 (lat, lng)（高德坐标）的路线。share 不为 nil 时按导入的高德分享路线走（沿路挑途经点，只要一条）；
     /// 否则一次规划最多 3 条（躲避拥堵），“不走高速”看设置。
     func plan(toLat lat: Double, lng: Double, share: AmapShare.Route? = nil) {
@@ -296,6 +313,7 @@ final class NaviBridge: NSObject, ObservableObject {
         planSeq += 1
         destLat = .nan; destLng = .nan
         shareRoute = nil; vias = []
+        manualStart = nil; manualStartName = "我的位置"   // 0.16.2.182：重置时起点回落到定位
         calculating = false; routeReady = false; planFailed = false
         routeOptions = []; selectedRouteID = -1; shareMatch = ""; routeSummary = ""
         info = "（还没开始导航）"
@@ -320,6 +338,8 @@ final class NaviBridge: NSObject, ObservableObject {
         routeOptions = []; selectedRouteID = -1; shareMatch = ""
         let avoid = Settings.shared.avoidHighway
         let me = myPosition()
+        // 0.16.2.182：手动起点优先，否则用当前定位（分享路线的途经点仍按真实位置算）
+        let origin = manualStart ?? me
         var wps: [AMapNaviPoint] = []
         let strategy: AMapNaviDrivingStrategy
         if let sr = shareRoute {
@@ -333,7 +353,7 @@ final class NaviBridge: NSObject, ObservableObject {
             info = vias.isEmpty ? "正在规划路线…" : "正在规划路线（途经 \(vias.count) 个地方）…"
         }
         let ok: Bool
-        if let me = me, let start = AMapNaviPoint.location(withLatitude: CGFloat(me.lat), longitude: CGFloat(me.lng)) {
+        if let o = origin, let start = AMapNaviPoint.location(withLatitude: CGFloat(o.lat), longitude: CGFloat(o.lng)) {
             ok = manager.calculateDriveRoute(withStart: [start], end: [end], wayPoints: wps, drivingStrategy: strategy)
         } else {
             ok = manager.calculateDriveRoute(withEnd: [end], wayPoints: wps, drivingStrategy: strategy)
