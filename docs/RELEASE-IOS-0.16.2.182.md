@@ -29,6 +29,11 @@
 - 规划卡片顶部新增起点行，显示当前起点名称；可「改起点」重新搜索，或「用当前位置」一键恢复默认定位。
 - 起点在国内模式下按高德坐标系处理，与高德算路一致；重新规划（如切「不走高速」）会沿用自选起点，不丢失。换目的地/重置时起点回落到当前定位。
 
+### 首页搜海外地址的规划修复
+
+- 首页 `navi.plan()` 走高德 SDK 算路，算不了海外地址（报 `CalculateDriveRouteError:3`）。国外模式下，首页选中目的地后改为**打包起点/目的地自动跳「路线规划」页**，走已验证的国外算路（Apple `MKDirections` / Google Routes API）+ 自绘导航，不再经过高德。
+- Apple 搜索原来把 `MKLocalSearch.region` 硬设成当前位置附近约 110km，导致搜不到纽约/东京等海外地址；已去掉该硬偏置，按自然语言全球检索（建议带城市名提高命中）。
+
 - 两源都收敛成现有 `MotorRoute(points/steps/seconds)`，走 `TYPE_ROUTE` 推屏；固件零改动。
 - 坐标全程 WGS-84，海外经 `MapGeo.outOfChina()` 直通，不做 GCJ 转换。
 - Google Key 在「Key 设置」页填写，只存本机 UserDefaults `key_google`；需在 Google Cloud 启用 **Routes API** + **Static Maps API** + **Places API (New)**（新控制台已无旧 Directions API，改用官方主推的 Routes API，避免 Legacy 下线）。

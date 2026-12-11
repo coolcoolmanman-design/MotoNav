@@ -84,11 +84,8 @@ final class SearchService: NSObject, ObservableObject {
         status = "搜索中…"
         let req = MKLocalSearch.Request()
         req.naturalLanguageQuery = text
-        if let c = LocationService.shared.location?.coordinate {
-            // 以当前位置为中心做区域偏置（WGS-84，国外直通）
-            let span = MKCoordinateSpan(latitudeDelta: 1.0, longitudeDelta: 1.0)
-            req.region = MKCoordinateRegion(center: c, span: span)
-        }
+        // 0.16.2.182：不再硬设 region——原来以当前位置为中心、span 1°（约 110km），等于把搜索锁在中国附近，
+        // 搜纽约/东京等海外地址必然为空。去掉后让 Apple 按自然语言全球检索；建议带城市名提高命中率。
         let search = MKLocalSearch(request: req)
         appleSearch = search
         search.start { [weak self] response, error in

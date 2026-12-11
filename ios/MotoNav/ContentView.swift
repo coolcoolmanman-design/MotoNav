@@ -863,6 +863,18 @@ struct ContentView: View {
             navi.addVia(name: p.name, lat: p.lat, lng: p.lng)
             return
         }
+        // 0.16.2.182：国外模式下首页 navi.plan 走高德算路（算不了海外地址，报 CalculateDriveRouteError:3）。
+        // 改为打包起终点跳独立规划页，走已验证的 OverseasRouteQuery（Apple/Google）算路 + 自绘导航。
+        if Settings.shared.overseasNav {
+            let st = navi.manualStart.map { MotorPoint(lat: $0.lat, lng: $0.lng, name: navi.manualStartName) }
+            IndependentPlanner.pending = IndependentPlanner.Pending(start: st, end: MotorPoint(lat: p.lat, lng: p.lng, name: p.name))
+            independentMode = .motorcycle              // 国外不考虑摩托：用机动车入口走国外算路
+            dest = nil                                  // 首页不显示高德规划卡片，交给独立规划页
+            query = p.name; shareStatus = ""
+            History.shared.add(p)
+            showWebMotor = true
+            return
+        }
         dest = p
         query = p.name                                  // 只改文字，不会再触发搜索
         shareStatus = ""

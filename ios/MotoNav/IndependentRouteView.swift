@@ -7,6 +7,9 @@ enum IndependentMode: String, CaseIterable, Identifiable {
 }
 
 final class IndependentPlanner: ObservableObject {
+    /// 0.16.2.182：首页选中海外地址后跳转本页面时预填的起终点（本机内存，消费一次即清）
+    struct Pending { let start: MotorPoint?; let end: MotorPoint }
+    static var pending: Pending?
     @Published var start: MotorPoint?
     @Published var end: MotorPoint?
     @Published var vias: [MotorPoint]=[]
@@ -171,6 +174,14 @@ struct IndependentPlannerView: View {
         .sheet(isPresented:$login){MotorLoginView(page:nil)}
         .onAppear{
             guard !loaded else{return};loaded=true
+            // 0.16.2.182：首页选中海外地址跳转而来——用预填起终点自动规划（国外源走 Apple/Google 算路）
+            if let pending=IndependentPlanner.pending {
+                IndependentPlanner.pending=nil
+                model.start=pending.start;model.end=pending.end
+                // 国外不考虑摩托：国外源下 motorcycle 也走机动车算路（IndependentPlanner.plan 内按 overseas 分流）
+                if let s=pending.start,let e=pending.end, s.lat.isFinite,e.lat.isFinite { model.plan(mode) }
+                return
+            }
             if let route=guide.route,route.request.bicycle == (mode == .bicycle),!guide.running {
                 model.start=route.request.start;model.end=route.request.end;model.vias=route.request.vias;model.routes=[route]
             }
