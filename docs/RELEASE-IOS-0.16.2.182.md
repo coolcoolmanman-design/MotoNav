@@ -15,11 +15,17 @@
 | 源 | 路线规划 | 底图 | Key |
 |---|---|---|---|
 | Apple | `MKDirections`（机动车） | `MKMapSnapshotter` 系统 SDK 截图 | 免 Key |
-| Google | Routes API v2（`computeRoutes`） | Static Maps HTTP（可后台预取） | 需填 Google Maps API Key |
+| Google | Routes API v2（`computeRoutes`） | Static Maps HTTP（可后台预取） | 需填 Google Maps API Key | Places API (New) 搜地点 |
+
+### 搜索与区域自动识别
+
+- 首页/规划页搜地点：国内走高德输入提示（原逻辑不变），国外走 Apple `MKLocalSearch`（免 key）或 Google Places (New) Text Search，均为 WGS-84。
+- **按搜到的地址自动切换导航区域**：搜到国内地址自动切国内源、国外地址自动切国外源，并用对应源重搜拿正确坐标系；国内搜不到（境外地址常见）也自动转国外源。切换后顶部提示当前源，规划/底图随之用对源。
+- 手动切换区域后搜同一关键词也不会命中旧坐标缓存。
 
 - 两源都收敛成现有 `MotorRoute(points/steps/seconds)`，走 `TYPE_ROUTE` 推屏；固件零改动。
 - 坐标全程 WGS-84，海外经 `MapGeo.outOfChina()` 直通，不做 GCJ 转换。
-- Google Key 在「Key 设置」页填写，只存本机 UserDefaults `key_google`；需在 Google Cloud 启用 **Routes API** + **Static Maps API**（新控制台已无旧 Directions API，改用官方主推的 Routes API，避免 Legacy 下线）。
+- Google Key 在「Key 设置」页填写，只存本机 UserDefaults `key_google`；需在 Google Cloud 启用 **Routes API** + **Static Maps API** + **Places API (New)**（新控制台已无旧 Directions API，改用官方主推的 Routes API，避免 Legacy 下线）。
 
 ### 导航图不断（核心）
 
@@ -36,7 +42,7 @@
 - 国外导航**不使用天地图数据**（底图来自 Apple / Google）。
 - 国外两源均为机动车几何，**不针对摩托**（禁摩路段不避开）——按需求国外不考虑摩托。
 - 路况分色（`#u`）、车道（`#j`）、电子眼/红绿灯（`#c`）仍来自高德独立通道，国外源不提供，圆屏对应显示会留空。
-- Google Routes API + Static Maps 每月各有免费层，超出按量计费；Key 建议设 API 与 Bundle ID 限制。
+- Google Routes API + Static Maps + Places (New) 每月各有免费层，超出按量计费；Key 只限这三项 API、应用限制选「无」（App 走纯 HTTP 无 bundle-id 头），并设预算上限。
 
 ## 验证要点
 

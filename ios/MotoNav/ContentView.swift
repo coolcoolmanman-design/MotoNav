@@ -1469,8 +1469,10 @@ struct ContentView: View {
         }
     }
 
-    /// 没填高德 key：弹出填写页，返回 true（调用的地方就不往下做了）
+    /// 没填高德 key：弹出填写页，返回 true（调用的地方就不往下做了）。
+    /// 0.16.2.182：国外导航不依赖高德 key（搜索走 Apple/Google），不拦。
     private func needAmapKey() -> Bool {
+        if settings.overseasNav { return false }
         if settings.amapKeyInUse.isEmpty { hideKeyboard(); showKeys = true; return true }
         return false
     }

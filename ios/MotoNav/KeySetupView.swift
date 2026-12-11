@@ -78,9 +78,9 @@ struct KeySetupView: View {
                             Spacer()
                             Text(Settings.mask(settings.googleKeyInUse)).font(.caption).foregroundColor(ContentView.sub)
                         }
-                        Text("国外导航选 Google 源时用：算路线（Routes API）+ 底图截图（Static Maps API）。Apple 源不需要这个 Key。")
+                        Text("国外导航选 Google 源时用：算路线（Routes API）+ 底图截图（Static Maps API）+ 搜地点（Places API）。Apple 源不需要这个 Key。")
                             .font(.caption).foregroundColor(ContentView.sub)
-                        step(1, "Google Cloud 控制台创建项目并启用 Routes API 与 Static Maps API（需绑定结算卡）")
+                        step(1, "Google Cloud 控制台创建项目并启用 Routes API、Static Maps API、Places API (New)（需绑定结算卡）")
                         step(2, "「凭据」→「创建凭据」→「API 密钥」")
                         step(3, "把 Key 复制粘贴到下面（只存本机 UserDefaults `key_google`）")
                         keyField("粘贴 Google Maps API Key", text: $googleIn)

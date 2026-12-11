@@ -1,6 +1,7 @@
 import Foundation
 import ObjectiveC
 import CoreLocation
+import MapKit
 
 /// 版本：跟随 App 版本（见 Config.swift）
 ///
@@ -38,17 +39,36 @@ final class SearchService: NSObject, ObservableObject {
         cache = [:]
     }
 
-    /// 按了“搜索”时调用（每按一次最多查一次高德）
+    /// 按了“搜索”时调用（每按一次最多查一次）。
+    /// 0.16.2.182：国外导航分流到 Apple MKLocalSearch / Google Places (New)，返回 WGS-84；
+    /// 国内链路（高德输入提示 + wgs→gcj）一行不动。
     func search(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { clear(); return }
-        if let r = cache[t] {                           // 查过的不再花额度
-            results = r
-            status = r.isEmpty ? "没找到，换个说法试试" : ""
+        if let r = cache[t], !r.isEmpty {               // 查过的不再花额度
+            // 区域已切换时旧缓存坐标/源不符，弃用重搜
+            let cachedOverseas = !Self.inChina(r[0].lat, r[0].lng)
+            if cachedOverseas == Settings.shared.overseasNav {
+                results = r
+                status = ""
+                return
+            }
+            cache.removeValue(forKey: t)
+        }
+        if Settings.shared.overseasNav {
+            if Settings.shared.overseasProvider == .google {
+                searchGoogle(text: t)
+            } else {
+                searchApple(text: t)
+            }
             return
         }
+        searchAmap(text: t)
+    }
+
+    private func searchAmap(text: String) {
         let req = AMapInputTipsSearchRequest()
-        req.keywords = t
+        req.keywords = text
         if let loc = LocationService.shared.location {
             let g = MapGeo.wgsToGcj(loc.coordinate.latitude, loc.coordinate.longitude)   // 高德要高德坐标
             req.location = String(format: "%.6f,%.6f", g.lng, g.lat)                   // 附近优先
@@ -57,18 +77,145 @@ final class SearchService: NSObject, ObservableObject {
         api?.aMapInputTipsSearch(req)
     }
 
+    // MARK: - 国外搜索（0.16.2.182）
+    /// Apple：MKLocalSearch，系统框架免 key，返回 WGS-84。
+    private var appleSearch: MKLocalSearch?
+    private func searchApple(text: String) {
+        status = "搜索中…"
+        let req = MKLocalSearch.Request()
+        req.naturalLanguageQuery = text
+        if let c = LocationService.shared.location?.coordinate {
+            // 以当前位置为中心做区域偏置（WGS-84，国外直通）
+            let span = MKCoordinateSpan(latitudeDelta: 1.0, longitudeDelta: 1.0)
+            req.region = MKCoordinateRegion(center: c, span: span)
+        }
+        let search = MKLocalSearch(request: req)
+        appleSearch = search
+        search.start { [weak self] response, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                let items = (response?.mapItems ?? []).prefix(20).map { item -> Place in
+                    let c = item.placemark.coordinate
+                    return Place(name: item.name ?? "", address: self.appleAddress(item.placemark),
+                                 lat: c.latitude, lng: c.longitude)
+                }
+                // 搜到国内地址 → 自动切回国内源并用高德重搜（拿 GCJ 坐标）。
+                if self.autoSwitchRegionIfNeeded(items, text: text) { return }
+                self.results = items
+                self.cache[text] = items
+                self.status = items.isEmpty
+                    ? (error != nil ? "Apple 搜索失败：\(error!.localizedDescription)" : "没找到，换个说法试试")
+                    : ""
+            }
+        }
+    }
+
+    private func appleAddress(_ p: MKPlacemark) -> String {
+        [p.locality, p.administrativeArea, p.country, p.thoroughfare, p.subThoroughfare]
+            .compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// Google：Places API (New) Text Search（POST + fieldMask），返回 WGS-84。
+    private func searchGoogle(text: String) {
+        let key = Settings.shared.googleKeyInUse
+        guard !key.isEmpty else { status = "请先在 Key 设置填写 Google Maps API Key（Places API）"; return }
+        status = "搜索中…"
+        guard let url = URL(string: "https://places.googleapis.com/v1/places:searchText") else {
+            status = "Google Places 地址无效"; return
+        }
+        var body: [String: Any] = ["textQuery": text]
+        if let c = LocationService.shared.location?.coordinate {
+            body["locationBias"] = ["circle": [
+                "center": ["latitude": c.latitude, "longitude": c.longitude],
+                "radius": 50000
+            ]]
+        }
+        guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else {
+            status = "Google Places 请求编码失败"; return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"; req.timeoutInterval = 20
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(key, forHTTPHeaderField: "X-Goog-Api-Key")
+        req.setValue("places.displayName,places.formattedAddress,places.location", forHTTPHeaderField: "X-Goog-FieldMask")
+        req.httpBody = httpBody
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let error = error { self.status = "Google 搜索失败：\(error.localizedDescription)"; return }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200, let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    self.status = "Google Places 请求失败(\(code))：检查 Key 是否启用 Places API (New)"
+                    return
+                }
+                let places = (json["places"] as? [[String: Any]] ?? []).prefix(20)
+                let items: [Place] = places.compactMap { p in
+                    guard let loc = p["location"] as? [String: Any],
+                          let lat = loc["latitude"] as? Double, let lng = loc["longitude"] as? Double else { return nil }
+                    let name = (p["displayName"] as? [String: Any])?["text"] as? String ?? ""
+                    return Place(name: name, address: p["formattedAddress"] as? String ?? "", lat: lat, lng: lng)
+                }
+                if self.autoSwitchRegionIfNeeded(items, text: text) { return }
+                self.results = items
+                self.cache[text] = items
+                self.status = items.isEmpty ? "没找到，换个说法试试" : ""
+            }
+        }.resume()
+    }
+
     func clear() { results = []; status = "" }
+
+    // MARK: - 区域自动识别（0.16.2.182）
+    /// 中国边界框（与 MapGeo.outOfChina 一致）。GCJ 与 WGS 在这个尺度上判定结果相同。
+    private static func inChina(_ lat: Double, _ lng: Double) -> Bool {
+        lng >= 72.004 && lng <= 137.8347 && lat >= 0.8293 && lat <= 55.8271
+    }
+
+    /// 按搜索结果的坐标判断国内/国外，必要时自动切换导航区域并用新源重搜，
+    /// 使后续规划/底图用对源、坐标也对。返回 true 表示已切换并触发重搜（调用方应停止处理本批结果）。
+    private func autoSwitchRegionIfNeeded(_ places: [Place], text: String) -> Bool {
+        guard let p = places.first else { return false }
+        let overseas = !Self.inChina(p.lat, p.lng)
+        let settings = Settings.shared
+        if settings.overseasNav == overseas { return false }   // 与当前区域一致，不动
+        settings.overseasNav = overseas                        // didSet 会清 frame/chunk
+        let src = overseas ? settings.overseasProvider.label : "高德"
+        status = "识别为\(overseas ? "国外" : "国内")地址，已切换到\(src)源，正在重新搜索…"
+        // 清缓存并用新源重搜：高德结果 GCJ / 国外结果 WGS，切源后必须拿对应坐标系。
+        cache.removeValue(forKey: text)
+        results = []
+        if overseas {
+            if settings.overseasProvider == .google { searchGoogle(text: text) }
+            else { searchApple(text: text) }
+        } else {
+            searchAmap(text: text)
+        }
+        return true
+    }
 
     @objc(onInputTipsSearchDone:response:)
     func mnTipsDone(_ request: AMapInputTipsSearchRequest?, response: AMapInputTipsSearchResponse?) {
         let tips = response?.tips ?? []
-        results = tips.compactMap { (tip: AMapTip) -> Place? in
+        let items = tips.compactMap { (tip: AMapTip) -> Place? in
             guard let p = tip.location else { return nil }          // 没有坐标的是“搜索建议词”，跳过
             return Place(name: tip.name ?? "", address: (tip.district ?? "") + (tip.address ?? ""),
                          lat: Double(p.latitude), lng: Double(p.longitude))
         }
-        if let k = request?.keywords { cache[k] = results }
-        status = results.isEmpty ? "没找到，换个说法试试" : ""
+        let text = request?.keywords ?? ""
+        // 高德搜到但判定是国外地址 → 自动切国外并用 Apple/Google 重搜。
+        if autoSwitchRegionIfNeeded(items, text: text) { return }
+        // 高德在国内搜不到（境外地址常如此）→ 自动切国外用 Apple 重搜一次。
+        if items.isEmpty, !Settings.shared.overseasNav {
+            Settings.shared.overseasNav = true
+            status = "国内未找到，已自动切换到国外源搜索…"
+            cache.removeValue(forKey: text)
+            searchApple(text: text)
+            return
+        }
+        results = items
+        if !text.isEmpty { cache[text] = items }
+        status = items.isEmpty ? "没找到，换个说法试试" : ""
     }
 
     @objc(AMapSearchRequest:didFailWithError:)
