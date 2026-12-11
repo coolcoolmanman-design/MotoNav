@@ -379,8 +379,16 @@ final class MapFeeder: ObservableObject {
         // 旧写法「kmh>=4 才更新 lastBearing，否则沿用旧值」在车速频繁归 0 时
         // 会让圆屏地图朝向长时间停在旧方向——这正是「定位不准」的直接观感来源。
         // 现在只要 bearing 有效就采用；无效才回退到上一个有效值。
-        if bearing >= 0 { lastBearing = bearing } else if let lb = lastBearing { hdg = lb }
-        BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
+        // .186：先把 bearing 归一到 0~360 再判断有效性。海外导航（WebMotor）的朝向
+        // 用 atan2 路线几何计算，取值 -180~180；旧写法 `bearing >= 0` 会把西/西南向的
+        // 负值当无效丢弃，#p 朝向冻结在旧值 → 圆屏小地图不随车头旋转。国内走高德
+        // SDK course（恒 0~360）从未触发，海外必现。归一后负值也是有效朝向。
+        if hdg.isFinite {
+            hdg = hdg.truncatingRemainder(dividingBy: 360)
+            if hdg < 0 { hdg += 360 }
+        }
+        if hdg.isFinite, hdg >= 0 { lastBearing = hdg } else if let lb = lastBearing { hdg = lb }
+        BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.isFinite ? hdg.rounded() : 0)),\(kmh)")
         // musicA.195：样式16/17/18 前台主跑 18° M04 3D 语义帧，同时在后台线程预热 2.4km 免 Key 高德 HTTP 2D 底图；
         // 退后台后 16/17 在固件端保持原有 3D 斜俯视效果，18 平铺 2D，全程永不空白。
         if Self.THEME_M04.contains(Settings.shared.theme) {
