@@ -15,11 +15,11 @@
 | 源 | 路线规划 | 底图 | Key |
 |---|---|---|---|
 | Apple | `MKDirections`（机动车） | `MKMapSnapshotter` 系统 SDK 截图 | 免 Key |
-| Google | Directions REST API | Static Maps HTTP（可后台预取） | 需填 Google Maps API Key |
+| Google | Routes API v2（`computeRoutes`） | Static Maps HTTP（可后台预取） | 需填 Google Maps API Key |
 
 - 两源都收敛成现有 `MotorRoute(points/steps/seconds)`，走 `TYPE_ROUTE` 推屏；固件零改动。
 - 坐标全程 WGS-84，海外经 `MapGeo.outOfChina()` 直通，不做 GCJ 转换。
-- Google Key 在「Key 设置」页填写，只存本机 UserDefaults `key_google`。
+- Google Key 在「Key 设置」页填写，只存本机 UserDefaults `key_google`；需在 Google Cloud 启用 **Routes API** + **Static Maps API**（新控制台已无旧 Directions API，改用官方主推的 Routes API，避免 Legacy 下线）。
 
 ### 导航图不断（核心）
 
@@ -36,7 +36,7 @@
 - 国外导航**不使用天地图数据**（底图来自 Apple / Google）。
 - 国外两源均为机动车几何，**不针对摩托**（禁摩路段不避开）——按需求国外不考虑摩托。
 - 路况分色（`#u`）、车道（`#j`）、电子眼/红绿灯（`#c`）仍来自高德独立通道，国外源不提供，圆屏对应显示会留空。
-- Google 免费额度为 Directions + Static Maps 每月各有免费层，超出按量计费；Key 建议设 API 与 Bundle ID 限制。
+- Google Routes API + Static Maps 每月各有免费层，超出按量计费；Key 建议设 API 与 Bundle ID 限制。
 
 ## 验证要点
 

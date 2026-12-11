@@ -548,13 +548,13 @@ final class Settings: ObservableObject {
     // MARK: - 国外导航（0.16.2.182 新增；国内高德/天地图链路完全不动）
     /// 导航区域：false = 国内（高德/天地图，原逻辑），true = 国外（Apple/Google 成对切换）。
     @Published var overseasNav: Bool { didSet { ud.set(overseasNav, forKey: "overseas_nav"); MapFeeder.shared.resetForRegionSwitch() } }
-    /// 国外数据源成对选择：0 Apple（MKDirections + MKMapSnapshotter）/ 1 Google（Directions REST + GMSMapView）。
+    /// 国外数据源成对选择：0 Apple（MKDirections + MKMapSnapshotter）/ 1 Google（Routes API + Static Maps）。
     @Published private(set) var overseasProviderRaw: Int {
         didSet { ud.set(overseasProviderRaw, forKey: "overseas_provider"); MapFeeder.shared.resetChunk() }
     }
     var overseasProvider: OverseasProvider { OverseasProvider(rawValue: overseasProviderRaw) ?? .apple }
     func setOverseasProvider(_ p: OverseasProvider) { if p.rawValue != overseasProviderRaw { overseasProviderRaw = p.rawValue } }
-    /// Google Maps API Key（Directions + Static/Snapshot 底图；只存本机）。
+    /// Google Maps API Key（Routes API 算路 + Static Maps 底图；只存本机）。
     @Published var googleKey: String { didSet { ud.set(googleKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_google") } }
     var googleKeyInUse: String { googleKey.trimmingCharacters(in: .whitespacesAndNewlines) }
 

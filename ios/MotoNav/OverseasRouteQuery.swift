@@ -3,7 +3,7 @@ import CoreLocation
 import MapKit
 
 /// 国外导航路线源（0.16.2.182 新增；国内高德/天地图链路完全不碰）。
-/// Apple = MKDirections（系统框架、免 key、WGS-84）；Google = Directions REST（key 从设置页读）。
+/// Apple = MKDirections（系统框架、免 key、WGS-84）；Google = Routes API v2（computeRoutes，key 从设置页读）。
 /// 两源都收敛成 MotorRoute(points/steps/seconds)，走现有 MotorRoutes / MapFeeder 通道，固件零改动。
 enum OverseasProvider: Int {
     case apple = 0
@@ -88,72 +88,99 @@ enum OverseasRouteQuery {
         return idx.sorted()
     }
 
-    // MARK: - Google Directions REST
+    // MARK: - Google Routes API v2 (computeRoutes)
 
     private static let ua = "MotoNav/0.16.2 (iOS)"
+    private static let routesURL = "https://routes.googleapis.com/directions/v2:computeRoutes"
+    /// 只取需要的字段：时长、距离、概览折线、每步终点（用于几何转向点）。
+    private static let fieldMask = "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.steps.endLocation"
 
     private static func loadGoogle(_ request: MotorRequest) async throws -> [MotorRoute] {
         guard !request.bicycle else { throw Fail("国外导航暂不支持非机动车，请选机动车") }
         let key = Settings.shared.googleKeyInUse
         guard !key.isEmpty else { throw Fail("请先填写 Google Maps API Key（设置 → Key 设置）") }
-        guard var comp = URLComponents(string: "https://maps.googleapis.com/maps/api/directions/json") else { throw Fail("Google 地址无效") }
-        var items = [
-            URLQueryItem(name: "origin", value: "\(request.start.lat),\(request.start.lng)"),
-            URLQueryItem(name: "destination", value: "\(request.end.lat),\(request.end.lng)"),
-            URLQueryItem(name: "mode", value: "driving"),
-            URLQueryItem(name: "key", value: key),
+        guard let url = URL(string: routesURL) else { throw Fail("Google Routes 地址无效") }
+
+        func wp(_ p: MotorPoint) -> [String: Any] {
+            ["location": ["latLng": ["latitude": p.lat, "longitude": p.lng]]]
+        }
+        var body: [String: Any] = [
+            "origin": wp(request.start),
+            "destination": wp(request.end),
+            "travelMode": "DRIVE",
+            "computeAlternativeRoutes": true,
+            "languageCode": "zh-CN",
+            "units": "METRIC",
         ]
-        if !request.vias.isEmpty {
-            items.append(URLQueryItem(name: "waypoints", value: request.vias.map { "\($0.lat),\($0.lng)" }.joined(separator: "|")))
-        }
-        comp.queryItems = items
-        guard let url = comp.url else { throw Fail("Google 请求地址无效") }
-        var req = URLRequest(url: url); req.timeoutInterval = 20
+        if !request.vias.isEmpty { body["intermediates"] = request.vias.map(wp) }
+        guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else { throw Fail("Google Routes 请求编码失败") }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 25
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(key, forHTTPHeaderField: "X-Goog-Api-Key")
+        req.setValue(fieldMask, forHTTPHeaderField: "X-Goog-FieldMask")
         req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        req.httpBody = httpBody
+
         let (bytes, response) = try await URLSession.shared.data(for: req)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Fail("Google 路线请求失败，请检查 Key 与网络") }
-        guard let json = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw Fail("Google 返回数据无效") }
-        let status = json["status"] as? String ?? ""
-        if status != "OK" { throw Fail("Google 算路失败：\(googleStatusText(status))") }
-        guard let routes = json["routes"] as? [[String: Any]], !routes.isEmpty else { throw Fail("Google 未找到路线") }
-        return try routes.prefix(5).map { try parseGoogleRoute($0, request: request) }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code != 200 { throw Fail(googleRouteError(code, bytes: bytes)) }
+        guard let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let routes = json["routes"] as? [[String: Any]], !routes.isEmpty else { throw Fail("Google Routes 未找到路线") }
+        return routes.prefix(5).compactMap { parseGoogleRoute($0, request: request) }
     }
 
-    private static func googleStatusText(_ s: String) -> String {
-        switch s {
-        case "ZERO_RESULTS": return "无可用路线"
-        case "OVER_DAILY_LIMIT", "OVER_QUERY_LIMIT": return "Key 超额或未开通结算"
-        case "REQUEST_DENIED": return "Key 无效或未启用 Directions API"
-        case "INVALID_REQUEST": return "请求参数错误"
-        case "UNKNOWN_ERROR": return "服务暂时不可用"
-        default: return s
+    /// Routes API 用 HTTP 状态码 + error.message 报错，没有旧 Directions 的 status 字段。
+    private static func googleRouteError(_ code: Int, bytes: Data) -> String {
+        var msg = ""
+        if let j = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+           let e = j["error"] as? [String: Any] {
+            msg = e["message"] as? String ?? ""
+            if msg.isEmpty { msg = e["status"] as? String ?? "" }
+        }
+        switch code {
+        case 400: return "Google Routes 请求参数错误：\(msg)"
+        case 403: return "Google Key 无效 / 未启用 Routes API：\(msg)"
+        case 429: return "Google Key 超额或未开通结算：\(msg)"
+        case 500, 503: return "Google Routes 服务暂时不可用：\(msg)"
+        default: return "Google Routes 请求失败(\(code))：\(msg)"
         }
     }
 
-    private static func parseGoogleRoute(_ route: [String: Any], request: MotorRequest) throws -> MotorRoute {
-        guard let legs = route["legs"] as? [[String: Any]], let leg = legs.first else { throw Fail("Google 路线缺少路段") }
-        guard let poly = (route["overview_polyline"] as? [String: Any])?["points"] as? String else { throw Fail("Google 路线缺少坐标") }
+    private static func parseGoogleRoute(_ route: [String: Any], request: MotorRequest) -> MotorRoute? {
+        guard let poly = (route["polyline"] as? [String: Any])?["encodedPolyline"] as? String else { return nil }
         let pts = decodePolyline(poly).map { MotorPoint(lat: $0.latitude, lng: $0.longitude) }
-        guard pts.count >= 2 else { throw Fail("Google 路线坐标不足") }
-        let seconds = (leg["duration"] as? [String: Any])?["value"] as? Int ?? 0
-        let meters = (leg["distance"] as? [String: Any])?["value"] as? Int ?? 0
+        guard pts.count >= 2 else { return nil }
+        let seconds = parseRoutesDuration(route["duration"] as? String)
+        let meters = Int((route["distanceMeters"] as? NSNumber)?.doubleValue ?? 0)
         var turnPoints: [Int] = []
-        if let steps = leg["steps"] as? [[String: Any]] {
-            for step in steps {
-                guard let loc = step["end_location"] as? [String: Any],
-                      let endLat = loc["lat"] as? Double, let endLng = loc["lng"] as? Double else { continue }
-                var best = 0
-                var bestD = Double.greatestFiniteMagnitude
-                for (i, p) in pts.enumerated() {
-                    let dLat = p.lat - endLat
-                    let dLng = p.lng - endLng
-                    let d = dLat * dLat + dLng * dLng
-                    if d < bestD { bestD = d; best = i }
+        if let legs = route["legs"] as? [[String: Any]] {
+            for leg in legs {
+                guard let steps = leg["steps"] as? [[String: Any]] else { continue }
+                for step in steps {
+                    guard let loc = (step["endLocation"] as? [String: Any])?["latLng"] as? [String: Any],
+                          let endLat = loc["latitude"] as? Double, let endLng = loc["longitude"] as? Double else { continue }
+                    var best = 0
+                    var bestD = Double.greatestFiniteMagnitude
+                    for (i, p) in pts.enumerated() {
+                        let dLat = p.lat - endLat
+                        let dLng = p.lng - endLng
+                        let d = dLat * dLat + dLng * dLng
+                        if d < bestD { bestD = d; best = i }
+                    }
+                    if best > 0 { turnPoints.append(best) }
                 }
-                if best > 0 { turnPoints.append(best) }
             }
         }
         return buildRoute(request: request, points: pts, seconds: seconds, meters: meters, turnPoints: turnPoints.sorted())
+    }
+
+    /// Routes API 的 duration 是 protobuf 时长字符串（如 "165s"、"0.500s"）。
+    private static func parseRoutesDuration(_ s: String?) -> Int {
+        guard let s = s, let idx = s.firstIndex(of: "s") else { return 0 }
+        return Int(Double(s[s.startIndex..<idx]) ?? 0)
     }
 
     // MARK: - 统一收敛

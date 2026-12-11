@@ -1360,7 +1360,7 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
                 if settings.overseasProvider == .google && settings.googleKeyInUse.isEmpty {
-                    Text("未填 Google Key：请在下方 Key 设置粘贴（Directions + 底图截图都要用）。")
+                    Text("未填 Google Key：请在下方 Key 设置粘贴（Routes API + Static Maps 底图都要用）。")
                         .font(.caption2).foregroundColor(.orange)
                 }
             }
