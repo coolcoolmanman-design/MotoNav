@@ -54,7 +54,7 @@ enum OverseasRouteQuery {
     private static func polylineCoords(_ poly: MKPolyline) -> [CLLocationCoordinate2D] {
         guard poly.pointCount > 0 else { return [] }
         let ptr = poly.points()
-        return (0..<poly.pointCount).map { MKCoordinateForMapPoint(ptr[$0]) }
+        return (0..<poly.pointCount).map { ptr[$0].coordinate }
     }
 
     private static func mkRequest(_ request: MotorRequest) -> MKDirections.Request {
@@ -77,7 +77,7 @@ enum OverseasRouteQuery {
             // MKRoute.Step.polyline 是 MKPolyline：用 points() 指针取最后一点作该段终点。
             let poly = step.polyline
             guard poly.pointCount > 0 else { continue }
-            let end = MKCoordinateForMapPoint(poly.points()[poly.pointCount - 1])
+            let end = poly.points()[poly.pointCount - 1].coordinate
             var best = 0, bestD = Double.greatestFiniteMagnitude
             for (i, p) in all.enumerated() {
                 let d = (p.latitude - end.latitude) * (p.latitude - end.latitude) + (p.longitude - end.longitude) * (p.longitude - end.longitude)
