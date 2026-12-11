@@ -128,6 +128,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     static let shared = LocationService()
     private let lm = CLLocationManager()
     @Published var location: CLLocation?
+    @Published private(set) var backgroundPermissionNotGranted = false
 
     // .160 速度兜底：CLLocation.speed 在真机导航中可能是 -1（无效），
     // 诊断里的 max(0, speed) 会把它伪装成 0.0，导航就永远显示 0。
@@ -137,6 +138,23 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private(set) var derivedSpeedKmh = -1    // -1 = 没有有效位移样本
     private(set) var derivedSpeedAt = Date.distantPast
     private var lastFixAt = Date.distantPast
+    private var preciseRequested = false
+
+    /// 硬件多普勒车速可用时才采用；精度未知或过差时继续走位移推速，不把 invalid 当 0。
+    static func hasValidDopplerSpeed(_ c: CLLocation) -> Bool {
+        guard c.speed >= 0,
+              c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100 else { return false }
+        if #available(iOS 13.4, *) {
+            // speedAccuracy < 0 means CoreLocation has no valid speed-accuracy sample.
+            // Require known, reasonably accurate Doppler speed; displacement remains available.
+            guard c.speedAccuracy >= 0, c.speedAccuracy <= 2.0 else { return false }
+        }
+        return true
+    }
+
+    private func refreshBackgroundPermissionWarning() {
+        backgroundPermissionNotGranted = preciseRequested && CLLocationManager.authorizationStatus() != .authorizedAlways
+    }
 
     override init() {
         super.init()
@@ -151,6 +169,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
 
     /// 巡航/真实导航时打开：高精度、后台持续（蓝条保活）
     func setPrecise(_ on: Bool) {
+        preciseRequested = on
         lm.stopUpdatingLocation()
         lm.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyHundredMeters
         lm.distanceFilter = kCLDistanceFilterNone
@@ -161,6 +180,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         if on && CLLocationManager.authorizationStatus() == .authorizedWhenInUse {
             lm.requestAlwaysAuthorization()
         }
+        refreshBackgroundPermissionWarning()
         lm.startUpdatingLocation()
     }
 
@@ -183,8 +203,12 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
             let age = Int(Date().timeIntervalSince(c.timestamp))
             let raw = String(format: "%.1f", c.speed)
             let rawText = c.speed < 0 ? "无效" : raw
+            let speedAccuracy: String
+            if #available(iOS 13.4, *) {
+                speedAccuracy = c.speedAccuracy >= 0 ? String(format: "%.1f", c.speedAccuracy) : "无效"
+            } else { speedAccuracy = "不支持" }
             let dText = (derivedSpeedKmh >= 0 && Date().timeIntervalSince(derivedSpeedAt) < 12) ? "\(derivedSpeedKmh)" : "无"
-            return "权限\(st)\(accNote) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) 原始spd=\(rawText) 位移推速=\(dText)"
+            return "权限\(st)\(accNote) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) 原始spd=\(rawText) spdAcc=\(speedAccuracy) 位移推速=\(dText)"
         }
         return "权限\(st)\(accNote) 还没有任何定位帧"
     }
@@ -196,7 +220,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// 同时修掉 .178 引入的锚点污染：多普勒有效时不再无条件覆盖 speedAnchor，
     /// 否则多普勒一失效，位移窗口只剩一帧间隔、必然推不出速度。
     private func updateDerivedSpeed(_ c: CLLocation) {
-        if c.speed >= 0 && c.horizontalAccuracy >= 0 && c.horizontalAccuracy <= 100 {
+        if LocationService.hasValidDopplerSpeed(c) {
             // 多普勒有效：只更新速度，不动 speedAnchor（留给多普勒失效时的位移推速用）
             derivedSpeedKmh = Int((c.speed * 3.6).rounded())
             derivedSpeedAt = Date()
@@ -228,6 +252,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         location = locations.last
         if let l = locations.last {
             updateDerivedSpeed(l)
+            NaviBridge.shared.feedExternalLocation(l)   // WGS-84 → AMap；仅真实导航、每个定位帧
             RideRecorder.shared.fix(l); WebMotorSession.shared.onFix(l)
             if NaviBridge.shared.cruising {
                 NaviBridge.shared.onCruiseLocation(l)
@@ -238,8 +263,11 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        if manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways {
-            manager.startUpdatingLocation()
+        let authorized = manager.authorizationStatus == .authorizedWhenInUse || manager.authorizationStatus == .authorizedAlways
+        if authorized { manager.startUpdatingLocation() }
+        if preciseRequested && manager.authorizationStatus == .authorizedWhenInUse {
+            manager.requestAlwaysAuthorization()
         }
+        refreshBackgroundPermissionWarning()
     }
 }

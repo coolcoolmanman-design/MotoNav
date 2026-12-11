@@ -142,6 +142,7 @@ struct AMapDriveViewRep: UIViewRepresentable {
 struct NaviScreen: View {
     @ObservedObject var navi = NaviBridge.shared
     @ObservedObject var settings = Settings.shared
+    @ObservedObject var location = LocationService.shared
     @StateObject private var drive = DriveViewController()
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClose = false
@@ -204,6 +205,7 @@ struct NaviScreen: View {
     /// 顶部浮层：自绘转向卡（整合高德顶卡+底栏"到达"）+ 更快路线提示
     private var topOverlay: some View {
         VStack(spacing: 10) {
+            if location.backgroundPermissionNotGranted { backgroundLocationWarning }
             turnCard
             crossCard
             if navi.uiSuggestMin > 0 {                  // iOS v0.2 高德发现更快的路线
@@ -224,6 +226,26 @@ struct NaviScreen: View {
 
     /// iOS 0.16.2.22 路口放大图预览：验证高德 showCrossImage 到底给了什么（比例 / 尺寸 / 透明 / 体积）。
     /// 点标题可折叠，不影响导航；下一步才是把它压成 16 色 RLE 推到圆屏。
+    private var backgroundLocationWarning: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "location.slash.fill").foregroundColor(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("请开启“始终允许”定位").font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                Text("锁屏和后台导航需要。请到 设置 → MotoNav → 位置 选择“始终”，并允许精确定位。")
+                    .font(.caption).foregroundColor(AppTheme.hudSub)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button("去设置") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16).fill(AppTheme.hudCard))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.orange.opacity(0.55)))
+    }
+
     @ViewBuilder
     private var crossCard: some View {
         if let img = navi.crossImage {

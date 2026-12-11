@@ -617,13 +617,11 @@ void handleText(const String &m) {
   }
 
   if (m.startsWith("#v,")) {
-    // musicA.200：#v（仪表车速）和 #p（位置帧内嵌车速）是两条独立通道，之前互不同步。
-    // #p 的 kmh 为 0 时 predictPose 的位置外推完全停摆（车速=0 → 不外推），
-    // 地图就会「卡住不跟车」或明显滞后。这里让 #v 有正值时补上 posKmh，
-    // 让位置外推和缩放都能用上真实车速；#v 为 0（停车/断流）时不覆盖 #p 的值。
+    // musicA.201：#v 同步仪表车速；#p 每帧内嵌车速是地图外推的逐帧来源。
+    // #v,0 是有效停车，不是“无数据”；绝不能用旧速度或 #v 猜测覆盖 #p。
     int v = m.substring(3).toInt();
+    if (v < 0) v = 0;
     speedKmh = v;
-    if (v > 0 && posAt && (millis() - posAt) < 3000UL) posKmh = v;
     navDirty = true; return;
   }
   if (m.startsWith("#G,")) {                           // v7.12.9-ui.7 手机传感器 G 值 "#G,<总G>,<转速°/s>"
@@ -706,11 +704,11 @@ void handleText(const String &m) {
         else { corrX = corrY = 0; corrAt = 0; }
       }
       posFrame = fr; posX = xd / 10.0f; posY = yd / 10.0f; posHdg = hd;
-      // musicA.200：#p 内嵌的 kmh 为 0 时不要直接清掉 posKmh。
-      // 车速归零会让 predictPose 的位置外推停摆（地图不跟车），
-      // 此时若 #v 通道有有效车速就沿用它，否则保留上一帧的 posKmh 由 predictPose 自己按时间衰减。
-      if (kmh > 0) posKmh = kmh;
-      else if (speedKmh > 0 && (nowMs - posAt) < 3000UL) posKmh = speedKmh;
+      // musicA.201：#p kmh 是每帧车速；0 是“已停车”，不是“沿用旧速度”。
+      // 真实停车 / 低速 / 正常行驶都直接覆盖 posKmh；invalid 不会进入此协议字段。
+      if (kmh < 0) kmh = 0;
+      posKmh = kmh;
+      speedKmh = kmh;
       posAt = nowMs;
       hdgRate = hdgRate * 0.3f + newRate * 0.7f;          // v6.7 稍微平滑一下，GPS 朝向偶尔抖一下不至于乱转
       if (inNav) navDirty = true;
@@ -894,7 +892,6 @@ void handleText(const String &m) {
   if (m == "#RR?") { pendingVehAck = crumbQueryReply(); return; }                                // musicA.143 上次重启现场："RR,原因,阶段,地图帧数,内部堆最低,ms"
   if (m.startsWith("#3D,")) { t3dOn = m.substring(4).toInt() != 0; navDirty = true; return; }
   if (m.startsWith("#WIFI3D,")) { wifi3dRequestSwitch(m.substring(8).toInt() != 0); return; }
-  if (m.startsWith("#P3D,")) { p3dEnabled = m.substring(5).toInt() != 0; navDirty = true; Serial.printf("[P3D] enabled=%d\n", (int)p3dEnabled); return; }   // musicA.168：原生 3D 底图开关（与瓦片 #m 独立）      // musicA.134 3D 鸟瞰（"#3D,1/0"）
   // musicA.142：高架/桥梁悬浮——App 按当前 link 路名判断，0 地面 / 1 高架·立交·大桥 / 2 匝道·中桥
   if (m.startsWith("#ELV,")) {                                                              // musicA.142 高架悬浮
     int lv = m.substring(5).toInt(); elevLevel = lv < 0 ? 0 : (lv > 2 ? 2 : lv);

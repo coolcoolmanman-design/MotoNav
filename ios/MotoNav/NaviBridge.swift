@@ -142,6 +142,13 @@ final class NaviBridge: NSObject, ObservableObject {
     private var baseAt = Date()
     private var speedMps = 0.0
     private var speedKmhNow = 0
+    // 上游 MotoNav：同一路段剩余距离下降 / 时间差 → 车速，作为 GPS 车速不可用时的稳定兜底。
+    private var naviInfoPrevRawDist = -1
+    private var naviInfoPrevStep = -1
+    private var naviInfoPrevAt = Date.distantPast
+    private var naviInfoSpeedMps: Double? = nil
+    private var naviInfoSpeedAt = Date.distantPast
+    private var naviInfoSmoothedSpeedMps = 0.0
     private var shownDir = ""
     private var shownDist = -1
     private var lastSent = ""
@@ -221,6 +228,7 @@ final class NaviBridge: NSObject, ObservableObject {
         installCallbacks()
         m.allowsBackgroundLocationUpdates = true
         m.pausesLocationUpdatesAutomatically = false
+        m.enableExternalLocation = true        // 用 App 的 WGS-84 定位驱动高德，避免 SDK 内部定位停帧
         m.isUseInternalTTS = false              // 高德自己的播报关掉，文字交给我们念（播报时压低音乐）
         // 多路线导航模式：导航途中高德才会推荐更快的路线（onSuggestChangeMainNaviRoute）。
         // 要在算路前设置；还要求多路线策略、没有途经点、起终点直线 80 公里以内，否则高德自动按单路线导航
@@ -497,6 +505,8 @@ final class NaviBridge: NSObject, ObservableObject {
         tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil; lastNaviPos = nil
         curDir = ""; curAngle = nil; angleKey = ""; lastRouteKey = ""
         baseDist = 0; speedMps = 0
+        naviInfoPrevRawDist = -1; naviInfoPrevStep = -1; naviInfoPrevAt = .distantPast
+        naviInfoSpeedMps = nil; naviInfoSpeedAt = .distantPast; naviInfoSmoothedSpeedMps = 0
         shownDir = ""; shownDist = -1; lastSent = ""
         lastRoadText = ""; lastBottomText = ""; lastTrip = ""; lastSpeedMsg = ""; rerouting = false
         lightBase = -1; lastLightMsg = ""
@@ -523,6 +533,9 @@ final class NaviBridge: NSObject, ObservableObject {
     }
 
     private func roundDist(_ d: Int) -> Int { d >= 1000 ? (d + 50) / 100 * 100 : d }
+
+    /// 圆屏/车辆距离提前量；固件 `leadMs` 只负责地图外推，这里同步提前路口距离。
+    private func leadS() -> Double { Double(max(0, Settings.shared.leadMs)) / 1000.0 }
 
     private func send(_ msg: String) {
         if msg != lastSent { lastSent = msg; BleLink.shared.send(msg) }
@@ -566,8 +579,10 @@ final class NaviBridge: NSObject, ObservableObject {
         }
         let el = Date().timeIntervalSince(baseAt)
         if speedMps > 0.5 && el < NaviBridge.MAX_PREDICT && !curDir.isEmpty {
-            pushNav(curDir, max(0, Int((Double(baseDist) - speedMps * el).rounded())), real: false)
-            if lightBase >= 0 { pushLight(max(0, Int((Double(lightBase) - speedMps * Date().timeIntervalSince(lightAt)).rounded()))) }
+            pushNav(curDir, max(0, Int((Double(baseDist) - speedMps * (el + leadS())).rounded())), real: false)
+            if lightBase >= 0 {
+                pushLight(max(0, Int((Double(lightBase) - speedMps * (Date().timeIntervalSince(lightAt) + leadS())).rounded())))
+            }
         }
         trackCamera()
         if Date().timeIntervalSince(lastTrafficAt) > 60 { pushTraffic(nil) }
@@ -964,8 +979,7 @@ final class NaviBridge: NSObject, ObservableObject {
     /// 实测 iOS 节流到 4~6s 一帧 + acc≈18m 时直接判 nil → 车速恒 0）。
     static func phoneRawGpsKmh() -> Int? {
         guard let c = LocationService.shared.location,
-              c.speed >= 0,
-              c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100,
+              LocationService.hasValidDopplerSpeed(c),
               abs(c.timestamp.timeIntervalSinceNow) < 12 else { return nil }
         return Int((c.speed * 3.6).rounded())
     }
@@ -993,6 +1007,27 @@ final class NaviBridge: NSObject, ObservableObject {
         var deg = atan2(dE, dN) * 180.0 / .pi
         if deg < 0 { deg += 360.0 }
         return deg
+    }
+
+    /// 把每个 CoreLocation WGS-84 定位帧交给高德。调用前不做 GCJ-02 转换；isAMapCoordinate=false。
+    func feedExternalLocation(_ l: CLLocation) {
+        guard navigating, !emulating, !cruising else { return }
+        let speedMps: Double
+        if LocationService.hasValidDopplerSpeed(l) {
+            speedMps = l.speed
+        } else if let kmh = Self.phoneDerivedGpsKmh() {
+            speedMps = kmh / 3.6                    // invalid Doppler → displacement fallback, never fabricate 0
+        } else { speedMps = -1 }
+        let external = CLLocation(
+            coordinate: l.coordinate,
+            altitude: l.altitude,
+            horizontalAccuracy: l.horizontalAccuracy,
+            verticalAccuracy: l.verticalAccuracy,
+            course: l.course,
+            speed: speedMps,
+            timestamp: Date()                       // AMap 要求 external-location timestamp 为当前时间
+        )
+        manager.setExternalLocation(external, isAMapCoordinate: false)
     }
 
     func onPhoneNavLocation(_ l: CLLocation) {
@@ -1046,7 +1081,7 @@ final class NaviBridge: NSObject, ObservableObject {
         if l.horizontalAccuracy < 0 || l.horizontalAccuracy > 100 { return }
         let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
         myLat = g.lat; myLng = g.lng
-        let kmh = l.speed >= 0 ? Int((l.speed * 3.6).rounded()) : 0
+        let kmh = Self.phoneRawGpsKmh() ?? Self.phoneDerivedGpsKmh() ?? 0   // protocol has no unknown; conservative stop
         speedKmhNow = kmh
         if uiSpeed != kmh { uiSpeed = kmh }
         if l.course >= 0 { cruiseHeading = l.course }
@@ -1142,6 +1177,13 @@ enum FacTypes {
 // 由带有会话编号的代理在主线程检查后转发；这里不再直接注册成 SDK 代理。
 
 extension NaviBridge {
+
+    /// 仅在最近一个真实更新内使用；路段变化、停车、越界和超时在产生时已经排除。
+    private func naviInfoDerivedSpeedKmh() -> Int? {
+        guard let speedMps = naviInfoSpeedMps,
+              Date().timeIntervalSince(naviInfoSpeedAt) < 5.0 else { return nil }
+        return Int((speedMps * 3.6).rounded())
+    }
 
     // 路线规划成功（老版本 / 新版本 SDK 各一个名字）；导航中偏航重算成功也会走这里
     @objc(driveManagerOnCalculateRouteSuccess:)
@@ -1255,9 +1297,39 @@ extension NaviBridge {
         }
         if uiRemainM != n.routeRemainDistance { uiRemainM = n.routeRemainDistance }
         if uiRemainS != n.routeRemainTime { uiRemainS = n.routeRemainTime }
-        baseDist = n.segmentRemainDistance
-        baseAt = Date()
-        pushNav(dir, n.segmentRemainDistance, real: true)
+
+        let rawSegmentDist = max(0, n.segmentRemainDistance)
+        let infoAt = Date()
+        // 上游 MotoNav onNaviInfo：baseDist - raw 是已行驶距离；按 lastGap 折算速度并 0.5 平滑。
+        if naviInfoPrevStep == step, naviInfoPrevRawDist >= 0 {
+            let dt = infoAt.timeIntervalSince(naviInfoPrevAt)
+            if dt >= 0.2 && dt <= 5.0 && rawSegmentDist <= naviInfoPrevRawDist {
+                let vMps = Double(naviInfoPrevRawDist - rawSegmentDist) / dt
+                if vMps >= 0.0 && vMps <= 70.0 {
+                    naviInfoSmoothedSpeedMps = naviInfoSmoothedSpeedMps == 0.0
+                        ? vMps : naviInfoSmoothedSpeedMps * 0.5 + vMps * 0.5
+                    naviInfoSpeedMps = naviInfoSmoothedSpeedMps
+                    naviInfoSpeedAt = infoAt
+                }
+            }
+        }
+        naviInfoPrevStep = step
+        naviInfoPrevRawDist = rawSegmentDist
+        naviInfoPrevAt = infoAt
+
+        baseDist = rawSegmentDist
+        baseAt = infoAt
+        // mnLocation 断流时仍可用路段距离差车速；mnLocation 恢复后硬件 GPS / 其他更优来源会覆盖。
+        if Date().timeIntervalSince(lastLocAt) > 2.5,
+           Self.phoneRawGpsKmh() == nil,
+           let infoSpeedKmh = naviInfoDerivedSpeedKmh() {
+            let infoSpeedMps = Double(infoSpeedKmh) / 3.6
+            speedKmhNow = infoSpeedKmh; speedMps = infoSpeedMps
+            if uiSpeed != infoSpeedKmh { uiSpeed = infoSpeedKmh }
+            let msg = "#v,\(infoSpeedKmh)"
+            if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
+        }
+        pushNav(dir, max(0, Int((Double(rawSegmentDist) - speedMps * leadS()).rounded())), real: true)
         updateTexts(dir: dir, curRoad: n.currentRoadName ?? "", nextRoad: n.nextRoadName ?? "",
                     remainM: n.routeRemainDistance, remainS: n.routeRemainTime, lights: n.routeRemainTrafficLightCount)
         lightBase = nextLightDist(step: step, curLink: n.currentLinkIndex, stepRemain: n.segmentRemainDistance) ?? -1
@@ -1278,7 +1350,8 @@ extension NaviBridge {
             return
         }
         // 车速取手机 GPS（含位移推速）；两者皆无效时再用高德坐标位移兜底，确保行驶中不卡 0。
-        let naviKmh = max(0, l.speed)
+        // AMap speed < 0 = invalid，不能像 max(0, -1) 那样伪装成真实 0 km/h。
+        let naviKmh = l.speed >= 0 ? max(0, l.speed) : nil
         var naviDerived: Int? = nil
         if let c = l.coordinate {
             let now = Date()
@@ -1304,15 +1377,16 @@ extension NaviBridge {
         // 于是双路推速一失效就彻底归 0。现在把两路推速提到 l.speed 之前，并各自独立兜底。
         let kmh: Int
         if emulating {
-            kmh = naviKmh
+            kmh = naviKmh ?? 0
         } else {
             let a = Self.phoneRawGpsKmh()
+            let infoDerived = naviInfoDerivedSpeedKmh()
             let b = naviDerived
             let c2 = Self.phoneDerivedGpsKmh()
-            if let v = a ?? b ?? c2 {
+            if let v = a ?? infoDerived ?? b ?? c2 ?? naviKmh {
                 kmh = v
             } else {
-                kmh = naviKmh
+                kmh = 0                         // protocol has no unknown; fail safe, not speed=-1→0 conversion
             }
         }
         speedKmhNow = kmh
@@ -1335,7 +1409,7 @@ extension NaviBridge {
             let delta = Self.distM(Double(nc.latitude), Double(nc.longitude), g.lat, g.lng)
             cross = String(format: "高德↔手机=%.0fm", delta)
         }
-        gpsLog("naviSpd=\(naviKmh) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(effHeading)) \(cross) | " + LocationService.shared.debugStatus)
+        gpsLog("naviSpd=\(naviKmh ?? -1) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(effHeading)) \(cross) | " + LocationService.shared.debugStatus)
         lastLocAt = Date()
         if let c = l.coordinate {
             myLat = Double(c.latitude); myLng = Double(c.longitude)

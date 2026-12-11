@@ -3,7 +3,7 @@
 //
 // 两个开关相互独立：
 //   瓦片（小地图）= "#m,1/0"
-//   P3D（原生 3D）= "#P3D,1/0"    开启后，3D 鸟瞰只画 P3D，绝不回退到瓦片
+//   P3D removed; raster/building rendering remains.
 //
 // 帧：iOS 已按固件几何（CX / 地平线 PY / 透视常数 D / 缩放 sc）把高德透视图反推成 233×233 屏幕图，
 //     固件只做 2× 最近邻放大。帧格式见 docs/persp-3d-protocol.md 第 7 节。
@@ -14,7 +14,6 @@
 #define P3D_SLOT_BYTES  28672                 // 233 × 117 字节（4bit）= 27261，取 28K
 #define P3D_DEC_MAX     (2 * P3D_SLOT_BYTES)
 
-bool p3dEnabled = false;                      // "#P3D,1/0"：原生 3D 底图开关（与瓦片独立）
 uint8_t *p3dSlot[2] = {nullptr, nullptr};     // 解码槽位（4bit 索引，行优先）
 uint16_t p3dSlotPal[2][16];                   // 每个槽位自己的调色板
 int p3dCur = -1;                              // 当前显示的槽位，-1 = 还没有帧
