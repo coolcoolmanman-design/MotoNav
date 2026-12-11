@@ -33,15 +33,120 @@ enum OverseasRaster {
             raw = try googleStatic(lat: centerLat, lng: centerLng, meters: halfMeters * 2, shouldCancel: shouldCancel)
         }
         guard !shouldCancel() else { throw MapProcessingError.cancelled }
-        let grid = try resample(raw.pixels, w: raw.w, h: raw.h, to: tilePx)
-        // 16 色量化，保留真实配色（固件 palette 模式按索引查 RGB565，不套高德语义色表）
-        let q = MapStyles.original(grid)
         let x0 = Int((cx - halfMeters).rounded()), y0 = Int((cy + halfMeters).rounded())
-        let packet = MapGeo.encodeRaster(frameId: f.id, x0: x0, y0: y0,
-                                         w: tilePx, h: tilePx, mmPerPx: 2000,
-                                         idx: q.indices, pal: q.palette)
+        let packet = try encodeAdaptive(raw: raw, frameId: f.id, x0: x0, y0: y0,
+                                        shouldCancel: shouldCancel)
         guard RasterPacket.valid(packet) else { throw Fail("国外底图编码失败") }
         return packet
+    }
+
+    // MARK: - 自适应 16 色编码
+
+    /// 真实街道图的 16 色量化噪声很大：1200×1200 原样 RLE 常到 600 KB，
+    /// 既超过 iOS 的 480 KB 校验，也远超固件 500 KB 上限；即使勉强通过，BLE 也传不完。
+    /// 这里按「先降采样 + 轻中值」逐级压缩，优先保住道路与色块，把包稳在 190 KB 内。
+    private struct DetailLevel { let grid: Int; let mode: Int }
+    private static let maxPacketBytes = 190_000
+    private static let hardPacketBytes = 470_000
+    private static let levels = [
+        DetailLevel(grid: 600, mode: 0),
+        DetailLevel(grid: 600, mode: 1),
+        DetailLevel(grid: 600, mode: 2),
+        DetailLevel(grid: 400, mode: 1),
+        DetailLevel(grid: 400, mode: 2),
+        DetailLevel(grid: 300, mode: 2),
+    ]
+
+    private static func encodeAdaptive(raw: (pixels: [UInt32], w: Int, h: Int),
+                                       frameId: Int, x0: Int, y0: Int,
+                                       shouldCancel: () -> Bool) throws -> Data {
+        var cached600: (grid: Int, quant: (indices: [UInt8], palette: [Int]))?
+        var last: Data?
+        for level in levels {
+            if shouldCancel() { throw MapProcessingError.cancelled }
+            let quant: (indices: [UInt8], palette: [Int])
+            if level.grid == 600, let cached = cached600 {
+                quant = cached.quant
+            } else {
+                let grid = blockAverage(raw.pixels, w: raw.w, h: raw.h, to: level.grid)
+                guard grid.count == level.grid * level.grid else { throw Fail("国外底图缩放失败") }
+                // 16 色量化，保留真实配色（固件 palette 模式按索引查 RGB565，不套高德语义色表）
+                quant = MapStyles.original(grid)
+                if level.grid == 600 { cached600 = (level.grid, quant) }
+            }
+            var idx = quant.indices
+            if level.mode > 0 { idx = modeFilter(idx, size: level.grid, radius: level.mode) }
+            let scaled = expand(idx, from: level.grid, to: tilePx)
+            let packet = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0,
+                                             w: tilePx, h: tilePx, mmPerPx: 2000,
+                                             idx: scaled, pal: quant.palette)
+            if packet.count <= maxPacketBytes, RasterPacket.valid(packet) { return packet }
+            last = packet
+        }
+        if let last, last.count <= hardPacketBytes, RasterPacket.valid(last) { return last }
+        throw Fail("国外底图压缩后过大（\(last?.count ?? 0) 字节）")
+    }
+
+    private static func blockAverage(_ pixels: [UInt32], w: Int, h: Int, to n: Int) -> [UInt32] {
+        guard w > 0, h > 0, n > 0, pixels.count == w * h else { return [] }
+        var out = [UInt32](repeating: 0xFF000000, count: n * n)
+        for y in 0..<n {
+            let y0 = y * h / n, y1 = min(h, max(y0 + 1, (y + 1) * h / n))
+            for x in 0..<n {
+                let x0 = x * w / n, x1 = min(w, max(x0 + 1, (x + 1) * w / n))
+                var r = 0, g = 0, b = 0, count = 0
+                for yy in y0..<y1 {
+                    let row = yy * w
+                    for xx in x0..<x1 {
+                        let p = pixels[row + xx]
+                        r += Int((p >> 16) & 255); g += Int((p >> 8) & 255); b += Int(p & 255)
+                        count += 1
+                    }
+                }
+                if count == 0 { continue }
+                out[y * n + x] = 0xFF000000
+                    | (UInt32(r / count) << 16)
+                    | (UInt32(g / count) << 8)
+                    | UInt32(b / count)
+            }
+        }
+        return out
+    }
+
+    /// 3×3 / 5×5 众数滤波：抹掉抗锯齿与文字边缘的单像素噪点，RLE 才会明显变短。
+    private static func modeFilter(_ idx: [UInt8], size: Int, radius r: Int) -> [UInt8] {
+        guard r > 0, size > 2 * r, idx.count == size * size else { return idx }
+        var out = idx
+        var counts = [Int](repeating: 0, count: 16)
+        for y in r..<(size - r) {
+            for x in r..<(size - r) {
+                for k in 0..<16 { counts[k] = 0 }
+                for dy in -r...r {
+                    let row = (y + dy) * size
+                    for dx in -r...r { counts[Int(idx[row + x + dx] & 15)] += 1 }
+                }
+                let original = Int(idx[y * size + x] & 15)
+                var best = original, bestCount = counts[original]
+                for k in 0..<16 where counts[k] > bestCount { best = k; bestCount = counts[k] }
+                out[y * size + x] = UInt8(best)
+            }
+        }
+        return out
+    }
+
+    /// 把低分辨率网格按块放大回固件固定的 1200×1200（最近邻，不额外产生颜色）。
+    private static func expand(_ idx: [UInt8], from grid: Int, to size: Int) -> [UInt8] {
+        guard grid > 0, idx.count == grid * grid else { return [] }
+        if grid == size { return idx }
+        var out = [UInt8](repeating: 0, count: size * size)
+        for y in 0..<size {
+            let row = min(grid - 1, y * grid / size) * grid
+            let outRow = y * size
+            for x in 0..<size {
+                out[outRow + x] = idx[row + min(grid - 1, x * grid / size)]
+            }
+        }
+        return out
     }
 
     // MARK: - Apple MKMapSnapshotter（系统 SDK 截图，免 key）
@@ -142,17 +247,4 @@ enum OverseasRaster {
         return (pixels, w, h)
     }
 
-    /// 最近邻缩放到 tilePx×tilePx（与固件渲染一致，避免额外模糊）。
-    private static func resample(_ pixels: [UInt32], w: Int, h: Int, to size: Int) throws -> [UInt32] {
-        guard pixels.count == w * h, w > 0, h > 0 else { throw Fail("快照像素数不符") }
-        var out = [UInt32](repeating: 0, count: size * size)
-        for y in 0..<size {
-            let sy = min(h - 1, y * h / size)
-            for x in 0..<size {
-                let sx = min(w - 1, x * w / size)
-                out[y * size + x] = pixels[sy * w + sx]
-            }
-        }
-        return out
-    }
 }

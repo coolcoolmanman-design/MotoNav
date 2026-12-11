@@ -105,6 +105,7 @@ struct MotorLoginView: View {
 struct IndependentPlannerView: View {
     @StateObject private var model=IndependentPlanner()
     @ObservedObject var guide=WebMotorSession.shared
+    @ObservedObject var settings=Settings.shared
     @State private var mode: IndependentMode
     @State private var pick: Int? // 0 origin, 1 destination, 2 via
     @State private var login=false
@@ -145,7 +146,13 @@ struct IndependentPlannerView: View {
                     if !model.message.isEmpty {Text(model.message).font(.footnote).foregroundColor(ContentView.sub)}
                     if mode == .motorcycle {GlassChip(title: "高德登录／验证", icon: "person.badge.key", tint: ContentView.cyan, compact: true){login=true}}
                     if let route=model.routes.indices.contains(model.selected) ? model.routes[model.selected] : nil {
-                        MotorMap(route:route,position:nil,overview:true).frame(height:260).clipShape(RoundedRectangle(cornerRadius:18))
+                        Group {
+                            if settings.overseasNav {
+                                OverseasMotorMap(route:route,position:nil,overview:true)
+                            } else {
+                                MotorMap(route:route,position:nil,overview:true)
+                            }
+                        }.frame(height:260).clipShape(RoundedRectangle(cornerRadius:18))
                         ForEach(Array(model.routes.enumerated()),id:\.offset){i,r in
                             Button{model.selected=i}label:{
                                 HStack{
@@ -208,14 +215,28 @@ struct IndependentNavigationView: View {
     var body: some View {
         ZStack(alignment:.top){
             if let route=guide.route {
-                MotorMap(
-                    route: route,
-                    position: guide.position,
-                    overview: guide.overview,
-                    heading: guide.headingDegrees,
-                    follow: follow && !guide.overview,
-                    onUserCameraChange: { userBrokeFollow() }
-                ).ignoresSafeArea()
+                Group {
+                    if settings.overseasNav {
+                        // 高德没有海外底图：国外导航手机端改用系统 MapKit。
+                        OverseasMotorMap(
+                            route: route,
+                            position: guide.position,
+                            overview: guide.overview,
+                            heading: guide.headingDegrees,
+                            follow: follow && !guide.overview,
+                            onUserCameraChange: { userBrokeFollow() }
+                        )
+                    } else {
+                        MotorMap(
+                            route: route,
+                            position: guide.position,
+                            overview: guide.overview,
+                            heading: guide.headingDegrees,
+                            follow: follow && !guide.overview,
+                            onUserCameraChange: { userBrokeFollow() }
+                        )
+                    }
+                }.ignoresSafeArea()
             }
             VStack(spacing:12){
                 HStack(alignment:.center,spacing:18){

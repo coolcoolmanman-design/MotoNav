@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import MapKit
 import CoreLocation
 import ObjectiveC
 
@@ -484,6 +485,175 @@ final class MotorMapCoordinator: RouteMapDelegate {
         onUserCameraChange?()
     }
 }
+/// 海外导航的手机地图。
+/// 高德 `MAMapView` 只有中国底图，境外路线会画在一张空白图上；
+/// 这里改用系统 MapKit（全球可用、WGS-84），圆屏仍由 `OverseasRaster` 出图。
+struct OverseasMotorMap: UIViewRepresentable {
+    let route: MotorRoute
+    let position: MotorPoint?
+    let overview: Bool
+    /// 车头向上：航向（度，正北 0，顺时针）
+    var heading: Double = 0
+    var follow: Bool = true
+    var onUserCameraChange: (() -> Void)? = nil
+
+    func makeCoordinator() -> OverseasMotorMapCoordinator {
+        let c = OverseasMotorMapCoordinator()
+        c.onUserCameraChange = onUserCameraChange
+        return c
+    }
+
+    func makeUIView(context: Context) -> MKMapView {
+        let map = MKMapView(frame: .zero)
+        map.delegate = context.coordinator
+        map.isZoomEnabled = true
+        map.isScrollEnabled = true
+        map.isRotateEnabled = false
+        map.isPitchEnabled = false
+        map.showsCompass = false
+        map.showsScale = false
+        map.showsTraffic = false
+        map.showsBuildings = false
+        map.showsUserLocation = false
+        map.pointOfInterestFilter = .excludingAll
+        map.overrideUserInterfaceStyle = Settings.shared.paletteNight ? .dark : .light
+        context.coordinator.attach(to: map)
+        return map
+    }
+
+    func updateUIView(_ map: MKMapView, context: Context) {
+        let c = context.coordinator
+        c.onUserCameraChange = onUserCameraChange
+        map.overrideUserInterfaceStyle = Settings.shared.paletteNight ? .dark : .light
+
+        let key = route.id.uuidString
+        if c.routeKey != key {
+            c.routeKey = key
+            c.didFitOverview = false
+            map.removeOverlays(map.overlays)
+            map.removeAnnotations(map.annotations.filter { !($0 is MKUserLocation) })
+            var coords = route.points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
+            if coords.count >= 2 {
+                let line = MKPolyline(coordinates: &coords, count: coords.count)
+                line.title = "route"
+                map.addOverlay(line)
+            }
+            if let first = coords.first {
+                let a = MKPointAnnotation(); a.coordinate = first; a.title = "起"; map.addAnnotation(a)
+            }
+            if let last = coords.last {
+                let a = MKPointAnnotation(); a.coordinate = last; a.title = "终"; map.addAnnotation(a)
+            }
+        }
+
+        // 当前位置标记：只替换这一枚，起终点保留。
+        map.removeAnnotations(map.annotations.compactMap { $0 as? MKPointAnnotation }.filter { $0.title == "当前位置" })
+        if let p = position, MotorRequest.valid(p.lat, p.lng) {
+            let pin = MKPointAnnotation()
+            pin.coordinate = CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng)
+            pin.title = "当前位置"
+            map.addAnnotation(pin)
+        }
+
+        if overview {
+            if !c.didFitOverview, let line = map.overlays.first as? MKPolyline {
+                c.programmatic = true
+                map.setVisibleMapRect(line.boundingMapRect,
+                                      edgePadding: UIEdgeInsets(top: 40, left: 30, bottom: 120, right: 30),
+                                      animated: false)
+                c.programmatic = false
+                c.didFitOverview = true
+            }
+        } else if let p = position, follow, MotorRequest.valid(p.lat, p.lng) {
+            c.programmatic = true
+            // 回到跟随后允许下一次「看全程」重新取景。
+            c.didFitOverview = false
+            let course = ((heading.truncatingRemainder(dividingBy: 360)) + 360)
+                .truncatingRemainder(dividingBy: 360)
+            let camera = MKMapCamera(
+                lookingAtCenter: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng),
+                fromDistance: 900, pitch: 0, heading: course)
+            map.setCamera(camera, animated: false)
+            c.programmatic = false
+        }
+    }
+}
+
+final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+    var onUserCameraChange: (() -> Void)?
+    var programmatic = false
+    var routeKey: String?
+    var didFitOverview = false
+    private weak var map: MKMapView?
+    private var pan: UIPanGestureRecognizer?
+    private var pinch: UIPinchGestureRecognizer?
+
+    func attach(to map: MKMapView) {
+        self.map = map
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(userGesture(_:)))
+        pan.cancelsTouchesInView = false
+        pan.delegate = self
+        map.addGestureRecognizer(pan)
+        self.pan = pan
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(userGesture(_:)))
+        pinch.cancelsTouchesInView = false
+        pinch.delegate = self
+        map.addGestureRecognizer(pinch)
+        self.pinch = pinch
+    }
+
+    @objc private func userGesture(_ g: UIGestureRecognizer) {
+        guard g.state == .began, !programmatic else { return }
+        onUserCameraChange?()
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+        guard let polyline = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
+        let r = MKPolylineRenderer(polyline: polyline)
+        r.strokeColor = Settings.shared.paletteNight
+            ? UIColor(red: 0.36, green: 0.78, blue: 1.0, alpha: 1)
+            : UIColor(red: 0.86, green: 0.12, blue: 0.44, alpha: 1)
+        r.lineWidth = 6
+        r.lineCap = .round
+        r.lineJoin = .round
+        return r
+    }
+
+    func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+        if annotation is MKUserLocation { return nil }
+        let current = annotation.title == "当前位置"
+        let id = current ? "ov-current" : (annotation.title == "起" ? "ov-start" : "ov-end")
+        let v = mapView.dequeueReusableAnnotationView(withIdentifier: id)
+            ?? MKAnnotationView(annotation: annotation, reuseIdentifier: id)
+        v.annotation = annotation
+        let color: UIColor = current ? UIColor(red: 0.12, green: 0.55, blue: 1, alpha: 1)
+            : (annotation.title == "起" ? .systemGreen : .systemRed)
+        v.image = OverseasMotorMap.dot(color: color, size: current ? 16 : 10)
+        v.centerOffset = .zero
+        v.canShowCallout = false
+        v.displayPriority = current ? .required : .defaultLow
+        return v
+    }
+}
+
+private extension OverseasMotorMap {
+    static func dot(color: UIColor, size: CGFloat) -> UIImage {
+        let d = max(2, size)
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: d + 4, height: d + 4))
+        return renderer.image { ctx in
+            let c = ctx.cgContext
+            c.setFillColor(color.cgColor)
+            c.fillEllipse(in: CGRect(x: 2, y: 2, width: d, height: d))
+            c.setStrokeColor(UIColor.white.withAlphaComponent(0.9).cgColor)
+            c.setLineWidth(1.5)
+            c.strokeEllipse(in: CGRect(x: 2, y: 2, width: d, height: d))
+        }
+    }
+}
+
 struct WebMotorView: View {
     @ObservedObject var guide=WebMotorSession.shared
     var mode: IndependentMode = .motorcycle
