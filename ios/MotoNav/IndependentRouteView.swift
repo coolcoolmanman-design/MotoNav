@@ -179,7 +179,8 @@ struct IndependentPlannerView: View {
                 IndependentPlanner.pending=nil
                 model.start=pending.start;model.end=pending.end
                 // 国外不考虑摩托：国外源下 motorcycle 也走机动车算路（IndependentPlanner.plan 内按 overseas 分流）
-                if let s=pending.start,let e=pending.end, s.lat.isFinite,e.lat.isFinite { model.plan(mode) }
+                // start 允许为 nil（用户没设起点）——plan 内部会自动用当前定位；只校验目的地有效即可。
+                if pending.end.lat.isFinite,pending.end.lng.isFinite { model.plan(mode) }
                 return
             }
             if let route=guide.route,route.request.bicycle == (mode == .bicycle),!guide.running {
