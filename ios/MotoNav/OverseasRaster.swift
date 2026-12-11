@@ -19,31 +19,40 @@ enum OverseasRaster {
     private static let lease = NSLock()     // 快照串行，避免资源争用
 
     /// 生成一块底图包。截图本身须在前台触发（切后台靠缓存，不调用本函数）。
+    /// 返回实际出图的源——双源回退后调用方要如实显示，不能拿用户所选的源糊弄。
     static func build(_ f: MapGeo.Frame, cx: Double, cy: Double, provider: OverseasProvider,
-                      shouldCancel: @escaping () -> Bool) throws -> Data {
+                      shouldCancel: @escaping () -> Bool) throws -> (packet: Data, used: OverseasProvider) {
         precondition(!Thread.isMainThread)
         while !lease.try() { if shouldCancel() { throw MapProcessingError.cancelled }; Thread.sleep(forTimeInterval: 0.05) }
         defer { lease.unlock() }
         let centerLat = f.lat(cy), centerLng = f.lng(cx)
-        let x0 = Int((cx - halfMeters).rounded()), y0 = Int((cy + halfMeters).rounded())
+        // 0.16.2.191：固件 3D 透视视野半径 ×1.9，取景同步放大（协议固定 1200×1200 单元，
+        // mmPerPx 翻倍保持 4800m 见方；路线/路网按包头 mm/px 映射，对齐不受影响）。
+        let t3d = Settings.shared.overseasRound3D
+        let half = t3d ? 2400.0 : 1200.0
+        let mmPerPx = t3d ? 4000 : 2000
+        let x0 = Int((cx - half).rounded()), y0 = Int((cy + half).rounded())
         // 首选源失败时自动换另一家：Google Static 可能没启用/被墙，Apple 快照也可能超时。
-        // 某块成功后本次运行固定用这个源，避免同一条路线上一半 Google、一半 Apple。
+        // 0.16.2.191：回退缓存带 8 分钟过期——之前一次失败就本次运行永久锁 Apple，用户选了
+        // Google 也完全看不到；现在 8 分钟后回头重试所选源，且实际用的源会如实显示。
         let key = provider.rawValue
         var order = [provider, provider == .apple ? .google : .apple]
-        if let cached = resolvedProvider[key] {
-            order = [cached, cached == .apple ? .google : .apple]
+        if let c = resolvedProvider[key], Date().timeIntervalSince(c.at) < 480 {
+            order = [c.p, c.p == .apple ? .google : .apple]
         }
         var failures: [String] = []
         for p in order {
             if shouldCancel() { throw MapProcessingError.cancelled }
             do {
-                let raw = try snapshot(p, lat: centerLat, lng: centerLng, shouldCancel: shouldCancel)
+                let raw = try snapshot(p, lat: centerLat, lng: centerLng, meters: half * 2,
+                                       shouldCancel: shouldCancel)
                 guard !shouldCancel() else { throw MapProcessingError.cancelled }
                 let packet = try encodeAdaptive(raw: raw, frameId: f.id, x0: x0, y0: y0,
+                                                mmPerPx: mmPerPx,
                                                 shouldCancel: shouldCancel)
                 guard RasterPacket.valid(packet) else { throw Fail("国外底图编码失败") }
-                resolvedProvider[key] = p
-                return packet
+                resolvedProvider[key] = (p, Date())
+                return (packet, p)
             } catch {
                 if let m = error as? MapProcessingError, case .cancelled = m { throw error }
                 failures.append("\(p.label)：\(error.localizedDescription)")
@@ -52,16 +61,16 @@ enum OverseasRaster {
         throw Fail("国外底图失败（" + failures.joined(separator: "；") + "）")
     }
 
-    /// 本次运行里已经验证可用的底图源；key = 用户选择的源，value = 实际出图的源。
-    private static var resolvedProvider: [Int: OverseasProvider] = [:]
+    /// 本次运行里已经验证可用的底图源；key = 用户选择的源，value = 实际出图的源 + 时间戳（8 分钟过期重试）。
+    private static var resolvedProvider: [Int: (p: OverseasProvider, at: Date)] = [:]
 
-    private static func snapshot(_ provider: OverseasProvider, lat: Double, lng: Double,
+    private static func snapshot(_ provider: OverseasProvider, lat: Double, lng: Double, meters: Double,
                                  shouldCancel: @escaping () -> Bool) throws -> (pixels: [UInt32], w: Int, h: Int) {
         switch provider {
         case .apple:
-            return try appleSnapshot(lat: lat, lng: lng, meters: halfMeters * 2, shouldCancel: shouldCancel)
+            return try appleSnapshot(lat: lat, lng: lng, meters: meters, shouldCancel: shouldCancel)
         case .google:
-            return try googleStatic(lat: lat, lng: lng, meters: halfMeters * 2, shouldCancel: shouldCancel)
+            return try googleStatic(lat: lat, lng: lng, meters: meters, shouldCancel: shouldCancel)
         }
     }
 
@@ -83,11 +92,10 @@ enum OverseasRaster {
     ]
 
     private static func encodeAdaptive(raw: (pixels: [UInt32], w: Int, h: Int),
-                                       frameId: Int, x0: Int, y0: Int,
+                                       frameId: Int, x0: Int, y0: Int, mmPerPx: Int,
                                        shouldCancel: () -> Bool) throws -> Data {
-        // 0.16.2.190：路名/注记擦除（用户实测圆屏上文字模糊发淡、观感差，拍板取消，
-        // 对齐国内语义样式无注记的干净观感）。原 .186 boostText（文字增黑）废弃。
-        let cleaned = stripText(raw.pixels, w: raw.w, h: raw.h)
+        // 0.16.2.191：恢复路名（.190 按当时拍板擦掉了），发虚问题用增强版文字增黑+笔画加粗修。
+        let cleaned = boostText(raw.pixels, w: raw.w, h: raw.h)
         var cached600: (grid: Int, quant: (indices: [UInt8], palette: [Int]))?
         var last: Data?
         for level in levels {
@@ -106,7 +114,7 @@ enum OverseasRaster {
             if level.mode > 0 { idx = modeFilter(idx, size: level.grid, radius: level.mode) }
             let scaled = expand(idx, from: level.grid, to: tilePx)
             let packet = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0,
-                                             w: tilePx, h: tilePx, mmPerPx: 2000,
+                                             w: tilePx, h: tilePx, mmPerPx: mmPerPx,
                                              idx: scaled, pal: quant.palette)
             if packet.count <= maxPacketBytes, RasterPacket.valid(packet) { return packet }
             last = packet
@@ -115,11 +123,13 @@ enum OverseasRaster {
         throw Fail("国外底图压缩后过大（\(last?.count ?? 0) 字节）")
     }
 
-    /// 0.16.2.190：路名/注记擦除。文字是图上最暗且低饱和的细笔画（街道白/黄、绿地绿、
-    /// 水蓝都不满足），判定「暗于背景中位亮度 55% 以下 + 低饱和」的像素，用 9×9 窗口内
-    /// 非文字像素的平均色回填。3D 斜俯视下文字透视变形，同样适用；建筑阴影亮度远高于
-    /// 阈值不受影响。占比异常（>25%）时放弃擦除，防整图误杀。
-    private static func stripText(_ pixels: [UInt32], w: Int, h: Int) -> [UInt32] {
+    /// 0.16.2.191：路名增黑 + 笔画加粗（取代 .190 的擦除，修「模糊发淡」的根因）。
+    /// 街名是图上最暗且低饱和的细笔画。2048px 快照降到 600 格时每格平均 ~12px，
+    /// 细笔画只占格内约 1/4，平均后被洗成淡灰、16 色量化时占不到深色槽 → 圆屏上发虚。
+    /// 两步对策：①文字像素压到近黑（18,20,26），把笔画与背景的反差拉到最大；
+    /// ②文字像素 1px 8 邻域膨胀加粗，格内文字占比接近翻倍，平均后仍是深色块。
+    /// 判定阈值与 .190 擦除一致（暗于背景中位亮度 55% + 低饱和）；占比异常（>25%）放弃防误杀。
+    private static func boostText(_ pixels: [UInt32], w: Int, h: Int) -> [UInt32] {
         guard w > 0, h > 0, pixels.count == w * h, pixels.count >= 256 else { return pixels }
         var lums = [UInt32](); lums.reserveCapacity(pixels.count / 16 + 1)
         var i = 0
@@ -130,8 +140,8 @@ enum OverseasRaster {
         }
         lums.sort()
         let bg = lums[lums.count / 2]                       // 0..255*256 加权亮度
-        let lumThreshold = bg * 55 / 100
-        guard lumThreshold > 0 else { return pixels }
+        let threshold = bg * 55 / 100
+        guard threshold > 0 else { return pixels }
         let n = pixels.count
         var mask = [Bool](repeating: false, count: n)
         var maskCount = 0
@@ -140,30 +150,22 @@ enum OverseasRaster {
             let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
             let lum = r * 54 + g * 183 + b * 19
             let sat = max(r, max(g, b)) - min(r, min(g, b))
-            if lum < lumThreshold && sat < 42 { mask[k] = true; maskCount += 1 }
+            if lum < threshold && sat < 42 { mask[k] = true; maskCount += 1 }
         }
         guard maskCount > 0, maskCount * 4 < n else { return pixels }
+        let dark = UInt32(0xFF00_0000) | (UInt32(18) << 16) | (UInt32(20) << 8) | UInt32(26)
         var out = pixels
-        let R = 4
         for k in 0..<n where mask[k] {
             let x = k % w, y = k / w
-            var r = 0, g = 0, b = 0, cnt = 0
-            let yEnd = min(h - 1, y + R), xEnd = min(w - 1, x + R)
-            var yy = max(0, y - R)
-            while yy <= yEnd {
+            out[k] = dark
+            let x0 = max(0, x - 1), x1 = min(w - 1, x + 1)
+            let y0 = max(0, y - 1), y1 = min(h - 1, y + 1)
+            var yy = y0
+            while yy <= y1 {
                 let row = yy * w
-                var xx = max(0, x - R)
-                while xx <= xEnd {
-                    if !mask[row + xx] {
-                        let p = pixels[row + xx]
-                        r += Int((p >> 16) & 255); g += Int((p >> 8) & 255); b += Int(p & 255); cnt += 1
-                    }
-                    xx += 1
-                }
+                var xx = x0
+                while xx <= x1 { out[row + xx] = dark; xx += 1 }
                 yy += 1
-            }
-            if cnt > 0 {
-                out[k] = UInt32(0xFF00_0000) | (UInt32(r / cnt) << 16) | (UInt32(g / cnt) << 8) | UInt32(b / cnt)
             }
         }
         return out
@@ -272,8 +274,7 @@ enum OverseasRaster {
             .init(name: "size", value: "640x640"),
             .init(name: "maptype", value: "roadmap"),
             .init(name: "scale", value: "2"),     // 返回 1280×1280，地理范围不变，路网更清楚
-            // 0.16.2.190：路名/注记服务端去除（圆屏上模糊发淡，用户拍板取消）
-            .init(name: "style", value: "element:labels|visibility:off"),
+            // 0.16.2.191：恢复路名标签（.190 曾服务端去除；发虚由 boostText 管线修）
             .init(name: "key", value: key),
         ]
         guard let url = comp.url else { throw Fail("Google 静态图地址无效") }

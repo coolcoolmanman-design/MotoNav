@@ -105,7 +105,7 @@ final class RouteOfflineMaps {
                     // 国外导航：SDK 截图（Apple/Google）→ 16 色底图包，写同一缓存管线。
                     packet = try OverseasRaster.build(self.frame, cx: node.x, cy: node.y,
                         provider: Settings.shared.overseasProvider,
-                        shouldCancel: { self.token.isCancelled || job.isCancelled })
+                        shouldCancel: { self.token.isCancelled || job.isCancelled }).packet
                     DispatchQueue.main.async { if !self.token.isCancelled { self.baseReady[i] = true; self.onReady(node) } }
                 } else if self.source == MapFeeder.SRC_AMAP {
                     packet = try AmapSdkRaster.build(self.frame, cx: node.x, cy: node.y, includeBuildings: includeBuildings,

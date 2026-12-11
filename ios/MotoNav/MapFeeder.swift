@@ -675,9 +675,12 @@ final class MapFeeder: ObservableObject {
                 if token.isCancelled { throw MapProcessingError.cancelled }
                 if Settings.shared.overseasNav {
                     // 国外：缓存未命中时前台 SDK 截图；切后台时上面缓存命中分支已返回，不会走到这里。
-                    bytes = try OverseasRaster.build(f, cx: cx, cy: cy,
+                    // 0.16.2.191：build 返回实际出图的源——双源回退后如实显示（含「回退」标记）。
+                    let r = try OverseasRaster.build(f, cx: cx, cy: cy,
                         provider: Settings.shared.overseasProvider, shouldCancel: { token.isCancelled })
-                    info = "\(Settings.shared.overseasProvider.label)底图（国外）"
+                    bytes = r.packet
+                    info = (r.used == Settings.shared.overseasProvider ? "" : "所选源失败回退：")
+                        + "\(r.used.label)底图（国外）"
                 } else if sat {
                     bytes = try TdtRaster.buildSat(f, cx: cx, cy: cy, half: satHalf, key: tdtKey).bytes
                     gotSat = true; info = "天地图卫星图（img_w）"
