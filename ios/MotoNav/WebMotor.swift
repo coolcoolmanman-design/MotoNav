@@ -506,8 +506,9 @@ final class MotorMapCoordinator: RouteMapDelegate {
 /// 海外导航的手机地图。
 /// 高德 `MAMapView` 只有中国底图，境外路线会画在一张空白图上；
 /// 这里改用系统 MapKit（全球可用、WGS-84），圆屏仍由 `OverseasRaster` 出图。
-/// 0.16.2.188：海外导航地图组件（首页预览 + 导航全屏共用）。
-/// Google 源：GMSMapView 真 Google 底图；瓦片 8 秒没渲染出来（无网/Key 失效）自动降级 MKMapView。
+/// 0.16.2.189：海外导航地图组件（首页预览 + 导航全屏共用）。
+/// Google 源 + 有 Key：GMSMapView 真 Google 底图（**不降级**——0.16.2.188 的 8s 瓦片 watchdog
+/// 在瓦片走缓存时收不到 didFinishTileRendering 回调会误判，用户拍板取消降级）。
 /// Apple 源：MKMapView（0.16.2.186 的 Apple Maps 风格 3D 跟车）。国内导航 MotorMap 一行不动。
 struct OverseasMotorMap: UIViewRepresentable {
     let route: MotorRoute
@@ -579,8 +580,6 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     private var state: OverseasMapState?
     private var routeKey: String?
     private var didFitOverview = false
-    private var tileWatchdog: DispatchWorkItem?
-    private var fellBack = false
     // GMS 图元（与 MK overlay/annotation 等价）
     private var gRoute: GMSPolyline?
     private var gStart: GMSMarker?
@@ -610,7 +609,10 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
         self.mkMap = map
     }
 
-    /// 0.16.2.188：Google 源装 GMSMapView；8 秒瓦片没渲染完成 → 自动降级 MapKit。
+    /// 0.16.2.188：Google 源装 GMSMapView。
+    /// 0.16.2.189：取消 8s 瓦片 watchdog 降级——瓦片走缓存时 didFinishTileRendering
+    /// 永不回调，会误判降级（实测导航一会儿后跳苹果图）。Key 失效/断网时底图灰白块，
+    /// 路线车标仍画着，用户接受此代价。
     func installGoogle(in container: UIView) {
         self.container = container
         if !OverseasMotorMap.apiKeyRegistered {
@@ -629,27 +631,6 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
         applyNightStyle(map)
         container.addSubview(map)
         self.gmsMap = map
-        // 瓦片渲染 watchdog：无网/Key 失效时 didFinishTileRendering 永远不回调（10.0 已知行为）
-        let wd = DispatchWorkItem { [weak self] in
-            DispatchQueue.main.async { self?.fallbackToApple() }
-        }
-        tileWatchdog = wd
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: wd)
-    }
-
-    /// 降级：拆掉 GMSMapView，原位装回 MKMapView 并按当前 state 重画路线/相机。
-    func fallbackToApple() {
-        guard !fellBack, let container = container, mkMap == nil else { return }
-        fellBack = true
-        tileWatchdog?.cancel()
-        gmsMap?.delegate = nil
-        gmsMap?.removeFromSuperview()
-        gmsMap = nil
-        clearGoogleFigures()
-        installApple(in: container)
-        routeKey = nil
-        didFitOverview = false
-        if let st = state { apply(st) }
     }
 
     private func applyNightStyle(_ map: GMSMapView) {
@@ -808,11 +789,6 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     /// 用户手势拖动/缩放 → 暂停跟随（与 MK 分支的 gestureRecognizer 等价）。
     func mapView(_ mapView: GMSMapView, willMove gesture: Bool) {
         if gesture, !programmatic { onUserCameraChange?() }
-    }
-
-    /// 瓦片渲染完成 → 撤销降级 watchdog。
-    func mapViewDidFinishTileRendering(_ mapView: GMSMapView) {
-        tileWatchdog?.cancel()
     }
 
     // MARK: - MK 手势（原逻辑保留）

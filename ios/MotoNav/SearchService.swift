@@ -96,10 +96,6 @@ final class SearchService: NSObject, ObservableObject {
         search.start { [weak self] response, error in
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                if let e = error, (response?.mapItems ?? []).isEmpty {
-                    self.results = []; self.status = "Apple 搜索失败：\(e.localizedDescription)"
-                    return
-                }
                 let all = (response?.mapItems ?? []).prefix(20).map { item -> Place in
                     let c = item.placemark.coordinate
                     return Place(name: item.name ?? "", address: self.appleAddress(item.placemark),
@@ -113,11 +109,21 @@ final class SearchService: NSObject, ObservableObject {
                     self.status = ""
                     return
                 }
-                // MKLocalSearch 只给出国内点 → CLGeocoder 全球地理编码兜底
+                // 0.16.2.189：MKLocalSearch 空手而归（含 MKErrorDomain 4 placemarkNotFound =
+                // 「零匹配」不是故障，Apple 习惯用报错表示没找到）也走 CLGeocoder 全球地理编码兜底。
+                // 0.16.2.187 把报错当硬失败提前 return，兜底没机会跑。兜底仍空才报错/提示。
                 self.geocodeApple(text) { geo in
                     self.results = geo
                     self.cache[text] = geo
-                    self.status = geo.isEmpty ? "没找到。海外搜索建议带城市名，如「东京 银座」" : ""
+                    if !geo.isEmpty {
+                        self.status = ""
+                    } else if let e = error {
+                        self.status = ((e as? MKError)?.code == .placemarkNotFound)
+                            ? "没找到。海外搜索建议带城市名，如「东京 银座」"
+                            : "Apple 搜索失败：\(e.localizedDescription)"
+                    } else {
+                        self.status = "没找到。海外搜索建议带城市名，如「东京 银座」"
+                    }
                 }
             }
         }
