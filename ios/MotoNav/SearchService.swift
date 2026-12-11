@@ -96,8 +96,7 @@ final class SearchService: NSObject, ObservableObject {
                     return Place(name: item.name ?? "", address: self.appleAddress(item.placemark),
                                  lat: c.latitude, lng: c.longitude)
                 }
-                // 搜到国内地址 → 自动切回国内源并用高德重搜（拿 GCJ 坐标）。
-                if self.autoSwitchRegionIfNeeded(items, text: text) { return }
+                // 区域由首页「导航区域」显式选择，搜索不再按坐标自动切源。
                 self.results = items
                 self.cache[text] = items
                 self.status = items.isEmpty
@@ -153,7 +152,7 @@ final class SearchService: NSObject, ObservableObject {
                     let name = (p["displayName"] as? [String: Any])?["text"] as? String ?? ""
                     return Place(name: name, address: p["formattedAddress"] as? String ?? "", lat: lat, lng: lng)
                 }
-                if self.autoSwitchRegionIfNeeded(items, text: text) { return }
+                // 区域由首页显式选择，搜索不再按坐标自动切源。
                 self.results = items
                 self.cache[text] = items
                 self.status = items.isEmpty ? "没找到，换个说法试试" : ""
@@ -169,28 +168,6 @@ final class SearchService: NSObject, ObservableObject {
         lng >= 72.004 && lng <= 137.8347 && lat >= 0.8293 && lat <= 55.8271
     }
 
-    /// 按搜索结果的坐标判断国内/国外，必要时自动切换导航区域并用新源重搜，
-    /// 使后续规划/底图用对源、坐标也对。返回 true 表示已切换并触发重搜（调用方应停止处理本批结果）。
-    private func autoSwitchRegionIfNeeded(_ places: [Place], text: String) -> Bool {
-        guard let p = places.first else { return false }
-        let overseas = !Self.inChina(p.lat, p.lng)
-        let settings = Settings.shared
-        if settings.overseasNav == overseas { return false }   // 与当前区域一致，不动
-        settings.overseasNav = overseas                        // didSet 会清 frame/chunk
-        let src = overseas ? settings.overseasProvider.label : "高德"
-        status = "识别为\(overseas ? "国外" : "国内")地址，已切换到\(src)源，正在重新搜索…"
-        // 清缓存并用新源重搜：高德结果 GCJ / 国外结果 WGS，切源后必须拿对应坐标系。
-        cache.removeValue(forKey: text)
-        results = []
-        if overseas {
-            if settings.overseasProvider == .google { searchGoogle(text: text) }
-            else { searchApple(text: text) }
-        } else {
-            searchAmap(text: text)
-        }
-        return true
-    }
-
     @objc(onInputTipsSearchDone:response:)
     func mnTipsDone(_ request: AMapInputTipsSearchRequest?, response: AMapInputTipsSearchResponse?) {
         let tips = response?.tips ?? []
@@ -200,16 +177,7 @@ final class SearchService: NSObject, ObservableObject {
                          lat: Double(p.latitude), lng: Double(p.longitude))
         }
         let text = request?.keywords ?? ""
-        // 高德搜到但判定是国外地址 → 自动切国外并用 Apple/Google 重搜。
-        if autoSwitchRegionIfNeeded(items, text: text) { return }
-        // 高德在国内搜不到（境外地址常如此）→ 自动切国外用 Apple 重搜一次。
-        if items.isEmpty, !Settings.shared.overseasNav {
-            Settings.shared.overseasNav = true
-            status = "国内未找到，已自动切换到国外源搜索…"
-            cache.removeValue(forKey: text)
-            searchApple(text: text)
-            return
-        }
+        // 区域由首页「导航区域」显式选择，高德搜索保持国内链路，不再按坐标自动切源。
         results = items
         if !text.isEmpty { cache[text] = items }
         status = items.isEmpty ? "没找到，换个说法试试" : ""
