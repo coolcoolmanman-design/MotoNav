@@ -401,6 +401,8 @@ final class Settings: ObservableObject {
 
     @Published var theme: Int {
         didSet {
+            // 海外导航临时切样式时 didSet 被抑制，命令/复位由 applyOverseasDisplayTheme 统一补发。
+            guard !suppressThemeSync else { return }
             ud.set(theme, forKey: "map_theme")
             BleLink.shared.send(MapStyleTransfer.command(theme))
             BleLink.shared.send(theme == 15 ? "#3D,1" : "#3D,0")   // musicA.134：鸟瞰开 Tilt3D
@@ -411,6 +413,32 @@ final class Settings: ObservableObject {
                 MapFeeder.shared.resetChunk()
             }
         }
+    }
+    /// 海外导航强制走栅格底图的固件样式：样式 0「原版」不用 M04 语义帧、useRaster=true。
+    /// 海外源（Google Static / Apple Snapshot）推的是 16 色 palette raster，固件按调色板查色显示真实配色。
+    static let overseasRasterTheme = 0
+    /// 进入海外前用户的真实样式；切回「国内导航」时恢复（只存内存，不写 UserDefaults）。
+    private var themeBeforeOverseas: Int?
+    /// 抑制 theme didSet 的持久化与命令下发，避免临时样式覆盖用户设置。
+    private var suppressThemeSync = false
+    /// 区域切换时同步「手机显示样式」与「固件底图管线」：
+    /// 海外态临时切到 raster 样式 0（禁掉高德 M04 语义帧，避免抓不到海外图 + PSRAM 被双缓冲吃爆导致空白），
+    /// 且对用户在圆屏里选的任何样式都生效；切回国内恢复原样式。
+    private func applyOverseasDisplayTheme() {
+        suppressThemeSync = true
+        if overseasNav {
+            if themeBeforeOverseas == nil { themeBeforeOverseas = theme }
+            if theme != Self.overseasRasterTheme { theme = Self.overseasRasterTheme }
+        } else if let orig = themeBeforeOverseas {
+            theme = orig
+            themeBeforeOverseas = nil
+        }
+        suppressThemeSync = false
+        // didSet 被抑制，这里补发固件命令并复位底图管线。
+        BleLink.shared.send(MapStyleTransfer.command(theme))
+        BleLink.shared.send("#3D,0")
+        syncBuildingContinuity()
+        MapFeeder.shared.resetChunk()
     }
     // iOS v0.2 小地图
     @Published var mapOn: Bool {
@@ -547,7 +575,13 @@ final class Settings: ObservableObject {
 
     // MARK: - 国外导航（0.16.2.182 新增；国内高德/天地图链路完全不动）
     /// 导航区域：false = 国内（高德/天地图，原逻辑），true = 国外（Apple/Google 成对切换）。
-    @Published var overseasNav: Bool { didSet { ud.set(overseasNav, forKey: "overseas_nav"); MapFeeder.shared.resetForRegionSwitch() } }
+    @Published var overseasNav: Bool {
+        didSet {
+            ud.set(overseasNav, forKey: "overseas_nav")
+            applyOverseasDisplayTheme()             // 海外态临时切 raster 样式，切回国内恢复原样式
+            MapFeeder.shared.resetForRegionSwitch()
+        }
+    }
     /// 国外数据源成对选择：0 Apple（MKDirections + MKMapSnapshotter）/ 1 Google（Routes API + Static Maps）。
     @Published private(set) var overseasProviderRaw: Int {
         didSet { ud.set(overseasProviderRaw, forKey: "overseas_provider"); MapFeeder.shared.resetChunk() }
@@ -644,6 +678,14 @@ final class Settings: ObservableObject {
             ud.set(true, forKey: "slot_f_defaults_v40")
         }
         ud.set(false, forKey: "bg_auto")   // 取消昼夜自动；固件始终深色
+        // 冷启动时若上次停在海外态：theme 从本地读回的是用户真实样式，静默切到 raster 样式 0。
+        // 不在这里发命令/reset（此时 BLE 与管线未就绪），pushAll 连上圆屏后会按 theme 下发的。
+        if overseasNav {
+            themeBeforeOverseas = theme
+            suppressThemeSync = true
+            theme = Self.overseasRasterTheme
+            suppressThemeSync = false
+        }
     }
 
     private var brightTimer: Timer?

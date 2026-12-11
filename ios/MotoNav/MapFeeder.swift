@@ -923,6 +923,8 @@ final class MapFeeder: ObservableObject {
 
     /// 样式18 专属：完整移植 S3-Gate M04（530×530 原生 0.65 m/px 45° 双截图 A7 楼块掩膜 → fmt 3 抗锯齿混色帧 → type14）。
     private func maybePushMapfc(x: Double, y: Double, bearing: Double, kmh: Int = 0, force: Bool = false) {
+        // 海外导航只走栅格底图：绝不推高德 M04 语义帧（抓不到海外图 + 与海外 raster 双缓冲吃爆 PSRAM）。
+        guard !Settings.shared.overseasNav else { return }
         let block = mfcGate(x: x, y: y, bearing: bearing, force: force)
         guard block == nil, let f = frame else { return }
         mfcLastTry = Date(); mfcBusy = true
@@ -981,6 +983,7 @@ final class MapFeeder: ObservableObject {
     }
 
     private func sendMapfc() {
+        guard !Settings.shared.overseasNav else { return }
         guard let b = mfcBytes, Self.THEME_M04.contains(Settings.shared.theme) else { return }
         MapPipelineTrace.event("mfc-send", ["id": mfcId, "bytes": b.count, "ready": BleLink.shared.isReady])
         BleLink.shared.sendBulk(type: Self.TYPE_MAPFC, id: mfcId, data: b, prio: 10)

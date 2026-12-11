@@ -37,6 +37,7 @@
 - Apple 搜索原来把 `MKLocalSearch.region` 硬设成当前位置附近约 110km，导致搜不到纽约/东京等海外地址；已去掉该硬偏置，按自然语言全球检索（建议带城市名提高命中）。
 
 - 两源都收敛成现有 `MotorRoute(points/steps/seconds)`，走 `TYPE_ROUTE` 推屏；固件零改动。
+- **底图样式自动切换（修海外导航空白）**：样式 16/17/18 属 M04 语义帧管线，高德抓图在海外抓不到有效地图，且语义帧与海外栅格双缓冲会把固件 PSRAM 吃爆（实测仅剩约 10KB），导致圆屏空白。切到「海外导航」时 App 自动把圆屏底图临时切到样式 0「原版」（走 16 色栅格底图，能正确显示 Google/Apple 截图），并彻底停掉高德 M04 语义帧推送；切回「国内导航」自动恢复你原来的样式。**对用户选的任何地图样式都生效**，且临时切换不改动用户设置。冷启动时若上次停在海外态同样自动生效。
 - 坐标全程 WGS-84，海外经 `MapGeo.outOfChina()` 直通，不做 GCJ 转换。
 - Google Key 在「Key 设置」页填写，只存本机 UserDefaults `key_google`；需在 Google Cloud 启用 **Routes API** + **Static Maps API** + **Places API (New)**（新控制台已无旧 Directions API，改用官方主推的 Routes API，避免 Legacy 下线）。
 
