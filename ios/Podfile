@@ -9,6 +9,9 @@ target 'MotoNav' do
   use_frameworks!
   pod 'AMapNavi'
   pod 'AMapSearch'
+  # 0.16.2.188：Google 源手机端底图。10.x 起最低 iOS 16、11.x 起最低 iOS 17，
+  # 工程部署目标是 iOS 15 → 锁 9.4（最后支持 iOS 15 的大版本）。
+  pod 'GoogleMaps', '~> 9.4'
 end
 
 post_install do |installer|

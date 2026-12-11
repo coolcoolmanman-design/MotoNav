@@ -3,6 +3,7 @@ import WebKit
 import MapKit
 import CoreLocation
 import ObjectiveC
+import GoogleMaps   // 0.16.2.188：Google 源手机端真底图（pod GoogleMaps ~> 9.4，iOS 15 兼容的最后大版本）
 
 struct MotorPoint { let lat: Double; let lng: Double; var name = ""; var id = "" }
 struct MotorRequest {
@@ -505,6 +506,9 @@ final class MotorMapCoordinator: RouteMapDelegate {
 /// 海外导航的手机地图。
 /// 高德 `MAMapView` 只有中国底图，境外路线会画在一张空白图上；
 /// 这里改用系统 MapKit（全球可用、WGS-84），圆屏仍由 `OverseasRaster` 出图。
+/// 0.16.2.188：海外导航地图组件（首页预览 + 导航全屏共用）。
+/// Google 源：GMSMapView 真 Google 底图；瓦片 8 秒没渲染出来（无网/Key 失效）自动降级 MKMapView。
+/// Apple 源：MKMapView（0.16.2.186 的 Apple Maps 风格 3D 跟车）。国内导航 MotorMap 一行不动。
 struct OverseasMotorMap: UIViewRepresentable {
     let route: MotorRoute
     let position: MotorPoint?
@@ -516,6 +520,13 @@ struct OverseasMotorMap: UIViewRepresentable {
     /// 0.16.2.186：Apple Maps 风格——蓝色路线 + 跟车 3D 视角（仅海外导航页传入）
     var appleStyle: Bool = false
 
+    static var apiKeyRegistered = false
+
+    /// Google 源 + 填了 Key 才走 GMSMapView；其余一律 MapKit。
+    private static func wantsGoogle() -> Bool {
+        Settings.shared.overseasProvider == .google && !Settings.shared.googleKeyInUse.isEmpty
+    }
+
     func makeCoordinator() -> OverseasMotorMapCoordinator {
         let c = OverseasMotorMapCoordinator()
         c.onUserCameraChange = onUserCameraChange
@@ -523,9 +534,66 @@ struct OverseasMotorMap: UIViewRepresentable {
         return c
     }
 
-    func makeUIView(context: Context) -> MKMapView {
-        let map = MKMapView(frame: .zero)
-        map.delegate = context.coordinator
+    func makeUIView(context: Context) -> UIView {
+        let c = context.coordinator
+        c.onUserCameraChange = onUserCameraChange
+        c.appleStyle = appleStyle
+        let container = UIView(frame: .zero)
+        if Self.wantsGoogle() {
+            c.installGoogle(in: container)
+        } else {
+            c.installApple(in: container)
+        }
+        return container
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let c = context.coordinator
+        c.onUserCameraChange = onUserCameraChange
+        c.appleStyle = appleStyle
+        let st = OverseasMotorMapCoordinator.OverseasMapState(
+            route: route, position: position, overview: overview,
+            heading: heading, follow: follow, appleStyle: appleStyle,
+            night: Settings.shared.paletteNight)
+        c.apply(st)
+    }
+}
+
+final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate, GMSMapViewDelegate {
+    struct OverseasMapState {
+        let route: MotorRoute
+        let position: MotorPoint?
+        let overview: Bool
+        let heading: Double
+        let follow: Bool
+        let appleStyle: Bool
+        let night: Bool
+    }
+
+    var onUserCameraChange: (() -> Void)?
+    var programmatic = false
+    var appleStyle = false
+    private weak var mkMap: MKMapView?
+    private weak var gmsMap: GMSMapView?
+    private weak var container: UIView?
+    private var state: OverseasMapState?
+    private var routeKey: String?
+    private var didFitOverview = false
+    private var tileWatchdog: DispatchWorkItem?
+    private var fellBack = false
+    // GMS 图元（与 MK overlay/annotation 等价）
+    private var gRoute: GMSPolyline?
+    private var gStart: GMSMarker?
+    private var gEnd: GMSMarker?
+    private var gCurrent: GMSMarker?
+
+    // MARK: - 安装
+
+    func installApple(in container: UIView) {
+        self.container = container
+        let map = MKMapView(frame: container.bounds)
+        map.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        map.delegate = self
         map.isZoomEnabled = true
         map.isScrollEnabled = true
         map.isRotateEnabled = false
@@ -537,23 +605,83 @@ struct OverseasMotorMap: UIViewRepresentable {
         map.showsUserLocation = false
         map.pointOfInterestFilter = .excludingAll
         map.overrideUserInterfaceStyle = Settings.shared.paletteNight ? .dark : .light
-        context.coordinator.attach(to: map)
-        return map
+        attach(to: map)
+        container.addSubview(map)
+        self.mkMap = map
     }
 
-    func updateUIView(_ map: MKMapView, context: Context) {
-        let c = context.coordinator
-        c.onUserCameraChange = onUserCameraChange
-        c.appleStyle = appleStyle
-        map.overrideUserInterfaceStyle = Settings.shared.paletteNight ? .dark : .light
+    /// 0.16.2.188：Google 源装 GMSMapView；8 秒瓦片没渲染完成 → 自动降级 MapKit。
+    func installGoogle(in container: UIView) {
+        self.container = container
+        if !OverseasMotorMap.apiKeyRegistered {
+            GMSServices.provideAPIKey(Settings.shared.googleKeyInUse)
+            OverseasMotorMap.apiKeyRegistered = true
+        }
+        let map = GMSMapView(frame: container.bounds)
+        map.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        map.delegate = self
+        map.settings.compassButton = false
+        map.settings.myLocationButton = false
+        map.settings.scrollGestures = true
+        map.settings.zoomGestures = true
+        map.settings.rotateGestures = false
+        map.settings.tiltGestures = false
+        applyNightStyle(map)
+        container.addSubview(map)
+        self.gmsMap = map
+        // 瓦片渲染 watchdog：无网/Key 失效时 didFinishTileRendering 永远不回调（10.0 已知行为）
+        let wd = DispatchWorkItem { [weak self] in
+            DispatchQueue.main.async { self?.fallbackToApple() }
+        }
+        tileWatchdog = wd
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: wd)
+    }
 
-        let key = route.id.uuidString
-        if c.routeKey != key {
-            c.routeKey = key
-            c.didFitOverview = false
+    /// 降级：拆掉 GMSMapView，原位装回 MKMapView 并按当前 state 重画路线/相机。
+    func fallbackToApple() {
+        guard !fellBack, let container = container, mkMap == nil else { return }
+        fellBack = true
+        tileWatchdog?.cancel()
+        gmsMap?.delegate = nil
+        gmsMap?.removeFromSuperview()
+        gmsMap = nil
+        clearGoogleFigures()
+        installApple(in: container)
+        routeKey = nil
+        didFitOverview = false
+        if let st = state { apply(st) }
+    }
+
+    private func applyNightStyle(_ map: GMSMapView) {
+        guard Settings.shared.paletteNight else { return }
+        let json = "[{\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#242f3e\"}]},{\"featureType\":\"poi\",\"stylers\":[{\"visibility\":\"off\"}]},{\"featureType\":\"transit\",\"stylers\":[{\"visibility\":\"off\"}]},{\"featureType\":\"road\",\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#38414e\"}]},{\"featureType\":\"road\",\"elementType\":\"labels.text.fill\",\"stylers\":[{\"color\":\"#9ca5b3\"}]}]"
+        map.mapStyle = try? GMSMapStyle(fromJSONString: json)
+    }
+
+    // MARK: - 状态应用（两个后端统一入口）
+
+    func apply(_ st: OverseasMapState) {
+        state = st
+        appleStyle = st.appleStyle
+        if let map = gmsMap {
+            applyGoogle(st, map: map)
+        } else if let map = mkMap {
+            applyApple(st, map: map)
+        }
+    }
+
+    // MARK: - Apple 后端（原 MKMapView 逻辑，一行不动搬过来）
+
+    private func applyApple(_ st: OverseasMapState, map: MKMapView) {
+        map.overrideUserInterfaceStyle = st.night ? .dark : .light
+
+        let key = st.route.id.uuidString
+        if routeKey != key {
+            routeKey = key
+            didFitOverview = false
             map.removeOverlays(map.overlays)
             map.removeAnnotations(map.annotations.filter { !($0 is MKUserLocation) })
-            var coords = route.points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
+            var coords = st.route.points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
             if coords.count >= 2 {
                 let line = MKPolyline(coordinates: &coords, count: coords.count)
                 line.title = "route"
@@ -569,27 +697,27 @@ struct OverseasMotorMap: UIViewRepresentable {
 
         // 当前位置标记：只替换这一枚，起终点保留。
         map.removeAnnotations(map.annotations.compactMap { $0 as? MKPointAnnotation }.filter { $0.title == "当前位置" })
-        if let p = position, MotorRequest.valid(p.lat, p.lng) {
+        if let p = st.position, MotorRequest.valid(p.lat, p.lng) {
             let pin = MKPointAnnotation()
             pin.coordinate = CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng)
             pin.title = "当前位置"
             map.addAnnotation(pin)
         }
 
-        if overview {
-            if !c.didFitOverview, let line = map.overlays.first as? MKPolyline {
-                c.programmatic = true
+        if st.overview {
+            if !didFitOverview, let line = map.overlays.first as? MKPolyline {
+                didFitOverview = true
+                programmatic = true
                 map.setVisibleMapRect(line.boundingMapRect,
                                       edgePadding: UIEdgeInsets(top: 40, left: 30, bottom: 120, right: 30),
                                       animated: false)
-                c.programmatic = false
-                c.didFitOverview = true
+                programmatic = false
             }
-        } else if let p = position, follow, MotorRequest.valid(p.lat, p.lng) {
-            c.programmatic = true
+        } else if let p = st.position, st.follow, MotorRequest.valid(p.lat, p.lng) {
+            programmatic = true
             // 回到跟随后允许下一次「看全程」重新取景。
-            c.didFitOverview = false
-            let course = ((heading.truncatingRemainder(dividingBy: 360)) + 360)
+            didFitOverview = false
+            let course = ((st.heading.truncatingRemainder(dividingBy: 360)) + 360)
                 .truncatingRemainder(dividingBy: 360)
             // Apple Maps 风格：更近的相机 + 俯仰 55°（3D 跟车透视）；默认保持原平面跟车。
             let dist: CLLocationDistance = appleStyle ? 480 : 900
@@ -598,17 +726,96 @@ struct OverseasMotorMap: UIViewRepresentable {
                 lookingAtCenter: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng),
                 fromDistance: dist, pitch: pitch, heading: course)
             map.setCamera(camera, animated: false)
-            c.programmatic = false
+            programmatic = false
         }
     }
-}
 
-final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
-    var onUserCameraChange: (() -> Void)?
-    var programmatic = false
-    var routeKey: String?
-    var didFitOverview = false
-    var appleStyle = false
+    // MARK: - Google 后端（0.16.2.188）
+
+    private func applyGoogle(_ st: OverseasMapState, map: GMSMapView) {
+        let key = st.route.id.uuidString
+        if routeKey != key {
+            routeKey = key
+            didFitOverview = false
+            clearGoogleFigures()
+            let path = GMSMutablePath()
+            for p in st.route.points { path.add(CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng)) }
+            if path.count() >= 2 {
+                let line = GMSPolyline(path: path)
+                line.strokeColor = st.night
+                    ? UIColor(red: 0.25, green: 0.62, blue: 1.0, alpha: 1)
+                    : UIColor(red: 0.05, green: 0.45, blue: 0.95, alpha: 1)
+                line.strokeWidth = 8
+                line.map = map
+                gRoute = line
+            }
+            if let first = st.route.points.first, MotorRequest.valid(first.lat, first.lng) {
+                let m = GMSMarker(position: CLLocationCoordinate2D(latitude: first.lat, longitude: first.lng))
+                m.icon = OverseasMotorMap.dot(color: .systemGreen, size: 10)
+                m.map = map
+                gStart = m
+            }
+            if let last = st.route.points.last, MotorRequest.valid(last.lat, last.lng) {
+                let m = GMSMarker(position: CLLocationCoordinate2D(latitude: last.lat, longitude: last.lng))
+                m.icon = OverseasMotorMap.dot(color: .systemRed, size: 10)
+                m.map = map
+                gEnd = m
+            }
+        }
+
+        // 当前位置标记：只保留一枚，随帧更新。
+        gCurrent?.map = nil
+        gCurrent = nil
+        if let p = st.position, MotorRequest.valid(p.lat, p.lng) {
+            let m = GMSMarker(position: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng))
+            m.icon = OverseasMotorMap.dot(color: UIColor(red: 0.12, green: 0.55, blue: 1, alpha: 1), size: 16)
+            m.map = map
+            gCurrent = m
+        }
+
+        if st.overview {
+            if !didFitOverview, let path = gRoute?.path {
+                didFitOverview = true
+                programmatic = true
+                map.moveCamera(GMSCameraUpdate.fit(GMSCoordinateBounds(path: path), withPadding: 60))
+                programmatic = false
+            }
+        } else if let p = st.position, st.follow, MotorRequest.valid(p.lat, p.lng) {
+            programmatic = true
+            didFitOverview = false
+            let course = ((st.heading.truncatingRemainder(dividingBy: 360)) + 360)
+                .truncatingRemainder(dividingBy: 360)
+            // Apple Maps 风格的 3D 跟车 → viewingAngle 55 + zoom 17；默认平面跟车 → 0 + 15.5。
+            let zoom: Float = appleStyle ? 17.0 : 15.5
+            let angle: Double = appleStyle ? 55 : 0
+            let cam = GMSCameraPosition(
+                target: CLLocationCoordinate2D(latitude: p.lat, longitude: p.lng),
+                zoom: zoom, bearing: course, viewingAngle: angle)
+            map.animate(with: GMSCameraUpdate.setCamera(cam))
+            programmatic = false
+        }
+    }
+
+    private func clearGoogleFigures() {
+        gRoute?.map = nil; gRoute = nil
+        gStart?.map = nil; gStart = nil
+        gEnd?.map = nil; gEnd = nil
+        gCurrent?.map = nil; gCurrent = nil
+    }
+
+    // MARK: - GMSMapViewDelegate
+
+    /// 用户手势拖动/缩放 → 暂停跟随（与 MK 分支的 gestureRecognizer 等价）。
+    func mapView(_ mapView: GMSMapView, willMove gesture: Bool) {
+        if gesture, !programmatic { onUserCameraChange?() }
+    }
+
+    /// 瓦片渲染完成 → 撤销降级 watchdog。
+    func mapViewDidFinishTileRendering(_ mapView: GMSMapView) {
+        tileWatchdog?.cancel()
+    }
+
+    // MARK: - MK 手势（原逻辑保留）
     private weak var map: MKMapView?
     private var pan: UIPanGestureRecognizer?
     private var pinch: UIPinchGestureRecognizer?

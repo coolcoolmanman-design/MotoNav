@@ -174,6 +174,12 @@ jobs:
             if pod _1.17.0_ install --deployment; then
               exit 0
             fi
+            # 0.16.2.188：Podfile 加了 GoogleMaps 而 lock 未同步（Windows 侧无法生成），
+            # deployment 严格模式必然失败 → 回退普通 install 重建 Podfile.lock。
+            echo "pod install --deployment failed (attempt $i); trying non-locked install to rebuild Podfile.lock…"
+            if pod _1.17.0_ install; then
+              exit 0
+            fi
             echo "pod install failed (attempt $i); sleeping before retry…"
             sleep $((i * 20))
           done
