@@ -269,9 +269,12 @@ struct IndependentNavigationView: View {
                     if !metadata.status.isEmpty {Text(metadata.status).font(.caption2).foregroundColor(ContentView.sub)}
                     // 0.16.2.186：海外态 ETA 行（到达时刻 + 数据源徽标）
                     if settings.overseasNav {
-                        let eta = Date().addingTimeInterval(TimeInterval(guide.remainingSeconds))
-                        let fm = DateFormatter(); fm.dateFormat = "HH:mm"
-                        Text("预计 \(fm.string(from: eta)) 到达 · 数据源 \(settings.overseasProvider == .google ? "Google" : "Apple")")
+                        let etaText: String = {
+                            let fm = DateFormatter()
+                            fm.dateFormat = "HH:mm"
+                            return fm.string(from: Date().addingTimeInterval(TimeInterval(guide.remainingSeconds)))
+                        }()
+                        Text("预计 \(etaText) 到达 · 数据源 \(settings.overseasProvider == .google ? "Google" : "Apple")")
                             .font(.caption2).foregroundColor(ContentView.sub)
                     }
                     HStack(spacing:10){
