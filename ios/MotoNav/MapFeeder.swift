@@ -59,6 +59,9 @@ final class MapFeeder: ObservableObject {
     /// 不拦、但值得提示的状态（典型：圆屏还没回底图 ACK）
     @Published var perspNote = ""
     @Published var routeInfo = ""
+    /// 海外底图最近一次取图结果（成功/失败原因），用于在设置页直接看到是 Google Static
+    /// 未启用、Key 受限，还是 Apple 快照失败，不用连串口。
+    @Published var overseasDiag = ""
     @Published var chunkAcked = false
     private var chunkResendN = 0          // 同一块的补发次数，封顶 3 次（见 checkResend）
     @Published var routeAcked = false
@@ -613,6 +616,9 @@ final class MapFeeder: ObservableObject {
         // Cached maps are independent of screenshot jobs and their failure backoff.
         if !canCapture { _=useCachedMap(f,node:cacheNode);return }
         fetching = true; status = "正在准备附近地图…"; requestSerial += 1
+        if Settings.shared.overseasNav {
+            overseasDiag = "正在获取海外底图（\(Settings.shared.overseasProvider.label)）…"
+        }
         fetchingCenter = (cx, cy); fetchingBaseReady = false
         let serial = requestSerial
         MapPipelineTrace.event("fetch-start", ["serial": serial, "buildings": buildingMode, "source": Settings.shared.mapSource])
@@ -731,7 +737,13 @@ final class MapFeeder: ObservableObject {
                 self.fetching = false
                 guard let packet = bytes else {
                     self.lastFetchFail = Date();self.status = "地图准备失败，保留已有地图：\(errorText)"
+                    if Settings.shared.overseasNav {
+                        self.overseasDiag = "海外底图失败：\(errorText)"
+                    }
                     MapSampleReport.shared.failIfWaiting("本次取图未完成，请保持 App 前台后重试。");return
+                }
+                if Settings.shared.overseasNav {
+                    self.overseasDiag = "海外底图已生成 \(packet.count / 1024) KB：\(info)"
                 }
                 self.acceptChunk(packet, cx: cx, cy: cy, sat: gotSat, type: type, info: info, src: src)
             }
@@ -1109,6 +1121,13 @@ final class MapFeeder: ObservableObject {
     /// iOS v0.6 首页用的一句话状态
     var shortStatus: String {
         if !enabled { return "已关闭" }
+        if Settings.shared.overseasNav {
+            // 海外：优先显示最近一次取图结果，避免把失败原因藏成「导航时自动下载」。
+            if chunkAcked && haveChunk { return "圆屏已收到地图" }
+            if !overseasDiag.isEmpty { return String(overseasDiag.prefix(120)) }
+            if haveChunk { return "已下载，等圆屏收" }
+            return "导航时自动下载海外底图"
+        }
         if Self.THEME_M04.contains(Settings.shared.theme) {
             if !appActive {
                 return chunkAcked ? "后台 2D 地图兜底中（回前台恢复 3D）" : "后台正在传输 2D 地图…"
@@ -1121,13 +1140,18 @@ final class MapFeeder: ObservableObject {
         if chunkAcked { return "圆屏已收到地图" }
         if status.hasPrefix("地图下载失败") { return "下载失败，稍后自动重试" }
         if status.hasPrefix("正在下载") { return "正在下载" }
+        // 不要把海外底图的失败原因藏成「导航时自动下载」；设置页/圆屏页要能直接看到是
+        // Google Static 没开、Key 受限，还是 Apple 快照超时（0.16.2.184）。
+        if status.contains("失败") || status.contains("不可用") || status.contains("超时") {
+            return String(status.prefix(90))
+        }
         if haveChunk { return "已下载，等圆屏收" }
         return "导航时自动下载"
     }
 
     var infoText: String {
         if !enabled { return "小地图已关闭" }
-        return "\(status)\n\(chunkInfo)\(chunkAcked ? "（圆屏已确认）" : "")\n\(routeInfo)\(routeAcked ? "（圆屏已确认）" : "")\n\(offlineStatus)" + (perspInfo.isEmpty ? "" : "\n\(perspInfo)")
+        return "\(status)\n\(chunkInfo)\(chunkAcked ? "（圆屏已确认）" : "")\n\(routeInfo)\(routeAcked ? "（圆屏已确认）" : "")\n\(offlineStatus)" + (overseasDiag.isEmpty ? "" : "\n\(overseasDiag)") + (perspInfo.isEmpty ? "" : "\n\(perspInfo)")
     }
 }
 

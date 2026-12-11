@@ -19,10 +19,24 @@ enum OverseasRouteQuery {
     }
 
     /// 唯一入口：按当前国外源分流。坐标系始终是 WGS-84，海外 MapGeo.wgsToGcj 直通，不做转换。
+    /// Apple 在有 Google Key 时支持失败回退：部分地区的 Apple 账号/网络会返回「路线不可用」，
+    /// 此时不把用户卡死，直接用 Google 算同一条路线（底图仍按当前源走）。
     static func load(_ request: MotorRequest, provider: OverseasProvider) async throws -> [MotorRoute] {
         switch provider {
-        case .apple: return try await loadApple(request)
-        case .google: return try await loadGoogle(request)
+        case .apple:
+            do { return try await loadApple(request) }
+            catch {
+                if Task.isCancelled { throw error }
+                guard !Settings.shared.googleKeyInUse.isEmpty else {
+                    throw Fail("Apple 地图算路不可用（\(error.localizedDescription)）。可切到 Google 源，或在 Key 设置填写 Google Key 后自动回退。")
+                }
+                do { return try await loadGoogle(request) }
+                catch let googleError {
+                    throw Fail("Apple 算路不可用（\(error.localizedDescription)）；Google 回退也失败（\(googleError.localizedDescription)）")
+                }
+            }
+        case .google:
+            return try await loadGoogle(request)
         }
     }
 

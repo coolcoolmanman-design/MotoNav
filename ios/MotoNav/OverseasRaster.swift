@@ -25,19 +25,44 @@ enum OverseasRaster {
         while !lease.try() { if shouldCancel() { throw MapProcessingError.cancelled }; Thread.sleep(forTimeInterval: 0.05) }
         defer { lease.unlock() }
         let centerLat = f.lat(cy), centerLng = f.lng(cx)
-        let raw: (pixels: [UInt32], w: Int, h: Int)
+        let x0 = Int((cx - halfMeters).rounded()), y0 = Int((cy + halfMeters).rounded())
+        // 首选源失败时自动换另一家：Google Static 可能没启用/被墙，Apple 快照也可能超时。
+        // 某块成功后本次运行固定用这个源，避免同一条路线上一半 Google、一半 Apple。
+        let key = provider.rawValue
+        var order = [provider, provider == .apple ? .google : .apple]
+        if let cached = resolvedProvider[key] {
+            order = [cached, cached == .apple ? .google : .apple]
+        }
+        var failures: [String] = []
+        for p in order {
+            if shouldCancel() { throw MapProcessingError.cancelled }
+            do {
+                let raw = try snapshot(p, lat: centerLat, lng: centerLng, shouldCancel: shouldCancel)
+                guard !shouldCancel() else { throw MapProcessingError.cancelled }
+                let packet = try encodeAdaptive(raw: raw, frameId: f.id, x0: x0, y0: y0,
+                                                shouldCancel: shouldCancel)
+                guard RasterPacket.valid(packet) else { throw Fail("国外底图编码失败") }
+                resolvedProvider[key] = p
+                return packet
+            } catch {
+                if let m = error as? MapProcessingError, case .cancelled = m { throw error }
+                failures.append("\(p.label)：\(error.localizedDescription)")
+            }
+        }
+        throw Fail("国外底图失败（" + failures.joined(separator: "；") + "）")
+    }
+
+    /// 本次运行里已经验证可用的底图源；key = 用户选择的源，value = 实际出图的源。
+    private static var resolvedProvider: [Int: OverseasProvider] = [:]
+
+    private static func snapshot(_ provider: OverseasProvider, lat: Double, lng: Double,
+                                 shouldCancel: @escaping () -> Bool) throws -> (pixels: [UInt32], w: Int, h: Int) {
         switch provider {
         case .apple:
-            raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: halfMeters * 2, shouldCancel: shouldCancel)
+            return try appleSnapshot(lat: lat, lng: lng, meters: halfMeters * 2, shouldCancel: shouldCancel)
         case .google:
-            raw = try googleStatic(lat: centerLat, lng: centerLng, meters: halfMeters * 2, shouldCancel: shouldCancel)
+            return try googleStatic(lat: lat, lng: lng, meters: halfMeters * 2, shouldCancel: shouldCancel)
         }
-        guard !shouldCancel() else { throw MapProcessingError.cancelled }
-        let x0 = Int((cx - halfMeters).rounded()), y0 = Int((cy + halfMeters).rounded())
-        let packet = try encodeAdaptive(raw: raw, frameId: f.id, x0: x0, y0: y0,
-                                        shouldCancel: shouldCancel)
-        guard RasterPacket.valid(packet) else { throw Fail("国外底图编码失败") }
-        return packet
     }
 
     // MARK: - 自适应 16 色编码
@@ -160,8 +185,10 @@ enum OverseasRaster {
             let opts = MKMapSnapshotter.Options()
             opts.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: lat, longitude: lng),
                                              latitudinalMeters: meters, longitudinalMeters: meters)
+            // MKMapSnapshotter 在超大尺寸上可能直接返回空图；1024 足够（后面会降到 600 网格再放大回 1200）。
             opts.scale = 1.0
-            opts.size = CGSize(width: tilePx, height: tilePx)
+            opts.size = CGSize(width: 1024, height: 1024)
+            opts.mapType = .standard
             let snap = MKMapSnapshotter(options: opts)
             snap.start { snapshot, error in
                 defer { sem.signal() }
@@ -170,7 +197,7 @@ enum OverseasRaster {
                 result = Result { try decodePixels(cg) }
             }
         }
-        return try wait(sem, result, shouldCancel: shouldCancel, label: "Apple 快照")
+        return try wait(sem, result, shouldCancel: shouldCancel, label: "Apple 快照", timeout: 15)
     }
 
     // MARK: - Google Static Maps（HTTP，可后台预取，免 Pod）
@@ -186,7 +213,7 @@ enum OverseasRaster {
             .init(name: "zoom", value: "\(zoom)"),
             .init(name: "size", value: "640x640"),
             .init(name: "maptype", value: "roadmap"),
-            .init(name: "scale", value: "1"),
+            .init(name: "scale", value: "2"),     // 返回 1280×1280，地理范围不变，路网更清楚
             .init(name: "key", value: key),
         ]
         guard let url = comp.url else { throw Fail("Google 静态图地址无效") }
@@ -204,8 +231,14 @@ enum OverseasRaster {
         URLSession.shared.dataTask(with: req) { data, response, error in
             defer { sem.signal() }
             if let error = error { result = .failure(error); return }
-            guard let data = data, (response as? HTTPURLResponse)?.statusCode == 200 else {
-                result = .failure(Fail("Google 静态图请求失败")); return
+            let http = response as? HTTPURLResponse
+            guard http?.statusCode == 200, let data else {
+                let code = http?.statusCode ?? 0
+                let body = data.flatMap { String(data: $0, encoding: .utf8) }?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let detail = body.isEmpty ? "" : "：" + String(body.prefix(180))
+                result = .failure(Fail("Google 静态图 HTTP \(code)\(detail)"))
+                return
             }
             result = .success(data)
         }.resume()
@@ -213,12 +246,13 @@ enum OverseasRaster {
     }
 
     private static func wait<T>(_ sem: DispatchSemaphore, _ result: Result<T, Error>,
-                                shouldCancel: @escaping () -> Bool, label: String) throws -> T {
+                                shouldCancel: @escaping () -> Bool, label: String,
+                                timeout: Double = 30) throws -> T {
         var elapsed = 0.0
         while sem.wait(timeout: .now() + 0.15) == .timedOut {
             if shouldCancel() { throw MapProcessingError.cancelled }
             elapsed += 0.15
-            if elapsed > 30 { throw Fail("\(label)超时") }
+            if elapsed > timeout { throw Fail("\(label)超时") }
         }
         return try result.get()
     }

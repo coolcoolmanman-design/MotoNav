@@ -759,6 +759,15 @@ struct ContentView: View {
             }
             if !ovMsg.isEmpty { Text(ovMsg).font(.footnote).foregroundColor(ContentView.sub) }
 
+            // 0.16.2.184：规划完先在卡片里看地图预览，再选方案；和国内规划页的体验一致。
+            if ovRoutes.indices.contains(ovSelected) {
+                OverseasMotorMap(route: ovRoutes[ovSelected], position: nil, overview: true)
+                    .frame(height: 230)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(ContentView.stroke, lineWidth: 1))
+            }
+
             // 方案列表（首页内选方案，不跳规划页）
             if !ovRoutes.isEmpty {
                 Text("已找到 \(ovRoutes.count) 条路线").font(.caption).foregroundColor(ContentView.sub)
