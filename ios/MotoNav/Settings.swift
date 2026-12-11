@@ -436,7 +436,8 @@ final class Settings: ObservableObject {
         suppressThemeSync = false
         // didSet 被抑制，这里补发固件命令并复位底图管线。
         BleLink.shared.send(MapStyleTransfer.command(theme))
-        BleLink.shared.send("#3D,0")
+        // 0.16.2.190：海外 3D 视角开关开时保留固件 T3D（原逻辑海外一律 #3D,0）
+        BleLink.shared.send(overseasRound3DEffective ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         MapFeeder.shared.resetChunk()
     }
@@ -588,6 +589,17 @@ final class Settings: ObservableObject {
     }
     var overseasProvider: OverseasProvider { OverseasProvider(rawValue: overseasProviderRaw) ?? .apple }
     func setOverseasProvider(_ p: OverseasProvider) { if p.rawValue != overseasProviderRaw { overseasProviderRaw = p.rawValue } }
+    /// 0.16.2.190：海外 3D 视角（圆屏）——不推预渲染 3D 图，发 `#3D,1` 让固件自带 T3D 引擎
+    /// 把栅格地面投成斜俯视（与国内样式 15/16 同一引擎，旋转/路线对齐天然正确）。
+    /// Apple 源试验版；圆屏底图路名已在手机端擦除（OverseasRaster.stripText）。
+    @Published var overseasRound3D: Bool = false {
+        didSet {
+            ud.set(overseasRound3D, forKey: "overseas_round3d")
+            if overseasNav { BleLink.shared.send(overseasRound3D ? "#3D,1" : "#3D,0") }
+        }
+    }
+    /// 3D 视角是否生效（只对 Apple 源海外态开放，Google 源试验版暂不支持）
+    var overseasRound3DEffective: Bool { overseasNav && overseasProvider == .apple && overseasRound3D }
     /// Google Maps API Key（Routes API 算路 + Static Maps 底图；只存本机）。
     @Published var googleKey: String { didSet { ud.set(googleKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_google") } }
     var googleKeyInUse: String { googleKey.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -618,6 +630,7 @@ final class Settings: ObservableObject {
         tdtKey = ud.string(forKey: "key_tdt") ?? ""
         overseasNav = ud.bool(forKey: "overseas_nav")
         overseasProviderRaw = OverseasProvider(rawValue: ud.integer(forKey: "overseas_provider"))?.rawValue ?? OverseasProvider.apple.rawValue
+        overseasRound3D = ud.bool(forKey: "overseas_round3d")
         googleKey = ud.string(forKey: "key_google") ?? ""
         theme = [1, 14, 15, 16, 17, 18, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
         rotationDeg = ud.object(forKey: "screen_rot_deg") as? Int
@@ -729,7 +742,7 @@ final class Settings: ObservableObject {
         MusicBridge.shared.refresh(force: true)
         applyDayNight(force: true)                      // 亮度、夜间配色
         b.send(MapStyleTransfer.command(theme))
-        b.send(theme == 15 ? "#3D,1" : "#3D,0")         // musicA.134
+        b.send((overseasRound3DEffective || theme == 15) ? "#3D,1" : "#3D,0")   // musicA.134 / 0.16.2.190 海外 3D
         syncBuildingContinuity()
         b.send(rotationMsg)
         b.send(autoRotate ? "#AR,1" : "#AR,0")    // musicA.110 / FO-260

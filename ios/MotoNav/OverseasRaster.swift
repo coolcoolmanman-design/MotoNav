@@ -85,9 +85,9 @@ enum OverseasRaster {
     private static func encodeAdaptive(raw: (pixels: [UInt32], w: Int, h: Int),
                                        frameId: Int, x0: Int, y0: Int,
                                        shouldCancel: () -> Bool) throws -> Data {
-        // 0.16.2.186：文字增黑预处理——街名是图上最暗元素，先把抗锯齿文字压到近黑，
-        // 降采样平均后文字核心仍是深色，16 色量化时占住专属色槽，圆屏上文字才够实。
-        let boosted = boostText(raw.pixels)
+        // 0.16.2.190：路名/注记擦除（用户实测圆屏上文字模糊发淡、观感差，拍板取消，
+        // 对齐国内语义样式无注记的干净观感）。原 .186 boostText（文字增黑）废弃。
+        let cleaned = stripText(raw.pixels, w: raw.w, h: raw.h)
         var cached600: (grid: Int, quant: (indices: [UInt8], palette: [Int]))?
         var last: Data?
         for level in levels {
@@ -96,7 +96,7 @@ enum OverseasRaster {
             if level.grid == 600, let cached = cached600 {
                 quant = cached.quant
             } else {
-                let grid = blockAverage(boosted, w: raw.w, h: raw.h, to: level.grid)
+                let grid = blockAverage(cleaned, w: raw.w, h: raw.h, to: level.grid)
                 guard grid.count == level.grid * level.grid else { throw Fail("国外底图缩放失败") }
                 // 16 色量化，保留真实配色（固件 palette 模式按索引查 RGB565，不套高德语义色表）
                 quant = MapStyles.original(grid)
@@ -115,11 +115,12 @@ enum OverseasRaster {
         throw Fail("国外底图压缩后过大（\(last?.count ?? 0) 字节）")
     }
 
-    /// 0.16.2.186：文字增黑。街道图里街名/门牌是最暗元素；把明显暗于背景的像素统一压成
-    /// 深灰蓝（30,34,40），抗锯齿灰边不再参与平均——文字核心在 600 网格和 16 色量化后
-    /// 仍保持高对比。背景亮度取抽样亮度中位数，昼夜、城乡底图都自适应。
-    private static func boostText(_ pixels: [UInt32]) -> [UInt32] {
-        guard pixels.count >= 256 else { return pixels }
+    /// 0.16.2.190：路名/注记擦除。文字是图上最暗且低饱和的细笔画（街道白/黄、绿地绿、
+    /// 水蓝都不满足），判定「暗于背景中位亮度 55% 以下 + 低饱和」的像素，用 9×9 窗口内
+    /// 非文字像素的平均色回填。3D 斜俯视下文字透视变形，同样适用；建筑阴影亮度远高于
+    /// 阈值不受影响。占比异常（>25%）时放弃擦除，防整图误杀。
+    private static func stripText(_ pixels: [UInt32], w: Int, h: Int) -> [UInt32] {
+        guard w > 0, h > 0, pixels.count == w * h, pixels.count >= 256 else { return pixels }
         var lums = [UInt32](); lums.reserveCapacity(pixels.count / 16 + 1)
         var i = 0
         while i < pixels.count {
@@ -129,14 +130,41 @@ enum OverseasRaster {
         }
         lums.sort()
         let bg = lums[lums.count / 2]                       // 0..255*256 加权亮度
-        let threshold = bg * 45 / 100
-        guard threshold > 0 else { return pixels }
-        let dark = UInt32(0xFF00_0000) | (UInt32(30) << 16) | (UInt32(34) << 8) | UInt32(40)
+        let lumThreshold = bg * 55 / 100
+        guard lumThreshold > 0 else { return pixels }
+        let n = pixels.count
+        var mask = [Bool](repeating: false, count: n)
+        var maskCount = 0
+        for k in 0..<n {
+            let p = pixels[k]
+            let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
+            let lum = r * 54 + g * 183 + b * 19
+            let sat = max(r, max(g, b)) - min(r, min(g, b))
+            if lum < lumThreshold && sat < 42 { mask[k] = true; maskCount += 1 }
+        }
+        guard maskCount > 0, maskCount * 4 < n else { return pixels }
         var out = pixels
-        for k in out.indices {
-            let p = out[k]
-            let lum = ((p >> 16) & 255) * 54 + ((p >> 8) & 255) * 183 + (p & 255) * 19
-            if lum < threshold { out[k] = dark }
+        let R = 4
+        for k in 0..<n where mask[k] {
+            let x = k % w, y = k / w
+            var r = 0, g = 0, b = 0, cnt = 0
+            let yEnd = min(h - 1, y + R), xEnd = min(w - 1, x + R)
+            var yy = max(0, y - R)
+            while yy <= yEnd {
+                let row = yy * w
+                var xx = max(0, x - R)
+                while xx <= xEnd {
+                    if !mask[row + xx] {
+                        let p = pixels[row + xx]
+                        r += Int((p >> 16) & 255); g += Int((p >> 8) & 255); b += Int(p & 255); cnt += 1
+                    }
+                    xx += 1
+                }
+                yy += 1
+            }
+            if cnt > 0 {
+                out[k] = UInt32(0xFF00_0000) | (UInt32(r / cnt) << 16) | (UInt32(g / cnt) << 8) | UInt32(b / cnt)
+            }
         }
         return out
     }
@@ -244,6 +272,8 @@ enum OverseasRaster {
             .init(name: "size", value: "640x640"),
             .init(name: "maptype", value: "roadmap"),
             .init(name: "scale", value: "2"),     // 返回 1280×1280，地理范围不变，路网更清楚
+            // 0.16.2.190：路名/注记服务端去除（圆屏上模糊发淡，用户拍板取消）
+            .init(name: "style", value: "element:labels|visibility:off"),
             .init(name: "key", value: key),
         ]
         guard let url = comp.url else { throw Fail("Google 静态图地址无效") }

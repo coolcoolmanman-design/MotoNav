@@ -1596,6 +1596,13 @@ struct ContentView: View {
                     Text("未填 Google Key：请在下方 Key 设置粘贴（Routes API + Static Maps 底图都要用）。")
                         .font(.caption2).foregroundColor(.orange)
                 }
+                // 0.16.2.190：海外 3D 视角（圆屏）——固件自带 T3D 引擎，Apple 源试验版
+                if settings.overseasProvider == .apple {
+                    Toggle("海外 3D 视角（圆屏）", isOn: $settings.overseasRound3D)
+                        .foregroundColor(AppTheme.text).tint(ContentView.pink)
+                    Text("开启后圆屏底图由固件渲染成斜俯视 3D（与国内 3D 样式同一引擎，转弯跟转、路线对齐）。底图路名已去除。Google 源暂不支持。")
+                        .font(.caption2).foregroundColor(ContentView.sub)
+                }
             }
             Toggle("小地图", isOn: $settings.mapOn).foregroundColor(AppTheme.text).tint(ContentView.pink)
             if settings.mapOn && !settings.overseasNav {
