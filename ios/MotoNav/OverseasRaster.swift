@@ -197,7 +197,7 @@ enum OverseasRaster {
                 result = Result { try decodePixels(cg) }
             }
         }
-        return try wait(sem, result, shouldCancel: shouldCancel, label: "Apple 快照", timeout: 15)
+        return try wait(sem, { result }, shouldCancel: shouldCancel, label: "Apple 快照", timeout: 15)
     }
 
     // MARK: - Google Static Maps（HTTP，可后台预取，免 Pod）
@@ -242,10 +242,12 @@ enum OverseasRaster {
             }
             result = .success(data)
         }.resume()
-        return try wait(sem, result, shouldCancel: shouldCancel, label: "Google 静态图")
+        return try wait(sem, { result }, shouldCancel: shouldCancel, label: "Google 静态图")
     }
 
-    private static func wait<T>(_ sem: DispatchSemaphore, _ result: Result<T, Error>,
+    /// get 是闭包而非值：异步回调改的是外层 result 变量，若按值传参，wait 读到的永远是
+    /// 调用瞬间的初始失败值（"下载未完成"/"快照未完成"），成功结果会被无条件丢弃。
+    private static func wait<T>(_ sem: DispatchSemaphore, _ get: @escaping () -> Result<T, Error>,
                                 shouldCancel: @escaping () -> Bool, label: String,
                                 timeout: Double = 30) throws -> T {
         var elapsed = 0.0
@@ -254,7 +256,7 @@ enum OverseasRaster {
             elapsed += 0.15
             if elapsed > timeout { throw Fail("\(label)超时") }
         }
-        return try result.get()
+        return try get().get()
     }
 
     private static func googleZoom(for meters: Double, lat: Double) -> Int {
