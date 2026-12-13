@@ -18,26 +18,20 @@ enum OverseasRouteQuery {
         var errorDescription: String? { msg }
     }
 
-    /// 唯一入口：按当前国外源分流。坐标系始终是 WGS-84，海外 MapGeo.wgsToGcj 直通，不做转换。
-    /// Apple 在有 Google Key 时支持失败回退：部分地区的 Apple 账号/网络会返回「路线不可用」，
-    /// 此时不把用户卡死，直接用 Google 算同一条路线（底图仍按当前源走）。
+    /// 唯一入口：严格按当前国外源分流，不做任何跨源静默回退。
+    /// Google 源全部走 Google；Apple 源全部走 Apple；坐标系始终是 WGS-84。
     static func load(_ request: MotorRequest, provider: OverseasProvider) async throws -> [MotorRoute] {
         switch provider {
         case .apple:
-            do { return try await loadApple(request) }
-            catch {
-                if Task.isCancelled { throw error }
-                guard !Settings.shared.googleKeyInUse.isEmpty else {
-                    throw Fail("Apple 地图算路不可用（\(error.localizedDescription)）。可切到 Google 源，或在 Key 设置填写 Google Key 后自动回退。")
-                }
-                do { return try await loadGoogle(request) }
-                catch let googleError {
-                    throw Fail("Apple 算路不可用（\(error.localizedDescription)）；Google 回退也失败（\(googleError.localizedDescription)）")
-                }
-            }
+            return try await loadApple(request)
         case .google:
             return try await loadGoogle(request)
         }
+    }
+
+    private struct TurnStop {
+        let index: Int
+        let road: String
     }
 
     // MARK: - Apple MKDirections
@@ -60,7 +54,7 @@ enum OverseasRouteQuery {
             return buildRoute(request: request, points: pts,
                               seconds: Int(route.expectedTravelTime.rounded()),
                               meters: Int(route.distance.rounded()),
-                              turnPoints: appleTurnIndices(route))
+                              turnStops: appleTurnStops(route))
         }
     }
 
@@ -84,10 +78,9 @@ enum OverseasRouteQuery {
         return req
     }
 
-    /// Apple 只给本地化 instructions 字符串，不可靠；转向点从 steps 的位置在 polyline 上取最近索引。
-    private static func appleTurnIndices(_ route: MKRoute) -> [Int] {
-        // MKRoute.steps 的 polyline 是各自分段，用其终点在整条路线上的近似位置做转向点。
-        var idx: [Int] = []
+    /// Apple 转向点从 steps 的位置在 polyline 上单调向前取最近索引，同时提取路名供圆屏 HUD 正向展示。
+    private static func appleTurnStops(_ route: MKRoute) -> [TurnStop] {
+        var stops: [TurnStop] = []
         let all = polylineCoords(route.polyline)
         guard all.count > 1 else { return [] }
         var searchFrom = 0
@@ -102,17 +95,20 @@ enum OverseasRouteQuery {
                 let d = (p.latitude - end.latitude) * (p.latitude - end.latitude) + (p.longitude - end.longitude) * (p.longitude - end.longitude)
                 if d < bestD { bestD = d; best = i }
             }
-            if best > 0 { idx.append(best); searchFrom = best }
+            if best > 0 {
+                stops.append(TurnStop(index: best, road: extractRoadLabel(step.instructions)))
+                searchFrom = best
+            }
         }
-        return idx
+        return stops
     }
 
     // MARK: - Google Routes API v2 (computeRoutes)
 
     private static let ua = "MotoNav/0.16.2 (iOS)"
     private static let routesURL = "https://routes.googleapis.com/directions/v2:computeRoutes"
-    /// 只取需要的字段：时长、距离、概览折线、每步终点（用于几何转向点）。
-    private static let fieldMask = "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.steps.endLocation"
+    /// 只取需要的字段：时长、距离、概览折线、每步终点（几何转向点）与导航指令（提取路名给圆屏 HUD）。
+    private static let fieldMask = "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.steps.endLocation,routes.legs.steps.navigationInstruction"
 
     private static func loadGoogle(_ request: MotorRequest) async throws -> [MotorRoute] {
         guard !request.bicycle else { throw Fail("国外导航暂不支持非机动车，请选机动车") }
@@ -175,7 +171,7 @@ enum OverseasRouteQuery {
         guard pts.count >= 2 else { return nil }
         let seconds = parseRoutesDuration(route["duration"] as? String)
         let meters = Int((route["distanceMeters"] as? NSNumber)?.doubleValue ?? 0)
-        var turnPoints: [Int] = []
+        var turnStops: [TurnStop] = []
         var searchFrom = 0
         if let legs = route["legs"] as? [[String: Any]] {
             for leg in legs {
@@ -192,11 +188,15 @@ enum OverseasRouteQuery {
                         let d = dLat * dLat + dLng * dLng
                         if d < bestD { bestD = d; best = i }
                     }
-                    if best > 0 { turnPoints.append(best); searchFrom = best }
+                    if best > 0 {
+                        let instr = (step["navigationInstruction"] as? [String: Any])?["instructions"] as? String ?? ""
+                        turnStops.append(TurnStop(index: best, road: extractRoadLabel(instr)))
+                        searchFrom = best
+                    }
                 }
             }
         }
-        return buildRoute(request: request, points: pts, seconds: seconds, meters: meters, turnPoints: turnPoints)
+        return buildRoute(request: request, points: pts, seconds: seconds, meters: meters, turnStops: turnStops)
     }
 
     /// Routes API 的 duration 是 protobuf 时长字符串（如 "165s"、"0.500s"）。
@@ -207,21 +207,71 @@ enum OverseasRouteQuery {
 
     // MARK: - 统一收敛
 
-    private static func buildRoute(request: MotorRequest, points: [MotorPoint], seconds: Int, meters: Int, turnPoints: [Int]) -> MotorRoute {
-        let total = RouteShape(points: points).cum.last ?? 0
+    private static func buildRoute(request: MotorRequest, points: [MotorPoint], seconds: Int, meters: Int, turnStops: [TurnStop]) -> MotorRoute {
+        let shape = RouteShape(points: points)
+        let total = shape.cum.last ?? 0
         let n = points.count
-        var stepEnds = turnPoints.filter { $0 > 0 && $0 < n }
-        if stepEnds.isEmpty || stepEnds.last != n - 1 { stepEnds.append(n - 1) }
+        var stops = turnStops.filter { $0.index > 0 && $0.index < n }
+        if stops.isEmpty || stops.last?.index != n - 1 {
+            stops.append(TurnStop(index: n - 1, road: ""))
+        }
         var steps: [MotorStep] = []
         var prev = 0
-        for end in stepEnds {
+        for stop in stops {
+            let end = stop.index
+            guard end > prev else { continue }
             let dir = geometryDir(points, from: prev, to: end)
-            steps.append(MotorStep(instruction: dir, road: "", action: dir, end: end, start: prev,
-                                   distance: Int(RouteShape(points: points).cum[end] - RouteShape(points: points).cum[prev])))
+            steps.append(MotorStep(instruction: dir, road: stop.road, action: dir, end: end, start: prev,
+                                   distance: Int(shape.cum[end] - shape.cum[prev])))
             prev = end
+        }
+        if steps.isEmpty && n >= 2 {
+            steps.append(MotorStep(instruction: "S", road: "", action: "S", end: n - 1, start: 0, distance: Int(total)))
         }
         let secs = seconds > 0 ? seconds : Int(total / 12.0)
         return MotorRoute(request: request, points: points, steps: steps, seconds: secs)
+    }
+
+    /// 从 Apple / Google 的导航指令中提取干净路名，供圆屏 HUD 正向文字展示（替代底图旋转糊字）。
+    private static func extractRoadLabel(_ raw: String) -> String {
+        let firstLine = raw
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .first.map(String.init) ?? ""
+        var s = firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+
+        // 常见中文/英文导航前导词：取其后的路名主体
+        let markers = [
+            "进入", "驶入", "并入", "上", "沿", "沿着", "前往",
+            " onto ", " on ", " toward ", " towards ", " via ", " into "
+        ]
+        let lower = s.lowercased()
+        for m in markers {
+            if let r = lower.range(of: m) {
+                let tailStart = s.index(s.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: r.upperBound))
+                let tail = String(s[tailStart...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tail.isEmpty {
+                    s = tail
+                    break
+                }
+            }
+        }
+
+        // 去掉后半句动作/距离描述（如「继续前行」「，然后右转」「/ ...」）
+        let cutTokens = ["继续", "前行", "直行", "行驶", "，", ",", "。", ";", "；", "(", "（"]
+        for tok in cutTokens {
+            if let r = s.range(of: tok) {
+                let head = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if head.count >= 2 { s = head }
+            }
+        }
+
+        // 过滤纯动作短语（无路名）
+        let generic = ["左转", "右转", "直行", "掉头", "目的地", "到达", "Turn left", "Turn right", "Continue", "Destination"]
+        if generic.contains(where: { s.caseInsensitiveCompare($0) == .orderedSame }) { return "" }
+        if s.count > 24 { s = String(s.prefix(24)) }
+        return s
     }
 
     /// 几何算向：取转向点前后各约 25m 的两段方位差，映射成圆屏箭头方向。

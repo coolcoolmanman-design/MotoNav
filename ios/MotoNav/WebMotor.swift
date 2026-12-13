@@ -552,6 +552,12 @@ struct OverseasMotorMap: UIViewRepresentable {
         let c = context.coordinator
         c.onUserCameraChange = onUserCameraChange
         c.appleStyle = appleStyle
+        let wantGoogle = Self.wantsGoogle()
+        if wantGoogle && !c.usingGoogle {
+            c.switchProvider(toGoogle: true, in: view)
+        } else if !wantGoogle && c.usingGoogle {
+            c.switchProvider(toGoogle: false, in: view)
+        }
         let st = OverseasMotorMapCoordinator.OverseasMapState(
             route: route, position: position, overview: overview,
             heading: heading, follow: follow, appleStyle: appleStyle,
@@ -574,6 +580,7 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     var onUserCameraChange: (() -> Void)?
     var programmatic = false
     var appleStyle = false
+    var usingGoogle: Bool { gmsMap != nil }
     private weak var mkMap: MKMapView?
     private weak var gmsMap: GMSMapView?
     private weak var container: UIView?
@@ -587,6 +594,14 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     private var gCurrent: GMSMarker?
 
     // MARK: - 安装
+
+    func switchProvider(toGoogle: Bool, in container: UIView) {
+        mkMap?.removeFromSuperview(); mkMap = nil
+        gmsMap?.removeFromSuperview(); gmsMap = nil
+        gRoute = nil; gStart = nil; gEnd = nil; gCurrent = nil
+        routeKey = nil; didFitOverview = false
+        if toGoogle { installGoogle(in: container) } else { installApple(in: container) }
+    }
 
     func installApple(in container: UIView) {
         self.container = container
