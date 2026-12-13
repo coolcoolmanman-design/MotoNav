@@ -48,12 +48,26 @@ struct MotoNavApp: App {
             // musicA.19：表盘选择下线，FACE 回执忽略
             if p.first == "FC2", p.count >= 13 { Settings.shared.faceCfg2Reply(p); return }   // musicA.17 六槽
             if p.first == "FV", p.count >= 2, let id = Int(p[1]) { Settings.shared.vehReply(id); return }
+            if p.first == "RZ", p.count >= 2, let v = Int(p[1]) {
+                if v >= 0 {
+                    let on = v != 0
+                    if Settings.shared.redlightZoom != on {
+                        Settings.shared.redlightZoom = on
+                    }
+                }
+                return
+            }
+            if p.first == "TQ" { return }   // musicA.136：画质 UI 已取消；忽略固件 ACK
+            if p.first == "CS", p.count >= 3, let g = Int(p[1]), let v = Int(p[2]) {
+                CenterSpriteBridge.shared.comboReply(g, v); return
+            }
             if p.first == "FC3", p.count >= 5 { Settings.shared.slotModesReply(p); return }   // musicA.37 六槽改造
             if p.first == "BG", p.count >= 5 { Settings.shared.dynBgReply(p); return }        // musicA.37 动态背景
             if p.first == "BT", p.count >= 2, let m = Int(p[1]) { BadgeTextBridge.shared.textReply(m); return }   // musicA.18
             if p.first == "BGD", p.count >= 2 { BackgroundBridge.shared.pushed = false; return }
             if p.first == "RC", p.count >= 2, let on = Int(p[1]) { Settings.shared.coverSpinReply(on); return }
             if p.first == "MS", p.count >= 2, let id = Int(p[1]) { Settings.shared.musicStyleReply(id); return }  // musicA.38
+            if p.first == "MBG", p.count >= 2, let m = Int(p[1]) { Settings.shared.musicBgReply(m); return }      // ui.6 封面风格化背景
             if p.count >= 3, p[0] == "T", p[1] == "M" { MusicBridge.shared.handle(p[2]); return }
             if p.first == "T", p.count >= 2 {
                 switch p[1] {
@@ -66,6 +80,9 @@ struct MotoNavApp: App {
         // 启动自动连接也弹 AirPods 式动画（与手动连接同一套）
         ConnectAnimationCoordinator.shared.connectAutomatically()
         LocationService.shared.start()
+        // Watch 表盘胎压：App 一启动就激活 WCSession + 30s 胎压轮询。
+        // 之前只在第一次导航帧（push）时懒启动 → 待机看表盘胎压时 timer 根本不存在。
+        WatchNavBridge.shared.start()
         Settings.shared.startDayNight()                 // 夜间配色、亮度按日出日落自动切换（每分钟检查）
         NaviBridge.shared.attach()
     }

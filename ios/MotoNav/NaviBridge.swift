@@ -2,6 +2,8 @@ import Foundation
 import ObjectiveC
 import CoreLocation
 import UIKit
+import WatchConnectivity
+import UserNotifications
 
 /// 版本：跟随 App 版本（见 Config.swift）
 ///
@@ -38,9 +40,12 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published var uiDist = -1
     @Published var uiSpeed = 0
     @Published var uiRoad = ""
+    /// 手表端用：当前路段序号（同一方向连续两次转弯也能分开提醒）
+    private var curSeg = -1
     @Published var uiSuggestMin = 0                 // 更快路线能省几分钟（0 = 没有）
     @Published var uiRemainM = 0                    // iOS v0.6 剩余里程（米）、剩余时间（秒），首页显示
     @Published var uiRemainS = 0
+    private var watchLights = 0                     // 手表端信息条：全程剩余红绿灯数
     @Published var uiTrafficSegs: [[Int]] = []      // 整合版：全程路况分段 [起点米,终点米,状态]（1畅通 2缓行 3拥堵 4严重），自绘光柱用
     @Published var uiRouteTotalM = 0                // 全程总长（米），光柱比例尺
     @Published var planFailed = false               // iOS v0.6 规划失败 / 超时：界面上显示“重新规划”
@@ -56,6 +61,17 @@ final class NaviBridge: NSObject, ObservableObject {
     // iOS 0.16.2.22 路口放大图（高德 showCrossImage）+ 灯态接口探测
     @Published var crossImage: UIImage?
     @Published var crossDebug = "（还没收到路口图）"
+    /// GPS/定位诊断（导航中每帧更新，去重后只显示变化）：定位不动/车速 0 时看这里。
+    @Published var gpsDebug = "GPS 诊断待机"
+    private var lastGpsLog = ""
+    private var lastLocAt = Date.distantPast
+
+    private func gpsLog(_ s: String) {
+        if s != lastGpsLog {
+            lastGpsLog = s
+            gpsDebug = s
+        }
+    }
     @Published var apiProbe = "（还没探测灯态接口）"
     private var crossSeq = 0
     private var probedSignalAPI = false
@@ -72,6 +88,9 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published var selectedRouteID = -1
     @Published var shareMatch = ""                  // 和分享路线的吻合程度
     @Published private(set) var shareRoute: AmapShare.Route?
+    // 0.16.2.182：手动起点（高德坐标）。nil = 用当前定位；replan 会沿用，切“不走高速”不丢起点。
+    @Published private(set) var manualStart: (lat: Double, lng: Double)? = nil
+    @Published var manualStartName = "我的位置"
     struct Via { let name: String; let lat: Double; let lng: Double }
     @Published private(set) var vias: [Via] = []     // iOS v0.4 途经点（分享的路线自带途经点，不用这个）
     var destCoord: CLLocationCoordinate2D? { destLat.isNaN ? nil : CLLocationCoordinate2D(latitude: destLat, longitude: destLng) }
@@ -126,6 +145,13 @@ final class NaviBridge: NSObject, ObservableObject {
     private var baseAt = Date()
     private var speedMps = 0.0
     private var speedKmhNow = 0
+    // 上游 MotoNav：同一路段剩余距离下降 / 时间差 → 车速，作为 GPS 车速不可用时的稳定兜底。
+    private var naviInfoPrevRawDist = -1
+    private var naviInfoPrevStep = -1
+    private var naviInfoPrevAt = Date.distantPast
+    private var naviInfoSpeedMps: Double? = nil
+    private var naviInfoSpeedAt = Date.distantPast
+    private var naviInfoSmoothedSpeedMps = 0.0
     private var shownDir = ""
     private var shownDist = -1
     private var lastSent = ""
@@ -145,6 +171,8 @@ final class NaviBridge: NSObject, ObservableObject {
     private var lightBase = -1                       // 最近一次算出的前方红绿灯距离（米，-1 = 没有）
     private var lightAt = Date()
     private var lastLightMsg = ""
+    // musicA.142: 高架/桥梁悬浮（按当前 link 路名判断）
+    private var lastElev = -1
     // 测速（正在跟踪的测速点）
     private var lastCamMsg = ""
     private var lastCamAt = Date.distantPast
@@ -203,6 +231,7 @@ final class NaviBridge: NSObject, ObservableObject {
         installCallbacks()
         m.allowsBackgroundLocationUpdates = true
         m.pausesLocationUpdatesAutomatically = false
+        m.enableExternalLocation = true        // 用 App 的 WGS-84 定位驱动高德，避免 SDK 内部定位停帧
         m.isUseInternalTTS = false              // 高德自己的播报关掉，文字交给我们念（播报时压低音乐）
         // 多路线导航模式：导航途中高德才会推荐更快的路线（onSuggestChangeMainNaviRoute）。
         // 要在算路前设置；还要求多路线策略、没有途经点、起终点直线 80 公里以内，否则高德自动按单路线导航
@@ -224,12 +253,29 @@ final class NaviBridge: NSObject, ObservableObject {
 
     // MARK: - 路线和导航
 
-    /// 现在的位置（高德坐标）：导航定位优先，其次手机定位
+    /// 现在的位置（高德坐标）：导航/巡航中优先用导航定位；空闲时优先用手机实时 GPS（避免模拟导航结束后残留在模拟终点）
     func myPosition() -> (lat: Double, lng: Double)? {
+        if (navigating || cruising), !myLat.isNaN { return (myLat, myLng) }
+        if let l = LocationService.shared.location {
+            let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
+            return (g.lat, g.lng)
+        }
         if !myLat.isNaN { return (myLat, myLng) }
-        guard let l = LocationService.shared.location else { return nil }
-        let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
-        return (g.lat, g.lng)
+        return nil
+    }
+
+    /// 0.16.2.182：设自定义起点（高德坐标），并重规划现有目的地
+    func setStart(lat: Double, lng: Double, name: String) {
+        manualStart = (lat, lng)
+        manualStartName = name
+        if !destLat.isNaN { replan() }
+    }
+
+    /// 0.16.2.182：起点恢复为当前定位，并重规划
+    func useMyLocationAsStart() {
+        manualStart = nil
+        manualStartName = "我的位置"
+        if !destLat.isNaN { replan() }
     }
 
     /// 规划去 (lat, lng)（高德坐标）的路线。share 不为 nil 时按导入的高德分享路线走（沿路挑途经点，只要一条）；
@@ -267,6 +313,7 @@ final class NaviBridge: NSObject, ObservableObject {
         planSeq += 1
         destLat = .nan; destLng = .nan
         shareRoute = nil; vias = []
+        manualStart = nil; manualStartName = "我的位置"   // 0.16.2.182：重置时起点回落到定位
         calculating = false; routeReady = false; planFailed = false
         routeOptions = []; selectedRouteID = -1; shareMatch = ""; routeSummary = ""
         info = "（还没开始导航）"
@@ -291,6 +338,8 @@ final class NaviBridge: NSObject, ObservableObject {
         routeOptions = []; selectedRouteID = -1; shareMatch = ""
         let avoid = Settings.shared.avoidHighway
         let me = myPosition()
+        // 0.16.2.182：手动起点优先，否则用当前定位（分享路线的途经点仍按真实位置算）
+        let origin = manualStart ?? me
         var wps: [AMapNaviPoint] = []
         let strategy: AMapNaviDrivingStrategy
         if let sr = shareRoute {
@@ -304,7 +353,7 @@ final class NaviBridge: NSObject, ObservableObject {
             info = vias.isEmpty ? "正在规划路线…" : "正在规划路线（途经 \(vias.count) 个地方）…"
         }
         let ok: Bool
-        if let me = me, let start = AMapNaviPoint.location(withLatitude: CGFloat(me.lat), longitude: CGFloat(me.lng)) {
+        if let o = origin, let start = AMapNaviPoint.location(withLatitude: CGFloat(o.lat), longitude: CGFloat(o.lng)) {
             ok = manager.calculateDriveRoute(withStart: [start], end: [end], wayPoints: wps, drivingStrategy: strategy)
         } else {
             ok = manager.calculateDriveRoute(withEnd: [end], wayPoints: wps, drivingStrategy: strategy)
@@ -399,6 +448,12 @@ final class NaviBridge: NSObject, ObservableObject {
                 guard let self = self, self.arrival.acceptsGuidance(token) else { return }
                 self.onTick()
             }
+            // 腾讯红绿灯读秒：拿选中的高德路线坐标串做「点串还原」，静默开一个骑行会话
+            // （模拟导航也跑：腾讯侧用自带的沿路线模拟器对齐，全链路可实测）
+            if let o = routeOptions.first(where: { $0.id == selectedRouteID }) {
+                let coords = o.coords.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+                TencentLightBridge.shared.beginRoute(coords: coords, emulate: emulate)
+            }
         } else if !ok && arrival.acceptsGuidance(token) {
             finish("C", "导航没能开始")
         }
@@ -428,7 +483,9 @@ final class NaviBridge: NSObject, ObservableObject {
 
     private func finish(_ msg: String, _ text: String, event: ArrivalPolicy.EndEvent? = nil) {
         let token = arrival.generation
+        let wasEmulating = emulating
         let arrived = msg == "A,0"
+        TencentLightBridge.shared.stopRoute()      // 腾讯读秒会话随导航结束
         if arrived {
             guard let event = event, arrival.complete(token, event: event) else { return }
         } else { arrival.cancel(token) }
@@ -436,6 +493,11 @@ final class NaviBridge: NSObject, ObservableObject {
         RideRecorder.shared.setRecordingEnabled(true)
         LocationService.shared.setPrecise(false)
         MapFeeder.shared.onNaviEnd()
+        if wasEmulating {
+            // 0.16.2.164：模拟导航结束立即清除模拟坐标与圆屏模拟位姿，恢复手机真实 GPS 定位
+            myLat = .nan; myLng = .nan; lastNaviPos = nil
+            MapFeeder.shared.clearSimulatedState()
+        }
         ShareGuide.shared.stop()
         tick?.invalidate(); tick = nil
         arriveSeq += 1
@@ -444,7 +506,15 @@ final class NaviBridge: NSObject, ObservableObject {
         emulating = false
         info = text
         shownDir = ""; shownDist = -1
+        WatchNavBridge.shared.push(dir: "", dist: -1, road: "", seg: -1,
+                                   state: arrived ? "arrive" : "idle", force: true)
+        // 导航结束：Live Activity 立即收起（arrived 显示"已到达"，退出显示"导航结束"）。
+        NavLiveActivityBridge.update(dir: "", dist: -1, road: "", remainM: 0, eta: 0,
+                                     speed: 0, state: arrived ? "arrive" : "idle")
         clearSuggest()
+        // ui.5：会话结束先丢掉导航瞬时帧的缓存/队列，再发行程统计与结束帧。
+        // 顺序不能反：#O 也属瞬时帧，清完再发才不会被自己丢掉。
+        BleLink.shared.dropNavigationTransient()
         if arrived {
             let minutes = max(1,Int(Date().timeIntervalSince(tripStarted)/60))
             BleLink.shared.send("#O\(Int(tripMeters))/\(minutes)/\(tripMaxKmh)")
@@ -452,19 +522,22 @@ final class NaviBridge: NSObject, ObservableObject {
         send(msg)
         // 0.16.2.13：到达后不再定时发 C。圆屏庆祝 + OK 常驻（musicA.12 亦忽略抢关 C）；
         // 手机到达卡等用户点 OK → exitNavi/stop 再清屏。
-        if arrived {
-            manager.stopNavi()
-            resetState()
-        }
+        if arrived { manager.stopNavi() }
+        // ui.5：退出导航也要清会话态（原来只在到达分支清）。lastSent 等去重缓存若残留，
+        // 下一趟导航第一帧恰好相同就会被吞掉。
+        resetState()
     }
 
     private func resetState() {
-        tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil
+        tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil; lastNaviPos = nil
         curDir = ""; curAngle = nil; angleKey = ""; lastRouteKey = ""
         baseDist = 0; speedMps = 0
+        naviInfoPrevRawDist = -1; naviInfoPrevStep = -1; naviInfoPrevAt = .distantPast
+        naviInfoSpeedMps = nil; naviInfoSpeedAt = .distantPast; naviInfoSmoothedSpeedMps = 0
         shownDir = ""; shownDist = -1; lastSent = ""
         lastRoadText = ""; lastBottomText = ""; lastTrip = ""; lastSpeedMsg = ""; rerouting = false
         lightBase = -1; lastLightMsg = ""
+        if lastElev != 0 { lastElev = 0; BleLink.shared.send("#ELV,0") }
         lastCamMsg = ""; lastCamAt = .distantPast; camLimit = 0; camMinDist = Int.max; lastCamMapMsg = ""
         camPts = []; cruiseCamPts = []; facPts = [:]; navFacPts = []; routeFacKey = ""; uiRemainM = 0; uiRemainS = 0
         uiTrafficSegs = []; uiRouteTotalM = 0
@@ -488,6 +561,9 @@ final class NaviBridge: NSObject, ObservableObject {
 
     private func roundDist(_ d: Int) -> Int { d >= 1000 ? (d + 50) / 100 * 100 : d }
 
+    /// 圆屏/车辆距离提前量；固件 `leadMs` 只负责地图外推，这里同步提前路口距离。
+    private func leadS() -> Double { Double(max(0, Settings.shared.leadMs)) / 1000.0 }
+
     private func send(_ msg: String) {
         if msg != lastSent { lastSent = msg; BleLink.shared.send(msg) }
     }
@@ -503,6 +579,21 @@ final class NaviBridge: NSObject, ObservableObject {
         // 值不变不写 @Published，避免 5Hz 推算空触发整页 SwiftUI 刷新
         if uiDir != dir { uiDir = dir }
         if uiDist != d { uiDist = d }
+        let etaDate = Calendar.current.date(byAdding: .second, value: uiRemainS, to: Date()) ?? Date()
+        let etaHH = Calendar.current.component(.hour, from: etaDate)
+        let etaMM = Calendar.current.component(.minute, from: etaDate)
+        // 腾讯读秒：有过期保护（8 秒没更新不推），state -99 表示当前无读秒
+        let lc = TencentLightBridge.shared.currentFields()
+        WatchNavBridge.shared.push(dir: dir, dist: d, road: uiRoad, seg: curSeg,
+                                   state: dir == "A" ? "arrive" : "nav",
+                                   angle: curAngle ?? 0, remainM: uiRemainM,
+                                   eta: etaHH * 100 + etaMM, speed: speedKmhNow,
+                                   lights: watchLights,
+                                   lcState: lc?.state ?? -99, lcSec: lc?.sec ?? -1, lcDist: lc?.dist ?? -1)
+        // iPhone 锁屏 Live Activity（灵动岛）同步：内部 1Hz 节流；"A" 只是终点提示，不结束活动。
+        NavLiveActivityBridge.update(dir: dir, dist: d, road: uiRoad,
+                                     remainM: uiRemainM, eta: etaHH * 100 + etaMM,
+                                     speed: speedKmhNow, lights: watchLights, state: "nav")
         // Reserve wire A,0 for a real terminal callback, even when prediction reaches zero.
         let wireDir = ArrivalPolicy.wireDirection(dir)
         send(curAngle != nil ? "\(wireDir),\(d),\(curAngle!)" : "\(wireDir),\(d)")
@@ -511,10 +602,17 @@ final class NaviBridge: NSObject, ObservableObject {
     /// 两次真实数据之间按车速推算距离；顺便检查测速提示是否过期、每分钟刷新路况
     private func onTick() {
         guard arrival.acceptsGuidance(arrival.generation) else { return }
+        // GPS 诊断：mnLocation 断流探针（正常 ~1Hz，超过 5 秒没帧就是回调链或 GPS 死了）
+        let gap = Int(Date().timeIntervalSince(lastLocAt))
+        if !cruising && gap > 5 {
+            gpsLog("❌\(gap)s 没有 mnLocation 帧 | " + LocationService.shared.debugStatus)
+        }
         let el = Date().timeIntervalSince(baseAt)
         if speedMps > 0.5 && el < NaviBridge.MAX_PREDICT && !curDir.isEmpty {
-            pushNav(curDir, max(0, Int((Double(baseDist) - speedMps * el).rounded())), real: false)
-            if lightBase >= 0 { pushLight(max(0, Int((Double(lightBase) - speedMps * Date().timeIntervalSince(lightAt)).rounded()))) }
+            pushNav(curDir, max(0, Int((Double(baseDist) - speedMps * (el + leadS())).rounded())), real: false)
+            if lightBase >= 0 {
+                pushLight(max(0, Int((Double(lightBase) - speedMps * (Date().timeIntervalSince(lightAt) + leadS())).rounded())))
+            }
         }
         trackCamera()
         if Date().timeIntervalSince(lastTrafficAt) > 60 { pushTraffic(nil) }
@@ -579,18 +677,24 @@ final class NaviBridge: NSObject, ObservableObject {
 
     private func updateTexts(dir: String, curRoad: String, nextRoad: String, remainM: Int, remainS: Int, lights: Int) {
         let road: String
-        if dir == "A" { road = "前方为目的地" }
+        // musicA.150：样式 16「昼夜通透」参考稿只显示纯路名（大字、无前后缀），字号也更大
+        let glassTheme = Settings.shared.theme == 16 || Settings.shared.theme == 17
+        if glassTheme {
+            road = !nextRoad.isEmpty ? nextRoad : curRoad
+        } else if dir == "A" { road = "前方为目的地" }
         else if dir == "S" && !curRoad.isEmpty { road = "沿 \(curRoad) 直行" }
         else if !nextRoad.isEmpty { road = "进入 \(nextRoad)" }
         else { road = "" }
         uiRoad = road
         if road != lastRoadText {
             lastRoadText = road
-            TextImage.send(slot: 0, road, maxW: 290, size: 26, minSize: 18)
+            if glassTheme { TextImage.send(slot: 0, road, maxW: 300, size: 36, minSize: 26) }
+            else { TextImage.send(slot: 0, road, maxW: 290, size: 26, minSize: 18) }
         }
         let km = remainM >= 1000 ? String(format: "%.1fkm", Double(remainM) / 1000) : "\(remainM)m"
         let eta = Calendar.current.date(byAdding: .second, value: remainS, to: Date()) ?? Date()
         let hh = Calendar.current.component(.hour, from: eta), mm = Calendar.current.component(.minute, from: eta)
+        watchLights = lights
         var bottom = String(format: "%@ · %02d:%02d到达", km, hh, mm)
         if lights > 0 { bottom += " · \(lights)个红绿灯" }
         if bottom != lastBottomText {
@@ -641,6 +745,20 @@ final class NaviBridge: NSObject, ObservableObject {
             }
         }
         return out
+    }
+
+    /// musicA.142: 高架/桥梁判定——只看当前 link 路名：
+    /// 命中就让圆屏把车和路线浮起来（1 = 高架抬 14px，2 = 匝道/中小桥抬 8px）。
+    private func pushElevated(_ road: String) {
+        let el: Int
+        if road.contains("高架") || road.contains("立交") || road.contains("跨线") || road.contains("大桥") {
+            el = 1
+        } else if road.contains("匝道") || road.contains("桥") {
+            el = 2
+        } else {
+            el = 0
+        }
+        if el != lastElev { lastElev = el; BleLink.shared.send("#ELV,\(el)") }
     }
 
     private func pushLight(_ d: Int) {
@@ -886,13 +1004,114 @@ final class NaviBridge: NSObject, ObservableObject {
         BleLink.shared.send("#z,0")
     }
 
+    /// 手机 GPS 实时硬件速度（km/h，仅接受新鲜 < 12s 且精度 <= 100m 的有效多普勒测速）。
+    /// .200：恢复 .163/.167 的宽松门槛（.178 收紧到 age<5s / acc<=65m，
+    /// 实测 iOS 节流到 4~6s 一帧 + acc≈18m 时直接判 nil → 车速恒 0）。
+    static func phoneRawGpsKmh() -> Int? {
+        guard let c = LocationService.shared.location,
+              LocationService.hasValidDopplerSpeed(c),
+              abs(c.timestamp.timeIntervalSinceNow) < 12 else { return nil }
+        return Int((c.speed * 3.6).rounded())
+    }
+
+    /// 手机 GPS 位移推速兜底（仅接受新鲜 < 12s 的去漂移推速）。
+    static func phoneDerivedGpsKmh() -> Int? {
+        let derived = LocationService.shared.derivedSpeedKmh
+        if derived >= 0 && Date().timeIntervalSince(LocationService.shared.derivedSpeedAt) < 12 {
+            return derived
+        }
+        return nil
+    }
+
+    static func phoneGpsKmh() -> Int? {
+        phoneRawGpsKmh() ?? phoneDerivedGpsKmh()
+    }
+
+    /// .178：真实导航中手机 GPS 直通兜底（修复车速虚高/滞后，及 mnLocation 停帧时朝向回正北 0° 的问题）。
+    private var lastNaviPos: (lat: Double, lng: Double, at: Date)?
+    private var lastGoodHeading: Double?
+    private var phoneTrackPos: (lat: Double, lng: Double)?
+    private static func bearingDeg(fromLat: Double, fromLng: Double, toLat: Double, toLng: Double) -> Double {
+        let dN = (toLat - fromLat) * 111_320.0
+        let dE = (toLng - fromLng) * 111_320.0 * cos(fromLat * .pi / 180.0)
+        var deg = atan2(dE, dN) * 180.0 / .pi
+        if deg < 0 { deg += 360.0 }
+        return deg
+    }
+
+    /// 把每个 CoreLocation WGS-84 定位帧交给高德。调用前不做 GCJ-02 转换；isAMapCoordinate=false。
+    func feedExternalLocation(_ l: CLLocation) {
+        guard navigating, !emulating, !cruising else { return }
+        let speedMps: Double
+        if LocationService.hasValidDopplerSpeed(l) {
+            speedMps = l.speed
+        } else if let kmh = Self.phoneDerivedGpsKmh() {
+            speedMps = Double(kmh) / 3.6            // invalid Doppler → displacement fallback, never fabricate 0
+        } else { speedMps = -1 }
+        let external = CLLocation(
+            coordinate: l.coordinate,
+            altitude: l.altitude,
+            horizontalAccuracy: l.horizontalAccuracy,
+            verticalAccuracy: l.verticalAccuracy,
+            course: l.course,
+            speed: speedMps,
+            timestamp: Date()                       // AMap 要求 external-location timestamp 为当前时间
+        )
+        manager.setExternalLocation(external, isAMapCoordinate: false)
+    }
+
+    func onPhoneNavLocation(_ l: CLLocation) {
+        guard navigating, !emulating, !cruising else { return }
+        guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100 else { return }
+        // .200：车速取不到（双路全失效）时，绝不能因此跳过位置/朝向更新——
+        // 旧写法把位置更新放在「拿到速度」的 if 之后，一旦车速断流，位置也一起停更，
+        // 圆屏就跟着旧位置外推，越跑越偏。这里把位置更新提到车速之前，无条件执行。
+        if let kmh = Self.phoneRawGpsKmh() ?? Self.phoneDerivedGpsKmh() {
+            speedKmhNow = kmh
+            speedMps = Double(kmh) / 3.6
+            if uiSpeed != kmh { uiSpeed = kmh }
+            let msg = "#v,\(kmh)"
+            if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
+        }
+        // 高德 mnLocation 超过 2.5s 没来帧：用手机 GPS 无缝兜底位置和朝向
+        if Date().timeIntervalSince(lastLocAt) > 2.5 {
+            let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
+            myLat = g.lat; myLng = g.lng
+            // .200：course 有效性判定不能依赖 speed —— 多普勒失效时 l.speed 恒为 0，
+            // 用它当门槛会把真实有效的 course 全部误杀，导致朝向僵死在 lastGoodHeading。
+            // 改用 courseAccuracy 单独判定（iOS 13.4+），并保留位移推算朝向作为次选。
+            var courseOk = l.course >= 0
+            if #available(iOS 13.4, *), courseOk {
+                courseOk = l.courseAccuracy >= 0 && l.courseAccuracy <= 35
+            }
+            let brg: Double
+            if courseOk {
+                brg = l.course
+                lastGoodHeading = brg
+                cruiseHeading = brg
+            } else if l.horizontalAccuracy <= 25, let prev = phoneTrackPos,
+                      Self.distM(prev.lat, prev.lng, g.lat, g.lng) >= max(8.0, l.horizontalAccuracy * 0.6) {
+                brg = Self.bearingDeg(fromLat: prev.lat, fromLng: prev.lng, toLat: g.lat, toLng: g.lng)
+                lastGoodHeading = brg
+                cruiseHeading = brg
+                phoneTrackPos = (g.lat, g.lng)
+            } else {
+                brg = lastGoodHeading ?? cruiseHeading
+            }
+            if phoneTrackPos == nil && l.horizontalAccuracy <= 35 { phoneTrackPos = (g.lat, g.lng) }
+            ShareGuide.shared.onLocation(myLat, myLng)
+            MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: brg, kmh: speedKmhNow)
+            gpsLog("📱手机GPS接管(mn停\(Int(Date().timeIntervalSince(lastLocAt)))s) spd=\(speedKmhNow) brg=\(Int(brg)) 坐标=\(String(format: "%.5f,%.5f", myLat, myLng)) | " + LocationService.shared.debugStatus)
+        }
+    }
+
     /// 巡航时的手机定位（WGS-84）→ 小地图位置、车速、测速牌跟踪
     func onCruiseLocation(_ l: CLLocation) {
         if cruising { cruiseIdle.onFix(l) }
         if l.horizontalAccuracy < 0 || l.horizontalAccuracy > 100 { return }
         let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
         myLat = g.lat; myLng = g.lng
-        let kmh = l.speed >= 0 ? Int((l.speed * 3.6).rounded()) : 0
+        let kmh = Self.phoneRawGpsKmh() ?? Self.phoneDerivedGpsKmh() ?? 0   // protocol has no unknown; conservative stop
         speedKmhNow = kmh
         if uiSpeed != kmh { uiSpeed = kmh }
         if l.course >= 0 { cruiseHeading = l.course }
@@ -989,6 +1208,13 @@ enum FacTypes {
 
 extension NaviBridge {
 
+    /// 仅在最近一个真实更新内使用；路段变化、停车、越界和超时在产生时已经排除。
+    private func naviInfoDerivedSpeedKmh() -> Int? {
+        guard let speedMps = naviInfoSpeedMps,
+              Date().timeIntervalSince(naviInfoSpeedAt) < 5.0 else { return nil }
+        return Int((speedMps * 3.6).rounded())
+    }
+
     // 路线规划成功（老版本 / 新版本 SDK 各一个名字）；导航中偏航重算成功也会走这里
     @objc(driveManagerOnCalculateRouteSuccess:)
     func mnRouteSuccessOld(_ m: AMapNaviDriveManager) { routeDone() }
@@ -1083,6 +1309,7 @@ extension NaviBridge {
         let icon = n.iconType.rawValue
         let dir = NaviBridge.iconToDir(icon)
         let step = n.currentSegmentIndex
+        curSeg = step
         curDir = dir
         // 路线变化（新规划、偏航重算）时把整条路线连同红绿灯发给小地图
         if let r = manager.naviRoute {
@@ -1100,14 +1327,45 @@ extension NaviBridge {
         }
         if uiRemainM != n.routeRemainDistance { uiRemainM = n.routeRemainDistance }
         if uiRemainS != n.routeRemainTime { uiRemainS = n.routeRemainTime }
-        baseDist = n.segmentRemainDistance
-        baseAt = Date()
-        pushNav(dir, n.segmentRemainDistance, real: true)
+
+        let rawSegmentDist = max(0, n.segmentRemainDistance)
+        let infoAt = Date()
+        // 上游 MotoNav onNaviInfo：baseDist - raw 是已行驶距离；按 lastGap 折算速度并 0.5 平滑。
+        if naviInfoPrevStep == step, naviInfoPrevRawDist >= 0 {
+            let dt = infoAt.timeIntervalSince(naviInfoPrevAt)
+            if dt >= 0.2 && dt <= 5.0 && rawSegmentDist <= naviInfoPrevRawDist {
+                let vMps = Double(naviInfoPrevRawDist - rawSegmentDist) / dt
+                if vMps >= 0.0 && vMps <= 70.0 {
+                    naviInfoSmoothedSpeedMps = naviInfoSmoothedSpeedMps == 0.0
+                        ? vMps : naviInfoSmoothedSpeedMps * 0.5 + vMps * 0.5
+                    naviInfoSpeedMps = naviInfoSmoothedSpeedMps
+                    naviInfoSpeedAt = infoAt
+                }
+            }
+        }
+        naviInfoPrevStep = step
+        naviInfoPrevRawDist = rawSegmentDist
+        naviInfoPrevAt = infoAt
+
+        baseDist = rawSegmentDist
+        baseAt = infoAt
+        // mnLocation 断流时仍可用路段距离差车速；mnLocation 恢复后硬件 GPS / 其他更优来源会覆盖。
+        if Date().timeIntervalSince(lastLocAt) > 2.5,
+           Self.phoneRawGpsKmh() == nil,
+           let infoSpeedKmh = naviInfoDerivedSpeedKmh() {
+            let infoSpeedMps = Double(infoSpeedKmh) / 3.6
+            speedKmhNow = infoSpeedKmh; speedMps = infoSpeedMps
+            if uiSpeed != infoSpeedKmh { uiSpeed = infoSpeedKmh }
+            let msg = "#v,\(infoSpeedKmh)"
+            if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
+        }
+        pushNav(dir, max(0, Int((Double(rawSegmentDist) - speedMps * leadS()).rounded())), real: true)
         updateTexts(dir: dir, curRoad: n.currentRoadName ?? "", nextRoad: n.nextRoadName ?? "",
                     remainM: n.routeRemainDistance, remainS: n.routeRemainTime, lights: n.routeRemainTrafficLightCount)
         lightBase = nextLightDist(step: step, curLink: n.currentLinkIndex, stepRemain: n.segmentRemainDistance) ?? -1
         lightAt = Date()
         pushLight(lightBase)
+        pushElevated(n.currentRoadName ?? "")
         setRerouting(false)                             // 有新的导航信息 = 重新规划好了
         info = "图标 \(icon) → \(dir)（角度 \(curAngle.map(String.init) ?? "无")），还有 \(n.segmentRemainDistance) 米" +
             (lightBase >= 0 ? "，红绿灯 \(lightBase) 米" : "")
@@ -1116,17 +1374,80 @@ extension NaviBridge {
     // 位置和车速 → 圆屏车速、小地图位置
     @objc(driveManager:updateNaviLocation:)
     func mnLocation(_ m: AMapNaviDriveManager, location l: AMapNaviLocation?) {
-        guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else { return }     // 巡航时用手机定位（onCruiseLocation）
-        let kmh = max(0, l.speed)
+        // GPS 诊断：守卫挂掉说明回调链死了（定位不动/车速 0 的第一现场），必须留证据。
+        guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else {
+            gpsLog("❌丢帧 state=\(arrival.state) gen=\(arrival.generation) cruising=\(cruising) 有帧=\(l != nil) " + LocationService.shared.debugStatus)
+            return
+        }
+        // 车速取手机 GPS（含位移推速）；两者皆无效时再用高德坐标位移兜底，确保行驶中不卡 0。
+        // AMap speed < 0 = invalid，不能像 max(0, -1) 那样伪装成真实 0 km/h。
+        let naviKmh = l.speed >= 0 ? max(0, l.speed) : nil
+        var naviDerived: Int? = nil
+        if let c = l.coordinate {
+            let now = Date()
+            if let prev = lastNaviPos {
+                let dt = now.timeIntervalSince(prev.at)
+                if dt >= 0.7 && dt <= 12.0 {
+                    let d = Self.distM(prev.lat, prev.lng, Double(c.latitude), Double(c.longitude))
+                    // .200：位移阈值 2.0m 会把低速（<7km/h @1Hz）直接判 0，
+                    // 这里按采样间隔归一化阈值：位移只要超过采样间隔的合理噪声即可。
+                    naviDerived = d >= 2.0 ? min(300, Int((d / dt * 3.6).rounded())) : 0
+                    lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+                } else {
+                    // 窗口外（断流太久或间隔过短）：重置锚点，本帧不给推速
+                    lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+                    naviDerived = nil
+                }
+            } else {
+                lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+            }
+        }
+        // .200：速度取值链。多普勒(手机硬件) → 高德位移推速 → 手机位移推速 → 高德 l.speed。
+        // .167 的顺序是「高德 l.speed 在前」，但真机上 l.speed 恒为 0，.178 把手机推速挪到最后，
+        // 于是双路推速一失效就彻底归 0。现在把两路推速提到 l.speed 之前，并各自独立兜底。
+        let kmh: Int
+        if emulating {
+            kmh = naviKmh ?? 0
+        } else {
+            let a = Self.phoneRawGpsKmh()
+            let infoDerived = naviInfoDerivedSpeedKmh()
+            let b = naviDerived
+            let c2 = Self.phoneDerivedGpsKmh()
+            if let v = a ?? infoDerived ?? b ?? c2 ?? naviKmh {
+                kmh = v
+            } else {
+                kmh = 0                         // protocol has no unknown; fail safe, not speed=-1→0 conversion
+            }
+        }
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
+        // .200：heading 门槛不再和车速绑定。车速为 0（等红灯/多普勒失效）时高德 heading 依然可信，
+        // 旧写法要求 kmh>=3 才采纳，导致低速时朝向僵死在旧值，圆屏地图「定位不准」的观感由此而来。
+        let headingUsable = l.heading >= 0
+        if headingUsable {
+            lastGoodHeading = l.heading
+            cruiseHeading = l.heading
+        }
+        let effHeading = headingUsable ? l.heading : (lastGoodHeading ?? l.heading)
+        let coord = l.coordinate.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "nil"
+        // .160 坐标交叉校验：手机 WGS-84 转 GCJ-02 后与高德导航坐标对比，
+        // 偏差 >200m 说明其中一路定位源在漂（正常应 <50m）。
+        var cross = "高德↔手机=无手机坐标"
+        if let pc = LocationService.shared.location, let nc = l.coordinate {
+            let g = MapGeo.wgsToGcj(pc.coordinate.latitude, pc.coordinate.longitude)
+            let delta = Self.distM(Double(nc.latitude), Double(nc.longitude), g.lat, g.lng)
+            cross = String(format: "高德↔手机=%.0fm", delta)
+        }
+        gpsLog("naviSpd=\(naviKmh ?? -1) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(effHeading)) \(cross) | " + LocationService.shared.debugStatus)
+        lastLocAt = Date()
         if let c = l.coordinate {
             myLat = Double(c.latitude); myLng = Double(c.longitude)
+            phoneTrackPos = (myLat, myLng)
             if let p = tripPosition { let d = Self.distM(p.lat,p.lng,myLat,myLng); if d < 300 { tripMeters += d } }
             tripPosition = (myLat,myLng); tripMaxKmh = max(tripMaxKmh,kmh)
             ShareGuide.shared.onLocation(myLat, myLng)
-            MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: l.heading, kmh: kmh)
+            MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: effHeading, kmh: kmh)
         }
         let msg = "#v,\(kmh)"
         if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
@@ -1252,20 +1573,47 @@ extension NaviBridge {
         CrossImageSender.send(img)
     }
 
-    /// 疑似灯态回调。SDK 若真有这个 selector 才会被调到；没有就是死代码，不影响任何逻辑。
-    @objc(driveManager:updateTrafficLights:)
-    func mnTrafficLights(_ m: AMapNaviDriveManager, lights: NSArray?) {
-        guard let lights = lights, lights.count > 0 else { return }
-        let desc = lights.map { obj -> String in
-            let mirror = Mirror(reflecting: obj)
-            let fields = mirror.children.compactMap { child -> String? in
-                guard let label = child.label else { return nil }
-                return "\(label)=\(child.value)"
+    /// 真实灯态回调：SDK 二进制里的 selector 是 driveManager:updateSignalLights:，
+    /// 参数是 AMapNaviSignalLight 数组（不是之前猜的 updateTrafficLights）。
+    /// 最小验证：收到就把对象全部字段（KVC + Mirror）落盘并显示在调试卡，确认有没有倒计时。
+    @objc(driveManager:updateSignalLights:)
+    func mnSignalLights(_ m: AMapNaviDriveManager, lights: NSArray?) {
+        let ts = DateFormatter(); ts.dateFormat = "HH:mm:ss"
+        let count = lights?.count ?? 0
+        var lines: [String] = ["[\(ts.string(from: Date()))] callback count=\(count)"]
+        if let lights = lights {
+            for (idx, obj) in lights.enumerated() {
+                var fields: [String] = []
+                // KVC 优先：OC 属性（countDown/lightStatus/remainTime 等）走这里
+                let mirror = Mirror(reflecting: obj)
+                let names = mirror.children.compactMap { $0.label } + ["countDown", "lightStatus", "remainTime",
+                    "status", "lightType", "distance", "dist", "remainDistance", "trafficLightStatus",
+                    "signalStatus", "countdown", "roadName", "id", "lightId"]
+                for name in Array(Set(names)).sorted() {
+                    var val: Any?
+                    if let v = mirror.children.first(where: { $0.label == name })?.value { val = v }
+                    else { val = (obj as AnyObject).value(forKey: name) }
+                    if let v = val { fields.append("\(name)=\(v)") }
+                }
+                lines.append("  [\(idx)] \(type(of: obj)): \(fields.joined(separator: ","))")
             }
-            return fields.isEmpty ? String(describing: type(of: obj)) : fields.joined(separator: ",")
-        }.joined(separator: " / ")
-        crossDebug = "灯态 " + desc
-        print("[TrafficLight] " + desc)
+        }
+        let text = lines.joined(separator: "\n")
+        crossDebug = "灯态 \(count)条 " + (lines.dropFirst().first ?? "")
+        print("[SignalLight] " + text)
+        appendSignalProbe(text)
+    }
+
+    /// 追加写 signal-probe.txt（观测回调时间序列；失败不影响导航）
+    private func appendSignalProbe(_ text: String) {
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        let f = base.appendingPathComponent("signal-probe.txt")
+        let stamp = "--- \(text) ---\n"
+        if let old = try? String(contentsOf: f, encoding: .utf8) {
+            try? (old + stamp).write(to: f, atomically: true, encoding: .utf8)
+        } else {
+            try? stamp.write(to: f, atomically: true, encoding: .utf8)
+        }
     }
 
     private static func hasAlpha(_ image: UIImage) -> Bool {
@@ -1314,10 +1662,27 @@ extension NaviBridge {
         }
         if let proto = objc_getProtocol("AMapNaviDriveDataRepresentable") {
             for sel in ["driveManager:updateTrafficLights:", "driveManager:updateTrafficLight:",
-                        "driveManager:updateSignalLights:"] {
+                        "driveManager:updateSignalLights:", "driveManager:updateSignalLight:"] {
                 let opt = protocol_getMethodDescription(proto, NSSelectorFromString(sel), false, true).name != nil
                 let req = protocol_getMethodDescription(proto, NSSelectorFromString(sel), true, true).name != nil
                 out.append("\(sel)(\(opt ? "opt存在" : "opt无")/\(req ? "req存在" : "req无"))")
+            }
+            // 列全协议里含 light/signal 的方法，避免猜错 selector
+            var mc: UInt32 = 0
+            if let reqs = protocol_copyMethodDescriptionList(proto, true, true, &mc) {
+                for i in 0..<Int(mc) {
+                    guard let sel = reqs[i].name else { continue }
+                    let n = String(cString: sel_getName(sel))
+                    if n.lowercased().contains("light") || n.lowercased().contains("signal") { out.append("req:" + n) }
+                }
+            }
+            mc = 0
+            if let opts = protocol_copyMethodDescriptionList(proto, false, true, &mc) {
+                for i in 0..<Int(mc) {
+                    guard let sel = opts[i].name else { continue }
+                    let n = String(cString: sel_getName(sel))
+                    if n.lowercased().contains("light") || n.lowercased().contains("signal") { out.append("opt:" + n) }
+                }
             }
         }
         apiProbe = out.joined(separator: " | ")
@@ -1326,4 +1691,219 @@ extension NaviBridge {
             try? apiProbe.data(using: .utf8)?.write(to: base.appendingPathComponent("signal-probe.txt"))
         }
     }
+}
+
+
+// MARK: - Apple Watch 联动
+
+/// 手机侧只做搬运：导航状态每秒一帧推进手表，箭头与震动都在表上本地跑。
+/// 用 applicationContext 而不是 sendMessage —— 手机锁屏/后台时也能送达，
+/// 手表错过中间帧也总能拿到最新一帧。
+final class WatchNavBridge: NSObject, WCSessionDelegate {
+    static let shared = WatchNavBridge()
+
+    private var session: WCSession?
+    private var lastAt = Date.distantPast
+    private var lastKey = ""
+    /// 上一次发出的完整载荷：胎压单独推送时要在它基础上合并，避免把导航字段冲掉
+    /// （updateApplicationContext 是全量覆盖语义）。
+    private var lastPayload: [String: Any] = ["state": "idle"]
+    private var tpTimer: Timer?
+    private var lastTpKey = ""
+    // 0.16.2.167：手表退回表盘/未在前台时的本地通知镜像兜底（手机锁屏时由 watchOS 自动震动+亮屏）
+    private var notifAuthRequested = false
+    private var lastNotifiedSeg = -1
+    private var tpLowNotified = false
+
+    func start() {
+        guard session == nil, WCSession.isSupported() else {
+            diag("start skipped: session=\(session != nil) supported=\(WCSession.isSupported())")
+            return
+        }
+        let s = WCSession.default
+        s.delegate = self
+        s.activate()
+        session = s
+        startTpTimer()
+        startDiagTimer()
+        // 腾讯读秒桥的日志走同一条 watch_diag.log 链路
+        NaviDiag.append = { [weak self] in self?.diag($0) }
+    }
+
+    // MARK: 诊断日志（写 Documents/watch_diag.log + NSLog）
+    private var diagTimer: Timer?
+    private var diagCount = 0
+
+    private func diag(_ s: String) {
+        let line = "\(Date()) \(s)"
+        NSLog("MotoNavWC \(s)")
+        if let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let url = dir.appendingPathComponent("watch_diag.log")
+            if let fh = FileHandle(forWritingAtPath: url.path) {
+                fh.seekToEndOfFile()
+                fh.write((line + "\n").data(using: .utf8)!)
+                fh.closeFile()
+            } else {
+                try? (line + "\n").data(using: .utf8)?.write(to: url)
+            }
+        }
+    }
+
+    private func snap(_ s: WCSession?) -> String {
+        guard let s = s else { return "session=nil" }
+        return "state=\(s.activationState.rawValue) paired=\(s.isPaired) installed=\(s.isWatchAppInstalled) reachable=\(s.isReachable)"
+    }
+
+    /// 启动后 5 分钟内每 10s 记录一次会话快照，观察配对/安装状态变化。
+    private func startDiagTimer() {
+        guard diagTimer == nil else { return }
+        diagTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.diagCount += 1
+            self.diag("heartbeat#\(self.diagCount) \(self.snap(self.session))")
+            if self.diagCount >= 30 { self.diagTimer?.invalidate(); self.diagTimer = nil }
+        }
+    }
+
+    private func requestNotifAuthIfNeeded() {
+        guard !notifAuthRequested else { return }
+        notifAuthRequested = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func mirrorTurnNotificationIfNeeded(dir: String, dist: Int, road: String, seg: Int, state: String, reachable: Bool) {
+        let center = UNUserNotificationCenter.current()
+        if state != "nav" {
+            lastNotifiedSeg = -1
+            center.removeDeliveredNotifications(withIdentifiers: ["motonav.watch.turn"])
+            return
+        }
+        requestNotifAuthIfNeeded()
+        if seg != lastNotifiedSeg {
+            center.removeDeliveredNotifications(withIdentifiers: ["motonav.watch.turn"])
+        }
+        // 手表 App 已在前台/HealthKit 常驻可达时，由手表本地精准左右转震动，不重复发通知。
+        guard !reachable else { return }
+        guard dir != "S", dist >= 0, dist <= 160, seg != lastNotifiedSeg else { return }
+        lastNotifiedSeg = seg
+
+        let dirName: String
+        switch dir {
+        case "L": dirName = "左转"
+        case "R": dirName = "右转"
+        case "SL": dirName = "左前方"
+        case "SR": dirName = "右前方"
+        case "U": dirName = "掉头"
+        case "A": dirName = "即将到达"
+        default: dirName = "直行"
+        }
+        let content = UNMutableNotificationContent()
+        let distText = dist >= 1000 ? String(format: "%.1fkm", Double(dist) / 1000.0) : "\(max(10, (dist / 10) * 10))米"
+        content.title = "\(dirName) · \(distText)"
+        content.body = road.isEmpty ? "前方路口注意转向" : road
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "motonav.watch.turn", content: content, trigger: nil)
+        center.add(req, withCompletionHandler: nil)
+    }
+
+    private func mirrorTpLowNotificationIfNeeded(reachable: Bool) {
+        let t = TpmsManager.shared
+        let age = t.lastAdvAt.map { Int(Date().timeIntervalSince($0)) } ?? -1
+        let fresh = age >= 0 && age < 300
+        let lowKpa = t.lowKpa
+        let fLow = fresh && lowKpa > 0 && (t.front?.kpa ?? 0) > 0 && (t.front?.kpa ?? 0) < lowKpa
+        let rLow = fresh && lowKpa > 0 && (t.rear?.kpa ?? 0) > 0 && (t.rear?.kpa ?? 0) < lowKpa
+        let isLow = fLow || rLow
+        let center = UNUserNotificationCenter.current()
+        guard isLow else {
+            if tpLowNotified {
+                tpLowNotified = false
+                center.removeDeliveredNotifications(withIdentifiers: ["motonav.watch.tpms"])
+            }
+            return
+        }
+        guard !reachable, !tpLowNotified else { return }
+        requestNotifAuthIfNeeded()
+        tpLowNotified = true
+        let fStr = (t.front?.kpa ?? 0) > 0 ? String(format: "%.1f", Double(t.front!.kpa) / 100.0) : "--"
+        let rStr = (t.rear?.kpa ?? 0) > 0 ? String(format: "%.1f", Double(t.rear!.kpa) / 100.0) : "--"
+        let content = UNMutableNotificationContent()
+        content.title = "⚠ 胎压异常"
+        content.body = "前/后轮 \(fStr) / \(rStr) bar，请安全停车检查"
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "motonav.watch.tpms", content: content, trigger: nil)
+        center.add(req, withCompletionHandler: nil)
+    }
+
+    /// 胎压不是导航事件，导航中拿帧顺带发；停车待机时靠这个 30s 轮询补发。
+    private func startTpTimer() {
+        guard tpTimer == nil else { return }
+        tpTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.pushTpmsIfNeeded()
+        }
+    }
+
+    /// 前/后轮读数：kPa、温度、低压阈值、数据年龄（秒，-1 = 从没收到）。
+    private func tpFields() -> [String: Any] {
+        let t = TpmsManager.shared
+        let age = t.lastAdvAt.map { max(0, Int(Date().timeIntervalSince($0))) } ?? -1
+        return ["tpF": t.front?.kpa ?? -1,
+                "tpR": t.rear?.kpa ?? -1,
+                "tpTF": t.front?.tempC ?? -99,
+                "tpTR": t.rear?.tempC ?? -99,
+                "tpLow": t.lowKpa,
+                "tpAge": age]
+    }
+
+    /// 待机/导航都跑：读数变了、或从「新鲜」跨到「过期」才真发，避免 30s 无谓唤醒手表。
+    private func pushTpmsIfNeeded() {
+        guard let s = session, s.activationState == .activated, s.isPaired else {
+            diag("tp push blocked \(snap(session))")
+            return
+        }
+        let f = tpFields()
+        let fresh = (f["tpAge"] as? Int ?? -1)
+        let key = "\(f["tpF"] ?? -1)|\(f["tpR"] ?? -1)|\(fresh < 0 ? "none" : (fresh < 60 ? "ok" : "stale"))"
+        guard key != lastTpKey else { return }
+        lastTpKey = key
+        var payload = lastPayload
+        payload.merge(f) { _, new in new }
+        lastPayload = payload
+        do { try s.updateApplicationContext(payload); diag("tp push ok \(snap(s))") }
+        catch { diag("tp push err \(error) \(snap(s))") }
+    }
+
+    func push(dir: String, dist: Int, road: String, seg: Int, state: String,
+              angle: Int = 0, remainM: Int = 0, eta: Int = 0, speed: Int = 0, lights: Int = 0,
+              lcState: Int = -99, lcSec: Int = -1, lcDist: Int = -1,
+              force: Bool = false) {
+        if session == nil { start() }
+        guard let s = session, s.activationState == .activated, s.isPaired else {
+            diag("nav push blocked \(snap(session))")
+            return
+        }
+        let now = Date()
+        let key = "\(state)|\(dir)|\(seg)|\(lcState)|\(lcSec)"
+        // 一秒一帧；换方向、换路口、进出导航、读秒跳变立即发
+        guard force || key != lastKey || now.timeIntervalSince(lastAt) >= 1.0 else { return }
+        lastAt = now
+        lastKey = key
+        var payload: [String: Any] = ["state": state, "dir": dir, "dist": dist, "road": road, "seg": seg,
+                                      "angle": angle, "remainM": remainM, "eta": eta,
+                                      "speed": speed, "lights": lights,
+                                      "lc": lcState, "lcSec": lcSec, "lcDist": lcDist]
+        payload.merge(tpFields()) { _, new in new }
+        lastPayload = payload
+        lastTpKey = ""     // 导航帧已经把胎压带上了，下一次轮询重新判断
+        do { try s.updateApplicationContext(payload); diag("nav push ok state=\(state) \(snap(s))") }
+        catch { diag("nav push err \(error) \(snap(s))") }
+        mirrorTurnNotificationIfNeeded(dir: dir, dist: dist, road: road, seg: seg, state: state, reachable: s.isReachable)
+        mirrorTpLowNotificationIfNeeded(reachable: s.isReachable)
+    }
+
+    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        diag("activation state=\(activationState.rawValue) err=\(error?.localizedDescription ?? "nil") \(snap(session))")
+    }
+    func sessionDidBecomeInactive(_ session: WCSession) {}
+    func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 }

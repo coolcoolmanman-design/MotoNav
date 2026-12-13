@@ -10,6 +10,7 @@ final class CoverBridge {
     static let shared = CoverBridge()
     private let cache = NSCache<NSString, UIImage>()
     private var lastKey = ""
+    private var lastCFNKey = ""            // FO-225g：已发过 #CFN 的曲目，避免重连/补发时重复起滑
     private var lastPushedArt = false
     private var lastPacket: Data?
     private var seq = 0
@@ -24,10 +25,19 @@ final class CoverBridge {
             return
         }
         let key = title + "|" + artist
+        // FO-225g：主题 7 自动跳下一首时，先发 #CFN 让圆屏卡组滑一下。仅在真实切歌
+        // （key 与上一次不同）且当前是封面流、且 BLE 已就绪时发一次，避免重连/补发重复触发。
+        if key != lastCFNKey, Settings.shared.musicStyle == 7, BleLink.shared.isReady {
+            BleLink.shared.send("#CFN")
+            lastCFNKey = key
+        }
         let local = cachedOrLocal(key: key, item: item, title: title, artist: artist)
         // 去重键带上"本地封面是否可用"：封面比文本晚到时仍能补发（对齐 Android CoverBridge）。
         let dedupe = key + "|" + (local != nil ? "1" : "0")
         if let img = local {
+            // FO-225c：即使歌曲未变（BLE 重连 / 定时刷新命中去重），也要让队列桥有机会
+            // 把 type 12 补发出去；桥内部按 key 去重，不会反复发包。
+            CoverQueueBridge.shared.accept(image: img, key: key)
             if dedupe == lastKey, lastPushedArt { return }
             lastKey = dedupe
             fetchingKey = nil
@@ -48,13 +58,13 @@ final class CoverBridge {
     }
 
     func reset() {
-        lastKey = ""; lastPushedArt = false; lastPacket = nil
+        lastKey = ""; lastCFNKey = ""; lastPushedArt = false; lastPacket = nil
         fetchingKey = nil; fetchGeneration += 1
     }
 
     private func clearOnScreen() {
         if lastKey == "clear", !lastPushedArt { return }
-        lastKey = "clear"; lastPushedArt = false; lastPacket = nil
+        lastKey = "clear"; lastCFNKey = ""; lastPushedArt = false; lastPacket = nil
         fetchingKey = nil; fetchGeneration += 1
         send(CoverPacket.clear())
     }
@@ -155,6 +165,8 @@ final class CoverBridge {
         lastPushedArt = true
         lastPacket = packet
         send(packet)
+        // FO-225b：主题 7 的 3 张真封面队列（bulk type 12），切歌即增量刷新
+        CoverQueueBridge.shared.accept(image: image, key: trackKey)
     }
 
     private func send(_ data: Data) {

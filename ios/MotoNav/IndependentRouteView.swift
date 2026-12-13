@@ -7,6 +7,9 @@ enum IndependentMode: String, CaseIterable, Identifiable {
 }
 
 final class IndependentPlanner: ObservableObject {
+    /// 0.16.2.182：首页选中海外地址后跳转本页面时预填的起终点（本机内存，消费一次即清）
+    struct Pending { let start: MotorPoint?; let end: MotorPoint }
+    static var pending: Pending?
     @Published var start: MotorPoint?
     @Published var end: MotorPoint?
     @Published var vias: [MotorPoint]=[]
@@ -19,12 +22,20 @@ final class IndependentPlanner: ObservableObject {
     func invalidate() { generation=UUID();task?.cancel();task=nil;routes=[];selected=0;busy=false }
     func plan(_ mode: IndependentMode) {
         guard !WebMotorSession.shared.running,!NaviBridge.shared.navigating,!NaviBridge.shared.cruising else { message="请先结束当前导航或巡航";return }
-        guard !Settings.shared.keysMissing else { message="请先在地图 Key 页面填写自己的高德 iOS Key";return }
+        let overseas = Settings.shared.overseasNav
+        // 国外导航：Apple 免 key；Google 只查自己的 key；国内链路仍要求高德 key（原逻辑不动）。
+        if !overseas {
+            guard !Settings.shared.keysMissing else { message="请先在地图 Key 页面填写自己的高德 iOS Key";return }
+        } else if Settings.shared.overseasProvider == .google && Settings.shared.googleKeyInUse.isEmpty {
+            message="请先在 Key 设置页填写 Google Maps API Key";return
+        }
         let origin: MotorPoint
         if let start=start { origin=start }
         else {
             guard let fix=LocationService.shared.location,fix.horizontalAccuracy>=0,fix.horizontalAccuracy<=100,abs(fix.timestamp.timeIntervalSinceNow)<15 else { message="当前位置尚未就绪，请等待定位或手动选择起点";LocationService.shared.start();return }
-            let g=MapGeo.wgsToGcj(fix.coordinate.latitude,fix.coordinate.longitude)
+            // 国外源用 WGS-84 直通；国内维持 wgs→gcj（原逻辑一行不动）。
+            let g = overseas ? (lat: fix.coordinate.latitude, lng: fix.coordinate.longitude)
+                             : MapGeo.wgsToGcj(fix.coordinate.latitude,fix.coordinate.longitude)
             origin=MotorPoint(lat:g.lat,lng:g.lng,name:"我的位置")
         }
         guard let end=end else { message="请选择目的地";return }
@@ -67,7 +78,7 @@ struct PlacePickerView: View {
                     }
                 }
                 if search.results.isEmpty && query.isEmpty {
-                    ForEach(History.shared.places) { p in
+                    ForEach(History.shared.placesOV) { p in
                         Button(p.name){choose(MotorPoint(lat:p.lat,lng:p.lng,name:p.name));dismiss()}
                     }
                 }
@@ -94,6 +105,7 @@ struct MotorLoginView: View {
 struct IndependentPlannerView: View {
     @StateObject private var model=IndependentPlanner()
     @ObservedObject var guide=WebMotorSession.shared
+    @ObservedObject var settings=Settings.shared
     @State private var mode: IndependentMode
     @State private var pick: Int? // 0 origin, 1 destination, 2 via
     @State private var login=false
@@ -134,7 +146,13 @@ struct IndependentPlannerView: View {
                     if !model.message.isEmpty {Text(model.message).font(.footnote).foregroundColor(ContentView.sub)}
                     if mode == .motorcycle {GlassChip(title: "高德登录／验证", icon: "person.badge.key", tint: ContentView.cyan, compact: true){login=true}}
                     if let route=model.routes.indices.contains(model.selected) ? model.routes[model.selected] : nil {
-                        MotorMap(route:route,position:nil,overview:true).frame(height:260).clipShape(RoundedRectangle(cornerRadius:18))
+                        Group {
+                            if settings.overseasNav {
+                                OverseasMotorMap(route:route,position:nil,overview:true)
+                            } else {
+                                MotorMap(route:route,position:nil,overview:true)
+                            }
+                        }.frame(height:260).clipShape(RoundedRectangle(cornerRadius:18))
                         ForEach(Array(model.routes.enumerated()),id:\.offset){i,r in
                             Button{model.selected=i}label:{
                                 HStack{
@@ -163,6 +181,15 @@ struct IndependentPlannerView: View {
         .sheet(isPresented:$login){MotorLoginView(page:nil)}
         .onAppear{
             guard !loaded else{return};loaded=true
+            // 0.16.2.182：首页选中海外地址跳转而来——用预填起终点自动规划（国外源走 Apple/Google 算路）
+            if let pending=IndependentPlanner.pending {
+                IndependentPlanner.pending=nil
+                model.start=pending.start;model.end=pending.end
+                // 国外不考虑摩托：国外源下 motorcycle 也走机动车算路（IndependentPlanner.plan 内按 overseas 分流）
+                // start 允许为 nil（用户没设起点）——plan 内部会自动用当前定位；只校验目的地有效即可。
+                if pending.end.lat.isFinite,pending.end.lng.isFinite { model.plan(mode) }
+                return
+            }
             if let route=guide.route,route.request.bicycle == (mode == .bicycle),!guide.running {
                 model.start=route.request.start;model.end=route.request.end;model.vias=route.request.vias;model.routes=[route]
             }
@@ -188,14 +215,30 @@ struct IndependentNavigationView: View {
     var body: some View {
         ZStack(alignment:.top){
             if let route=guide.route {
-                MotorMap(
-                    route: route,
-                    position: guide.position,
-                    overview: guide.overview,
-                    heading: guide.headingDegrees,
-                    follow: follow && !guide.overview,
-                    onUserCameraChange: { userBrokeFollow() }
-                ).ignoresSafeArea()
+                Group {
+                    if settings.overseasNav {
+                        // 高德没有海外底图：国外导航手机端改用系统 MapKit。
+                        // 0.16.2.186：Apple Maps 风格（蓝色路线 + 3D 跟车视角）
+                        OverseasMotorMap(
+                            route: route,
+                            position: guide.position,
+                            overview: guide.overview,
+                            heading: guide.headingDegrees,
+                            follow: follow && !guide.overview,
+                            onUserCameraChange: { userBrokeFollow() },
+                            appleStyle: true
+                        )
+                    } else {
+                        MotorMap(
+                            route: route,
+                            position: guide.position,
+                            overview: guide.overview,
+                            heading: guide.headingDegrees,
+                            follow: follow && !guide.overview,
+                            onUserCameraChange: { userBrokeFollow() }
+                        )
+                    }
+                }.ignoresSafeArea()
             }
             VStack(spacing:12){
                 HStack(alignment:.center,spacing:18){
@@ -206,6 +249,16 @@ struct IndependentNavigationView: View {
                         Text(guide.status).font(.caption).foregroundColor(ContentView.sub)
                     };Spacer(minLength:0)
                 }.padding(18).liquidGlass(RoundedRectangle(cornerRadius: 24))
+                // 0.16.2.186：海外态「之后」下一转向预告条（Apple Maps 风格；国内态不显示）
+                if settings.overseasNav, !guide.nextInstruction.isEmpty, !guide.overview {
+                    HStack(spacing:8){
+                        Text("之后").font(.caption.weight(.semibold)).foregroundColor(AppTheme.text)
+                        Text("\(NaviBridge.distText(guide.nextTurnMetres))后 · \(guide.nextInstruction)").font(.caption)
+                            .foregroundColor(ContentView.sub).lineLimit(1)
+                        Spacer(minLength:0)
+                    }.padding(.horizontal,14).padding(.vertical,8)
+                        .liquidGlass(RoundedRectangle(cornerRadius: 14))
+                }
                 Spacer()
                 VStack(spacing:12){
                     HStack{
@@ -214,6 +267,16 @@ struct IndependentNavigationView: View {
                         VStack(alignment:.trailing){Text("剩余 \(NaviBridge.distText(guide.remaining))").bold();Text("约 \(NaviBridge.durText(guide.remainingSeconds))").font(.caption)}
                     }
                     if !metadata.status.isEmpty {Text(metadata.status).font(.caption2).foregroundColor(ContentView.sub)}
+                    // 0.16.2.186：海外态 ETA 行（到达时刻 + 数据源徽标）
+                    if settings.overseasNav {
+                        let etaText: String = {
+                            let fm = DateFormatter()
+                            fm.dateFormat = "HH:mm"
+                            return fm.string(from: Date().addingTimeInterval(TimeInterval(guide.remainingSeconds)))
+                        }()
+                        Text("预计 \(etaText) 到达 · 数据源 \(settings.overseasProvider == .google ? "Google" : "Apple")")
+                            .font(.caption2).foregroundColor(ContentView.sub)
+                    }
                     HStack(spacing:10){
                         GlassChip(title: guide.overview ? "回到跟随" : "看全程", icon: guide.overview ? "location.fill" : "map", tint: ContentView.cyan, foreground: ContentView.cyan, compact: true, frosted: true){
                             guide.overview.toggle()

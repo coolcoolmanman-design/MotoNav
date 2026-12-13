@@ -8,10 +8,20 @@ final class Settings: ObservableObject {
     private let ud = UserDefaults.standard
 
     /// 风格编号（和固件一样）；列表顺序
-    static let themeOrder = [1, 0, 5, 11, 10]
+    static let themeOrder = [1, 14, 15, 16, 17, 18, 0, 5, 11, 10, 12, 13]   // musicA.185：新增 18「晨昏双景」
+    /// 这些样式下固件不叠路口放大图，App 直接跳过编码/传输，省 BLE 带宽。
+    /// musicA.135：矢量3D鸟瞰(15) 已恢复路口放大图，移出本集合。
+    static let crossHiddenThemes: Set<Int> = [12, 13]
     static func themeName(_ t: Int) -> String {
         switch t {
         case 11: return "龙珠雷达"
+        case 12: return "大字转向"
+        case 13: return "矢量简图"
+        case 14: return "GTA6"
+        case 15: return "矢量3D鸟瞰"
+        case 16: return "昼夜通透"
+        case 17: return "VICE 通透"
+        case 18: return "晨昏双景"
         case 0: return "原版"; case 2: return "GTA5"; case 3: return "赛博霓虹"; case 4: return "复古纸地图"
         case 5: return "极简黑白"; case 6: return "蓝图"; case 7: return "掌机像素"; case 8: return "雷达"
         case 9: return "寻宝罗盘"; case 10: return "卫星图"; default: return "罪恶都市"
@@ -21,7 +31,13 @@ final class Settings: ObservableObject {
     static func themeDesc(_ t: Int) -> String {
         switch t {
         case 11: return "绿色雷达、路线与目标；不下载底图"
-        case 0: return "高德默认底图与标注，按圆屏16色传输"
+        case 12: return "无底图大字排版：超大转向与距离，晴空蓝日间 / 深蓝琥珀夜间；路口图与车道自动隐藏，不下载底图"
+        case 13: return "倾斜矢量简图 + GTA HUD：粉虚线路线、白三角、粉目的地青准星；不下载栅格底图"
+        case 14: return "Leonida 色板（青水/深绿园/白路/粉虚线），采集与轮廓同罪恶都市"
+        case 15: return "Tilt3D 栅格透视鸟瞰 + 楼块拉伸；浅灰白地 / 导航蓝路线；路口放大图已恢复（musicA.136+ 固定均衡密楼）"
+        case 16: return "Tilt3D 透视鸟瞰 + 青蓝通透地图：深色渐变顶遮罩、白字软投影、金色路线、蓝色车标；日夜自动随光而变"
+        case 17: return "GTA6 VICE 配色 + 昼夜通透布局：粉红导航线、薄荷倒计弧、深紫霓虹底图；功能与样式 16 一致"
+        case 18: return "m04 语义帧：高德斜俯视真 3D 建筑，楼顶/侧墙明暗分层，昼夜两套查色；需配套 musicA.185+ 固件"
         case 2: return "深色地面、浅色道路、紫色路线"
         case 3: return "黑底青色道路、品红路线，夜里最酷"
         case 4: return "米黄纸色，白天太阳下最清楚；夜间配色时自动换成霓虹"
@@ -31,12 +47,13 @@ final class Settings: ObservableObject {
         case 8: return "墨绿单色 + 转动的扫描线和距离圈"
         case 9: return "六边形网格、罗盘刻度、目的地菱形脉冲"
         case 10: return "天地图卫星照片（img_w 瓦片，16 色 + 调色板；要填天地图 key）"
+        case 0: return "高德默认底图与标注，按圆屏16色传输"
         default: return "暖沙色街区、粉紫路线（默认）"
         }
     }
 
-    // IDs 对齐 BootAnimation.h：17 塞尔达 / 18 GTA VI / 19 关闭
-    static let bootBrands = ["MotoNav 默认", "本田 Honda", "雅马哈 Yamaha", "铃木 Suzuki", "川崎 Kawasaki", "宝马 BMW", "杜卡迪 Ducati", "KTM", "凯旋 Triumph", "哈雷 Harley-Davidson", "阿普利亚 Aprilia", "春风 CFMOTO", "钱江 QJMOTOR", "无极 VOGE", "升仕 ZONTES", "贝纳利 Benelli", "皇家恩菲尔德 Royal Enfield", "塞尔达40周年特别版", "GTA VI", "关闭开机动画"]
+    // IDs 对齐 BootAnimation.h：17 塞尔达 / 18 GTA VI / 19 申花 / 20 关闭
+    static let bootBrands = ["MotoNav 默认", "本田 Honda", "雅马哈 Yamaha", "铃木 Suzuki", "川崎 Kawasaki", "宝马 BMW", "杜卡迪 Ducati", "KTM", "凯旋 Triumph", "哈雷 Harley-Davidson", "阿普利亚 Aprilia", "春风 CFMOTO", "钱江 QJMOTOR", "无极 VOGE", "升仕 ZONTES", "贝纳利 Benelli", "皇家恩菲尔德 Royal Enfield", "塞尔达40周年特别版", "GTA VI", "申花", "关闭开机动画"]
     @Published var bootBrand = UserDefaults.standard.integer(forKey: "boot_brand") {
         didSet { ud.set(bootBrand, forKey: "boot_brand"); syncBootBrand() }
     }
@@ -133,20 +150,41 @@ final class Settings: ObservableObject {
     static let topFuncNames = ["时间", "隐藏"]
     static let topFuncValues = [0, 5]
     static let centerFuncNames = ["动画", "时间", "全屏指针表盘", "隐藏"]
-    static let clockStyleNames = ["现有像素数字", "石英极简大数字", "G-Shock 七段电子", "潮流纵向排列",
-                                  "LED 点阵", "石英三针", "包豪斯几何", "月相机械", "数字指针混合"]
-    static let fullFaceModes = ["A 纯净", "B 外环"]
+    // fix4：中央槽=时间 只用 0..5（6 款数字）；全屏指针表盘 用 6..8（3 款指针）。
+    static let clockStyleNames = ["立体银白大数字", "荧光七段", "线框纵向", "LED 点阵",
+                                  "斜体粗体 + 蓝线", "潮流纵向双色",
+                                  "石英三针", "运动三针", "罗马时标"]
+    /// fix4：新固件的 FC3 回执带 schema=2；收到后按新语义做一次样式重置（只做一次）。
+    static let clockSchemaKey = "clock_schema2_migrated"
+    // musicA.58：C Infograph（烘焙四弧底图 + 固件叠针/数据）
+    static let fullFaceModes = ["A 纯净", "B 外环", "C Infograph"]
     @Published var topFunc = UserDefaults.standard.integer(forKey: "fc3_top") {
         didSet { ud.set(topFunc, forKey: "fc3_top"); syncFaceCfg(); syncSlotModes() }
     }
     @Published var centerFunc = UserDefaults.standard.integer(forKey: "fc3_ctr") {
-        didSet { ud.set(centerFunc, forKey: "fc3_ctr"); syncFaceCfg(); syncSlotModes() }
+        didSet {
+            ud.set(centerFunc, forKey: "fc3_ctr")
+            // FO-203：切出全屏指针（含 Infograph）须清烘焙底图，禁止残影叠动画/时间
+            if oldValue == 2 && centerFunc != 2 {
+                BackgroundBridge.shared.clearInfographBaseIfActive()
+            }
+            syncFaceCfg(); syncSlotModes()
+        }
     }
     @Published var clockStyle = UserDefaults.standard.integer(forKey: "fc3_sty") {
         didSet { ud.set(clockStyle, forKey: "fc3_sty"); syncSlotModes() }
     }
     @Published var fullFaceAB = UserDefaults.standard.integer(forKey: "fc3_ab") {
-        didSet { ud.set(fullFaceAB, forKey: "fc3_ab"); syncSlotModes() }
+        didSet {
+            ud.set(fullFaceAB, forKey: "fc3_ab")
+            if fullFaceAB == 2 {
+                BackgroundBridge.shared.applyInfographBase(push: true)
+            } else if oldValue == 2 {
+                // 离开 C Infograph（改 A/B）同样清底图
+                BackgroundBridge.shared.clearInfographBaseIfActive()
+            }
+            syncSlotModes()
+        }
     }
     @Published var slotModesStatus = "连接圆屏后自动同步"
     func syncSlotModes() {
@@ -158,11 +196,28 @@ final class Settings: ObservableObject {
         guard parts.count >= 5, let t = Int(parts[1]), t >= 0 else {
             slotModesStatus = "保存失败，请重试"; return
         }
+        // fix4：仅当固件回报 schema=2（新语义）且本 App 尚未迁移过，做一次性重置。
+        // 旧 st 5 是「石英三针」小盘、6..8 是其它盘；新语义 5 是数字、6..8 才是盘。
+        if parts.count >= 6, parts[5] == "2", !ud.bool(forKey: Settings.clockSchemaKey) {
+            ud.set(true, forKey: Settings.clockSchemaKey)
+            let old = clockStyle
+            if centerFunc == 2 {
+                clockStyle = (old >= 5 && old <= 8) ? min(8, max(6, old + 1)) : 6
+            } else if old > 5 {
+                clockStyle = 0
+            }
+            if clockStyle != old {
+                ud.set(clockStyle, forKey: "fc3_sty")
+                slotModesStatus = "已按新版表盘语义重置样式（\(old) → \(clockStyle)）"
+                syncFaceCfg()
+                return
+            }
+        }
         slotModesStatus = "已应用，立即生效"
     }
 
-    // MARK: 动态背景（musicA.40：始终深色；#BG 第四字段固定 0，不再昼夜自动）
-    static let dynBgNames = ["现有静态", "呼吸金纹", "流动极光", "星尘粒子", "斜向光扫", "同心涟漪"]
+    // MARK: 动态背景（musicA.40：辉光类始终深色；FO-220 起 6/7 夜/昼像素城；musicA.90：8 申花体育场）
+    static let dynBgNames = ["现有静态", "呼吸金纹", "流动极光", "星尘粒子", "斜向光扫", "同心涟漪", "像素夜景", "像素白天", "申花体育场"]
     static let dynBgSpeedNames = ["慢 ×1.0", "标准 ×1.8", "快 ×2.6"]
     static let dynBgSpeedValues = [10, 18, 26]
     @Published var dynBgOn = UserDefaults.standard.object(forKey: "bg_on") as? Bool ?? true {
@@ -190,8 +245,13 @@ final class Settings: ObservableObject {
         dynBgStatus = "已应用，立即生效"
     }
 
-    // MARK: 中央动画载具（musicA.17/46：#FV；0 塞尔达 1 像素摩托 2 自行车 3 GTA VI）
-    static let vehBrands = ["塞尔达×摩托", "像素小人×摩托", "小人×自行车", "GTA VI"]
+    // MARK: 中央动画载具（musicA.17/46/52/80：#FV；0 塞尔达 1 像素摩托 2 自行车(隐藏) 3 GTA VI 4 组合 5 申花）
+    // 稳定 id 对齐固件；UI 用 vehBrandChoices 隐藏「小人×自行车」。
+    static let vehBrands = ["塞尔达×摩托", "像素小人×摩托", "小人×自行车", "GTA VI", "组合", "申花"]
+    /// 可选样式（去掉 index 2 小人自行车；资源/固件 draw 可留）
+    static let vehBrandChoices: [(id: Int, title: String)] = [
+        (0, "塞尔达×摩托"), (1, "像素小人×摩托"), (3, "GTA VI"), (4, "组合"), (5, "申花")
+    ]
     @Published var vehId = UserDefaults.standard.integer(forKey: "veh_id") {
         didSet { ud.set(vehId, forKey: "veh_id"); syncVehicle() }
     }
@@ -202,6 +262,91 @@ final class Settings: ObservableObject {
     }
     func vehReply(_ id: Int) {
         vehStatus = id == vehId ? "已应用，立即生效" : "保存失败，请重新选择"
+    }
+
+    // MARK: 电量管理（musicA.50：#LP / #LPA / #PBO）
+    private var suppressLpEcho = false
+    @Published var lowPowerOn = UserDefaults.standard.bool(forKey: "lp_on") {
+        didSet {
+            ud.set(lowPowerOn, forKey: "lp_on")
+            if !suppressLpEcho { syncLowPower() }
+        }
+    }
+    @Published var lowPowerAuto = UserDefaults.standard.object(forKey: "lp_auto") as? Bool ?? true {
+        didSet {
+            ud.set(lowPowerAuto, forKey: "lp_auto")
+            if !suppressLpEcho { syncLowPowerAuto() }
+        }
+    }
+    @Published var pwrBatOffAllow = UserDefaults.standard.bool(forKey: "pwr_bat_off") {
+        didSet {
+            ud.set(pwrBatOffAllow, forKey: "pwr_bat_off")
+            if !suppressLpEcho { syncPwrBatOff() }
+        }
+    }
+    @Published var lowPowerStatus = "连接圆屏后自动同步"
+    @Published var pwrBatOffStatus = "连接圆屏后自动同步"
+    /// musicA.106：未插电闲置 5 分钟自动关机总开关，圆屏存 NVS，默认开
+    @Published var idleAutoOff = UserDefaults.standard.object(forKey: "idle_off") as? Bool ?? true {
+        didSet {
+            ud.set(idleAutoOff, forKey: "idle_off")
+            if !suppressLpEcho { syncIdleAutoOff() }
+        }
+    }
+    @Published var idleAutoOffStatus = "连接圆屏后自动同步"
+    func syncLowPower() {
+        lowPowerStatus = "等待圆屏确认"
+        BleLink.shared.send("#LP,\(lowPowerOn ? 1 : 0)")
+    }
+    func syncLowPowerAuto() {
+        BleLink.shared.send("#LPA,\(lowPowerAuto ? 1 : 0)")
+    }
+    func syncPwrBatOff() {
+        pwrBatOffStatus = "等待圆屏确认"
+        BleLink.shared.send("#PBO,\(pwrBatOffAllow ? 1 : 0)")
+    }
+    func syncIdleAutoOff() {
+        idleAutoOffStatus = "等待圆屏确认"
+        BleLink.shared.send("#IDLEOFF,\(idleAutoOff ? 1 : 0)")
+    }
+    func lowPowerReply(_ on: Int) {
+        if on < 0 { lowPowerStatus = "保存失败，请重试"; return }
+        let want = on != 0
+        if lowPowerOn != want {
+            suppressLpEcho = true
+            lowPowerOn = want
+            suppressLpEcho = false
+        }
+        lowPowerStatus = "已应用，立即生效"
+    }
+    func lowPowerAutoReply(_ on: Int) {
+        if on < 0 { return }
+        let want = on != 0
+        if lowPowerAuto != want {
+            suppressLpEcho = true
+            lowPowerAuto = want
+            suppressLpEcho = false
+        }
+    }
+    func pwrBatOffReply(_ on: Int) {
+        if on < 0 { pwrBatOffStatus = "保存失败，请重试"; return }
+        let want = on != 0
+        if pwrBatOffAllow != want {
+            suppressLpEcho = true
+            pwrBatOffAllow = want
+            suppressLpEcho = false
+        }
+        pwrBatOffStatus = "已应用，立即生效"
+    }
+    func idleAutoOffReply(_ on: Int) {
+        if on < 0 { idleAutoOffStatus = "保存失败，请重试"; return }
+        let want = on != 0
+        if idleAutoOff != want {
+            suppressLpEcho = true
+            idleAutoOff = want
+            suppressLpEcho = false
+        }
+        idleAutoOffStatus = "已应用，立即生效"
     }
 
     // MARK: 音乐封面旋转（v7.12.10 起；圆屏侧需支持 #RC 的固件）
@@ -218,8 +363,8 @@ final class Settings: ObservableObject {
     }
 
     // MARK: 音乐样式（musicA.38：#MS；圆屏设置 › 音乐控制，纯文字下拉，无缩略图）
-    static let musicStyleNames = ["原版·冷雾银", "封面轮播", "柔光立体", "歌词主导", "极简仪表"]
-    @Published var musicStyle = min(max(UserDefaults.standard.integer(forKey: "music_style"), 0), 4) {
+    static let musicStyleNames = ["原版·冷雾银", "封面轮播", "柔光立体", "歌词主导", "极简仪表", "全屏转动封面", "黑胶唱片", "封面流 Cover Flow"]
+    @Published var musicStyle = min(max(UserDefaults.standard.integer(forKey: "music_style"), 0), 7) {
         didSet { ud.set(musicStyle, forKey: "music_style"); syncMusicStyle() }
     }
     @Published var musicStyleStatus = "连接圆屏后自动同步"
@@ -227,22 +372,74 @@ final class Settings: ObservableObject {
         let id = min(max(musicStyle, 0), Self.musicStyleNames.count - 1)
         musicStyleStatus = "等待圆屏确认（需支持音乐样式固件）"
         BleLink.shared.send("#MS,\(id)")
+        if id == 7 { CoverQueueBridge.shared.resend() }   // FO-225b：切到封面流先补一份队列
     }
     /// 圆屏回执 MS,<id>（-1 = 保存失败）
     func musicStyleReply(_ id: Int) {
         musicStyleStatus = id == musicStyle ? "已应用，立即生效" : "保存失败，请重新选择"
     }
 
+    // MARK: 音乐封面风格化背景（ui.6：#MBG；纯文字下拉、无缩略图，与开机动画同款）
+    static let musicBgNames = ["关闭（原纯色氛围底）", "放大虚化", "色块马赛克", "双色海报"]
+    @Published var musicBgMode: Int = {
+        // 首次安装 / 升级后默认「放大虚化」；只有用户显式存过值才沿用。
+        let saved = UserDefaults.standard.object(forKey: "music_bg_mode") as? Int
+        return min(max(saved ?? 1, 0), 3)
+    }() {
+        didSet { ud.set(musicBgMode, forKey: "music_bg_mode"); syncMusicBg() }
+    }
+    @Published var musicBgStatus = "连接圆屏后自动同步"
+    func syncMusicBg() {
+        let m = min(max(musicBgMode, 0), Self.musicBgNames.count - 1)
+        musicBgStatus = "等待圆屏确认（需支持封面风格化背景固件）"
+        BleLink.shared.send("#MBG,\(m)")
+    }
+    /// 圆屏回执 MBG,<mode>（-1 = 保存失败）
+    func musicBgReply(_ m: Int) {
+        musicBgStatus = m == musicBgMode ? "已应用，立即生效" : "保存失败，请重新选择"
+    }
+
     @Published var theme: Int {
         didSet {
+            // 海外导航临时切样式时 didSet 被抑制，命令/复位由 applyOverseasDisplayTheme 统一补发。
+            guard !suppressThemeSync else { return }
             ud.set(theme, forKey: "map_theme")
             BleLink.shared.send(MapStyleTransfer.command(theme))
+            BleLink.shared.send(theme == 15 ? "#3D,1" : "#3D,0")   // musicA.134：鸟瞰开 Tilt3D
+            syncBuildingContinuity()
             // 卫星图和普通地图的数据不一样：切换时重新下载
             if oldValue != theme {
                 MapSampleReport.shared.failIfWaiting("风格已切换，请重新生成对照图。")
                 MapFeeder.shared.resetChunk()
             }
         }
+    }
+    /// 海外导航强制走栅格底图的固件样式：样式 0「原版」不用 M04 语义帧、useRaster=true。
+    /// 海外源（Google Static / Apple Snapshot）推的是 16 色 palette raster，固件按调色板查色显示真实配色。
+    static let overseasRasterTheme = 0
+    /// 进入海外前用户的真实样式；切回「国内导航」时恢复（只存内存，不写 UserDefaults）。
+    private var themeBeforeOverseas: Int?
+    /// 抑制 theme didSet 的持久化与命令下发，避免临时样式覆盖用户设置。
+    private var suppressThemeSync = false
+    /// 区域切换时同步「手机显示样式」与「固件底图管线」：
+    /// 海外态临时切到 raster 样式 0（禁掉高德 M04 语义帧，避免抓不到海外图 + PSRAM 被双缓冲吃爆导致空白），
+    /// 且对用户在圆屏里选的任何样式都生效；切回国内恢复原样式。
+    private func applyOverseasDisplayTheme() {
+        suppressThemeSync = true
+        if overseasNav {
+            if themeBeforeOverseas == nil { themeBeforeOverseas = theme }
+            if theme != Self.overseasRasterTheme { theme = Self.overseasRasterTheme }
+        } else if let orig = themeBeforeOverseas {
+            theme = orig
+            themeBeforeOverseas = nil
+        }
+        suppressThemeSync = false
+        // didSet 被抑制，这里补发固件命令并复位底图管线。
+        BleLink.shared.send(MapStyleTransfer.command(theme))
+        // 0.16.2.190：海外 3D 视角开关开时保留固件 T3D（原逻辑海外一律 #3D,0）
+        BleLink.shared.send(overseasRound3DEffective ? "#3D,1" : "#3D,0")
+        syncBuildingContinuity()
+        MapFeeder.shared.resetChunk()
     }
     // iOS v0.2 小地图
     @Published var mapOn: Bool {
@@ -256,17 +453,41 @@ final class Settings: ObservableObject {
     @Published var buildings: Bool = MapDefaults.buildings() {
         didSet { ud.set(buildings, forKey: "map_buildings"); MapFeeder.shared.resetChunk() }
     }
+    /// 0.16.2.137：让高德直接渲染带透视的 3D 鸟瞰底图（P3D，bulk type 13），
+    /// 固件只做「每行查表 + 横向拷贝」，不再逐像素挤楼块。只在样式 15/16 + 高德源下生效；
+    /// 默认关：一帧几十 KB，会占住蓝牙队列，只有真用 3D 样式时才值得开。
+    @Published var persp3D: Bool = false {   // P3D removed
+        didSet {
+            ud.set(persp3D, forKey: "map_persp3d")
+                 // 与瓦片（#m）独立
+        }
+    }
+    /// 地图来源：3 高德（默认）/ 1 天地图 vec_w；其它值启动时归一到高德。
     @Published private(set) var mapSource: Int { didSet { ud.set(mapSource, forKey: "map_src"); MapFeeder.shared.resetChunk() } }
+    func setMapSource(_ src: Int) {
+        let next = (src == MapFeeder.SRC_TDT) ? MapFeeder.SRC_TDT : MapFeeder.SRC_AMAP
+        guard next != mapSource else { return }
+        mapSource = next
+        syncBuildingContinuity()
+    }
     /// 走过的路线：1 变灰，2 擦除
     @Published var trail: Int { didSet { ud.set(trail, forKey: "map_trail"); BleLink.shared.send("#r,\(trail)") } }
     /// 清爽模式：小地图保留，去掉红绿灯、电子眼、安全提示、测速牌和行程信息
     @Published var clean: Bool { didSet { ud.set(clean, forKey: "clean_mode"); BleLink.shared.send(clean ? "#w,1" : "#w,0") } }
+    /// musicA.80：等红灯微远推（固件 #RZ；默认关；仅导航/巡航会话）
+    @Published var redlightZoom: Bool {
+        didSet { ud.set(redlightZoom, forKey: "rl_zoom"); BleLink.shared.send(redlightZoom ? "#RZ,1" : "#RZ,0") }
+    }
     /// 圆屏方向（度，0~359，顺时针）。iOS v0.5 起 360° 可调：发 "#R,最接近的90°档,角度"，
     /// 固件 v7.10.1 起解析第二项精确角度；旧固件只认第一项，转到最接近的 90°
     @Published var rotationDeg: Int { didSet { ud.set(rotationDeg, forKey: "screen_rot_deg"); sendRotation() } }
     var rotationMsg: String {
         let d = ((rotationDeg % 360) + 360) % 360
         return "#R,\(((d + 45) / 90) & 3),\(d)"
+    }
+    /// FO-260：圆屏根据板载 IMU 重力吸附四分向朝正；开时忽略手动圆盘，手动 #R 会关自适应。
+    @Published var autoRotate: Bool = UserDefaults.standard.object(forKey: "auto_rotate") as? Bool ?? false {
+        didSet { ud.set(autoRotate, forKey: "auto_rotate"); BleLink.shared.send("#AR,\(autoRotate ? 1 : 0)") }
     }
     private var rotTimer: Timer?
     private var rotLastSent = Date.distantPast
@@ -324,6 +545,10 @@ final class Settings: ObservableObject {
     @Published var saverOn = UserDefaults.standard.object(forKey: "saver_on") as? Bool ?? true {
         didSet { ud.set(saverOn, forKey: "saver_on"); BleLink.shared.send(saverOn ? "#SV,1" : "#SV,0") }
     }
+    /// musicA.182：屏保样式 0=机器人表情 1=赛博鱼缸（圆屏存 NVS "saverStyle"，默认表情）
+    @Published var saverStyle = UserDefaults.standard.object(forKey: "saver_style") as? Int ?? 0 {
+        didSet { ud.set(saverStyle, forKey: "saver_style"); BleLink.shared.send("#SVS,\(saverStyle)") }
+    }
     // musicA.26 路口放大图：导航时高德推到手机的路口图，按昼夜配色处理后发到圆屏浮窗显示
     @Published var crossOn = UserDefaults.standard.object(forKey: "cross_on") as? Bool ?? true {
         didSet {
@@ -341,14 +566,49 @@ final class Settings: ObservableObject {
     /// 高德 key（iOS 平台，绑定这个 App 的 Bundle ID）：填好后 applyAmapKey() 马上交给高德
     @Published var amapKey: String { didSet { ud.set(amapKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_amap") } }
     var amapKeyInUse: String { amapKey.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// 天地图 key（样式 10「卫星图」用；由 App「Key 设置」填写，只存本机）
+    /// 天地图 key（地图来源「天地图」vec_w / 样式 10「卫星图」img_w；Key 设置填写，只存本机）
     @Published var tdtKey: String { didSet { ud.set(tdtKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_tdt") } }
     var tdtKeyInUse: String { tdtKey.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// 高德 key 没填，或选了卫星图却没填天地图 key（打开 App 时提醒）
-    var keysMissing: Bool { amapKeyInUse.isEmpty || (theme == 10 && tdtKeyInUse.isEmpty) }
+    /// 高德 key 必填；选天地图来源或卫星图风格时还要天地图 key
+    var keysMissing: Bool {
+        amapKeyInUse.isEmpty || ((mapSource == MapFeeder.SRC_TDT || theme == 10) && tdtKeyInUse.isEmpty)
+    }
+    /// 腾讯位置服务 key（红绿灯读秒用，TencentNavKit 骑行静默导航；Key 设置填写，只存本机）
+    @Published var tnavKey: String { didSet { ud.set(tnavKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_tnav") } }
+    var tnavKeyInUse: String { tnavKey.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    // MARK: 外观 + 折叠屏适配（iOS v0.15.0 新增，沿用 v0.13.9 方案）
-    /// 外观：0 跟随系统，1 浅色，2 深色（默认跟随系统）
+    // MARK: - 国外导航（0.16.2.182 新增；国内高德/天地图链路完全不动）
+    /// 导航区域：false = 国内（高德/天地图，原逻辑），true = 国外（Apple/Google 成对切换）。
+    @Published var overseasNav: Bool {
+        didSet {
+            ud.set(overseasNav, forKey: "overseas_nav")
+            applyOverseasDisplayTheme()             // 海外态临时切 raster 样式，切回国内恢复原样式
+            MapFeeder.shared.resetForRegionSwitch()
+        }
+    }
+    /// 国外数据源成对选择：0 Apple（MKDirections + MKMapSnapshotter）/ 1 Google（Routes API + Static Maps）。
+    @Published private(set) var overseasProviderRaw: Int {
+        didSet { ud.set(overseasProviderRaw, forKey: "overseas_provider"); MapFeeder.shared.resetChunk() }
+    }
+    var overseasProvider: OverseasProvider { OverseasProvider(rawValue: overseasProviderRaw) ?? .apple }
+    func setOverseasProvider(_ p: OverseasProvider) { if p.rawValue != overseasProviderRaw { overseasProviderRaw = p.rawValue } }
+    /// 0.16.2.190：海外 3D 视角（圆屏）——不推预渲染 3D 图，发 `#3D,1` 让固件自带 T3D 引擎
+    /// 把栅格地面投成斜俯视（与国内样式 15/16 同一引擎，旋转/路线对齐天然正确）。
+    /// Apple 源试验版；圆屏底图路名已在手机端擦除（OverseasRaster.stripText）。
+    @Published var overseasRound3D: Bool = false {
+        didSet {
+            ud.set(overseasRound3D, forKey: "overseas_round3d")
+            if overseasNav { BleLink.shared.send(overseasRound3D ? "#3D,1" : "#3D,0") }
+        }
+    }
+    /// 3D 视角是否生效（只对 Apple 源海外态开放，Google 源试验版暂不支持）
+    var overseasRound3DEffective: Bool { overseasNav && overseasProvider == .apple && overseasRound3D }
+    /// Google Maps API Key（Routes API 算路 + Static Maps 底图；只存本机）。
+    @Published var googleKey: String { didSet { ud.set(googleKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_google") } }
+    var googleKeyInUse: String { googleKey.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    // MARK: 外观 + 折叠屏适配（FO-204：自动 / 手动白 / 手动黑）
+    /// 外观：0 自动（跟随系统白夜），1 手动白，2 手动黑
     @Published var appearance: Int { didSet { ud.set(appearance, forKey: "appearance") } }
     var appearanceMode: AppearanceMode { AppearanceMode(rawValue: appearance) ?? .system }
     /// 导航条摆位：0 自动（折叠屏外屏→右侧竖栏，其余→底部），1 固定底部，2 固定右侧
@@ -371,9 +631,15 @@ final class Settings: ObservableObject {
     private init() {
         amapKey = ud.string(forKey: "key_amap") ?? ""
         tdtKey = ud.string(forKey: "key_tdt") ?? ""
-        theme = [1, 0, 5, 11, 10].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
+        tnavKey = ud.string(forKey: "key_tnav") ?? ""
+        overseasNav = ud.bool(forKey: "overseas_nav")
+        overseasProviderRaw = OverseasProvider(rawValue: ud.integer(forKey: "overseas_provider"))?.rawValue ?? OverseasProvider.apple.rawValue
+        overseasRound3D = ud.bool(forKey: "overseas_round3d")
+        googleKey = ud.string(forKey: "key_google") ?? ""
+        theme = [1, 14, 15, 16, 17, 18, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
         rotationDeg = ud.object(forKey: "screen_rot_deg") as? Int
             ?? ((ud.object(forKey: "screen_rot") as? Int ?? 0) & 3) * 90   // 老版本只存了 0~3 档
+        autoRotate = ud.bool(forKey: "auto_rotate")                // musicA.110 / FO-260
         brightness = ud.object(forKey: "bright") as? Double ?? 200
         brightAuto = ud.object(forKey: "bright_auto") as? Bool ?? true
         brightDay = ud.object(forKey: "bright_day") as? Double ?? 255
@@ -388,6 +654,8 @@ final class Settings: ObservableObject {
         mapSource = MapDefaults.source(ud)
         trail = ud.object(forKey: "map_trail") as? Int ?? 1
         clean = ud.bool(forKey: "clean_mode")
+        redlightZoom = ud.bool(forKey: "rl_zoom")                   // musicA.80：默认关
+        ud.removeObject(forKey: "t3d_quality")                      // musicA.136：取消画质三档 UI
         appearance = ud.object(forKey: "appearance") as? Int ?? 0   // 自动白夜：默认跟随系统
         tabPlacement = ud.object(forKey: "tab_placement") as? Int ?? 0
         // musicA.40：上方槽只保留时间/隐藏；旧 1..4 回落为时间
@@ -398,6 +666,11 @@ final class Settings: ObservableObject {
             if ud.integer(forKey: "boot_brand") == 18 { ud.set(19, forKey: "boot_brand") }
             ud.set(true, forKey: "boot_brand_gta6_v46")
         }
+        // musicA.80：开机品牌插入申花(=19)，旧「关闭」(=19) 迁到 20
+        if !ud.bool(forKey: "boot_brand_shenhua_v80") {
+            if ud.integer(forKey: "boot_brand") == 19 { ud.set(20, forKey: "boot_brand") }
+            ud.set(true, forKey: "boot_brand_shenhua_v80")
+        }
         let bb = ud.integer(forKey: "boot_brand")
         if bb != bootBrand { bootBrand = bb }
         if bootBrand < 0 || bootBrand >= Settings.bootBrands.count {
@@ -405,6 +678,11 @@ final class Settings: ObservableObject {
         }
         if vehId < 0 || vehId >= Settings.vehBrands.count {
             ud.set(0, forKey: "veh_id"); vehId = 0
+        }
+        // musicA.52：下拉不再提供「小人×自行车」；旧值 2 迁回塞尔达
+        if !ud.bool(forKey: "veh_hide_bike_v52") {
+            if vehId == 2 { ud.set(0, forKey: "veh_id"); vehId = 0 }
+            ud.set(true, forKey: "veh_hide_bike_v52")
         }
         // 一次性：旧默认三槽全速度 → 速度/胎压/天气
         if !ud.bool(forKey: "slot_f_defaults_v40") {
@@ -417,6 +695,14 @@ final class Settings: ObservableObject {
             ud.set(true, forKey: "slot_f_defaults_v40")
         }
         ud.set(false, forKey: "bg_auto")   // 取消昼夜自动；固件始终深色
+        // 冷启动时若上次停在海外态：theme 从本地读回的是用户真实样式，静默切到 raster 样式 0。
+        // 不在这里发命令/reset（此时 BLE 与管线未就绪），pushAll 连上圆屏后会按 theme 下发的。
+        if overseasNav {
+            themeBeforeOverseas = theme
+            suppressThemeSync = true
+            theme = Self.overseasRasterTheme
+            suppressThemeSync = false
+        }
     }
 
     private var brightTimer: Timer?
@@ -433,9 +719,10 @@ final class Settings: ObservableObject {
         }
     }
 
-    /// 罪恶都市 + 高德底图开启建筑时，通知圆屏做楼块继承（#BC）。
+    /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 / 昼夜通透 + 底图开启建筑时，通知圆屏做楼块继承（#BC）。
     func syncBuildingContinuity() {
-        BleLink.shared.send(theme==1 && buildings && mapOn && mapSource==MapFeeder.SRC_AMAP ? "#BC,1":"#BC,0")
+        let hybridOk = mapSource == MapFeeder.SRC_AMAP || mapSource == MapFeeder.SRC_TDT
+        BleLink.shared.send((theme == 1 || theme == 14 || theme == 15 || theme == 16 || theme == 17) && buildings && mapOn && hybridOk ? "#BC,1" : "#BC,0")
     }
 
     /// 连上圆屏时把所有设置发一遍
@@ -446,23 +733,35 @@ final class Settings: ObservableObject {
         syncSlotModes()                                 // musicA.37 六槽改造
         syncDynBg()                                     // musicA.37 预设动态背景
         syncVehicle()
+        CenterSpriteBridge.shared.syncCombo()        // musicA.55：组合索引（固件内置，2 字节）
         syncCoverSpin()
         syncMusicStyle()                                // musicA.38 音乐样式
+        syncMusicBg()                                   // ui.6 封面风格化背景
+        syncLowPower()                                  // musicA.50 省电
+        syncLowPowerAuto()
+        syncPwrBatOff()
+        syncIdleAutoOff()
         BadgeTextBridge.shared.syncTextMode()           // musicA.18 吧唧图片/滚动模式
         MusicBridge.shared.syncMode()
         MusicBridge.shared.refresh(force: true)
         applyDayNight(force: true)                      // 亮度、夜间配色
         b.send(MapStyleTransfer.command(theme))
+        b.send((overseasRound3DEffective || theme == 15) ? "#3D,1" : "#3D,0")   // musicA.134 / 0.16.2.190 海外 3D
         syncBuildingContinuity()
         b.send(rotationMsg)
+        b.send(autoRotate ? "#AR,1" : "#AR,0")    // musicA.110 / FO-260
         b.send(curve ? "#Q,1" : "#Q,0")
         b.send(mapOn ? "#m,1" : "#m,0")
+                   // musicA.168：原生 3D 底图开关（与瓦片独立）
         b.send("#r,\(trail)")
         b.send(progressRing ? "#M1" : "#M0")
         b.send(saverOn ? "#SV,1" : "#SV,0")
+        b.send("#SVS,\(saverStyle)")
         b.send(crossOn ? "#CX,1" : "#CX,0")
         b.send("#L\(leadMs)")
         b.send(clean ? "#w,1" : "#w,0")
+        b.send(redlightZoom ? "#RZ,1" : "#RZ,0")
+        b.send("#TQ,1")                                             // musicA.136：强制固件回写均衡（清 NVS 0）
     }
 
     // MARK: - 昼夜自动切换（和安卓版 Brightness.kt 一样：每分钟按当地日出日落检查一次）

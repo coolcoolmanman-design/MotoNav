@@ -4,22 +4,63 @@ PODS:
     - AMapFoundation (>= 1.8.2)
   - AMapSearch (9.7.5):
     - AMapFoundation (>= 1.8.0)
+  - GoogleMaps (9.4.0):
+    - GoogleMaps/Maps (= 9.4.0)
+  - GoogleMaps/Maps (9.4.0)
+  - libwebp (1.6.0):
+    - libwebp/demux (= 1.6.0)
+    - libwebp/mux (= 1.6.0)
+    - libwebp/sharpyuv (= 1.6.0)
+    - libwebp/webp (= 1.6.0)
+  - libwebp/demux (1.6.0):
+    - libwebp/webp
+  - libwebp/mux (1.6.0):
+    - libwebp/demux
+  - libwebp/sharpyuv (1.6.0)
+  - libwebp/webp (1.6.0):
+    - libwebp/sharpyuv
+  - TencentNavKit (7.11.1):
+    - TencentNavKit/TencentNavKit (= 7.11.1)
+    - TencentNavKit/TencentNavLocationKit (= 7.11.1)
+    - TencentNavKit/TencentNavMapFoundationKit (= 7.11.1)
+    - TencentNavKit/TencentNavMapKit (= 7.11.1)
+    - TencentNavKit/TNKAudioPlayer (= 7.11.1)
+  - TencentNavKit/TencentNavKit (7.11.1):
+    - TencentNavKit/TencentNavLocationKit
+    - TencentNavKit/TencentNavMapKit
+  - TencentNavKit/TencentNavLocationKit (7.11.1):
+    - TencentNavKit/TencentNavMapFoundationKit
+  - TencentNavKit/TencentNavMapFoundationKit (7.11.1)
+  - TencentNavKit/TencentNavMapKit (7.11.1):
+    - TencentNavKit/TencentNavMapFoundationKit
+  - TencentNavKit/TNKAudioPlayer (7.11.1):
+    - TencentNavKit/TencentNavKit
 
 DEPENDENCIES:
   - AMapNavi
   - AMapSearch
+  - GoogleMaps (~> 9.4)
+  - libwebp
+  - TencentNavKit (= 7.11.1)
 
 SPEC REPOS:
+  https://github.com/TencentLBS/Specs.git:
+    - TencentNavKit
   trunk:
     - AMapFoundation
     - AMapNavi
     - AMapSearch
+    - GoogleMaps
+    - libwebp
 
 SPEC CHECKSUMS:
   AMapFoundation: 9885c48fc3a78fdfb84a0299a2293e56ea3c9fec
   AMapNavi: 86bc5bd0100d2fb6a705d608c06b7e1299bd4d56
   AMapSearch: 29224a399b56b17da1540e4312fc4d9dc37342bb
+  GoogleMaps: 0608099d4870cac8754bdba9b6953db543432438
+  libwebp: af5937a13536ef73f3784d69cc342b98961acf33
+  TencentNavKit: d2233ae6050dd963fe9a2e8e1f3010eb49a9d5cf
 
-PODFILE CHECKSUM: 6c781b2da166de9af78baffb480200f4f3acd13b
+PODFILE CHECKSUM: 1ad9a482a8181935b470809993aeb0813c5a6273
 
 COCOAPODS: 1.17.0

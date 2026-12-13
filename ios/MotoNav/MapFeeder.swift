@@ -6,7 +6,9 @@ import UIKit
 /// 小地图数据：
 /// - 导航时下载当前位置附近约 2.4 公里见方的地图（高德 SDK 截图底图），
 ///   快开出这一块时自动下载下一块（向前方偏移，前面的路多下载一些）。
-/// - 选了“卫星图”风格时恢复早期天地图 img_w 卫星瓦片（半边 1000 米 → 2000m 见方，16 色 + 调色板）。
+/// - 地图来源「天地图」：HTTP vec_w 瓦片 → 同套 RLE/BLE（可与高德 A/B；不恢复 SoftAP）。
+/// - 0.16.2.90 混合：天地图底图 + 罪恶都市时用高德双截图叠建筑轮廓；锁屏只发已缓存包，不新开楼块提取。
+/// - 选了“卫星图”风格时用天地图 img_w 卫星瓦片（半边 1000 米 → 2000m 见方，16 色 + 调色板）。
 ///   v0.16.2.44：高速/锁屏不再停更，按车速提前换块 + 前方剩余覆盖兜底 + 沿路瓦片预取。
 /// - 导航路线（连同路上的红绿灯位置）单独打包发给圆屏。
 /// - iOS v0.3 原路线（导入的高德分享路线）：大块数据类型 4，圆屏画成橙色细线；"#o" 不显示
@@ -18,7 +20,7 @@ final class MapFeeder: ObservableObject {
 
     private let HALF = 1200.0            // 地图块半边长（米）
     private let REFRESH = 650.0          // 离地图块中心超过这个距离就准备下一块
-    private let AHEAD = 450.0            // 新地图块中心往前方偏移
+    private let AHEAD = 750.0            // 0.16.2.91：新块中心前移 450→750 m（加长前台预取）
     private let SAT_HALF = 1000.0        // 卫星图块半边长（米）：2000m 见方，高速视口 302/0.38≈795m 也装得下
     private let SAT_REFRESH = 300.0      // 低速换块阈值；高速由 satRefresh(kmh:) 提前到 180~250m
     private let SAT_AHEAD = 120.0        // 新块中心前移量，必须 < 最小 refresh，否则换完立刻又触发取图
@@ -32,16 +34,36 @@ final class MapFeeder: ObservableObject {
     static let TYPE_ROUTE = 2
     static let TYPE_RASTER = 3
     static let TYPE_GHOST = 4
+    static let TYPE_PERSP = 13          // 0.16.2.137：原生 3D 底图（高德透视截图 + 距离表）
+    static let TYPE_MAPFC = 14          // 0.16.2.168：样式18「晨昏双景」m04 16 类语义帧
+    static let perspMinInterval: TimeInterval = 3   // musicA.168：屏幕直出，最短 3 s 一帧
+    static let perspMoveM = 20.0                    // 挪 20 m 换帧（固件 40 m 内仍可用）
+    static let perspTurnDeg = 6.0                   // 转 6° 换帧（固件 8° 内可用）
 
+    static let SRC_TDT = 1
     static let SRC_AMAP = 3
     static let THEME_SAT = 10
+    /// ui.6：龙珠雷达(11) 与 大字转向(12) 都不需要栅格/矢量底图。
+    static let THEME_NO_BASEMAP: Set<Int> = [11, 12]
+    /// musicA.59：矢量简图(13) 要真实路网，只发矢量化道路要素（bulk type 1），不发栅格。
+    /// musicA.134：矢量3D鸟瞰(15) 改走 Tilt3D 栅格 + 楼块脚印，已移出本集合。
+    static let THEME_ROADNET: Set<Int> = [13]
 
     @Published var status = "（导航时自动下载附近地图）"
     @Published var offlineStatus = "选择路线后，在前台自动准备沿线离线底图"
     @Published var chunkInfo = ""
     @Published var buildingInfo = ""
+    @Published var perspInfo = ""
+    /// 一帧 3D 底图当前被哪条门槛挡住（空 = 没有拦截条件）
+    @Published var perspBlock = "等待定位/导航"
+    /// 不拦、但值得提示的状态（典型：圆屏还没回底图 ACK）
+    @Published var perspNote = ""
     @Published var routeInfo = ""
+    /// 海外底图最近一次取图结果（成功/失败原因），用于在设置页直接看到是 Google Static
+    /// 未启用、Key 受限，还是 Apple 快照失败，不用连串口。
+    @Published var overseasDiag = ""
     @Published var chunkAcked = false
+    private var chunkResendN = 0          // 同一块的补发次数，封顶 3 次（见 checkResend）
     @Published var routeAcked = false
 
     private let worker = DispatchQueue(label: "motonav.map", qos: .userInitiated)
@@ -57,6 +79,11 @@ final class MapFeeder: ObservableObject {
     private var lastBuildingTry = Date.distantPast
     private var chunkId = 0
     private var nextChunkId = 0
+    private var netId = 0                 // musicA.59：矢量路网要素（bulk type 1）
+    private var netSerial = 0
+    private var netBusy = false
+    private var netKey = ""
+    private var netBytes: Data?
     private var chunkType = TYPE_CHUNK
     private var chunkBytes: Data?
     private var chunkRoadBytes=0
@@ -79,6 +106,29 @@ final class MapFeeder: ObservableObject {
     private var ghostAcked = false
     private var ghostSentAt = Date.distantPast
 
+    // 原生 3D 底图（P3D，bulk type 13）：高德按俯仰角渲染的透视图 + 距离→行查找表
+    private var perspBytes: Data?
+    private var perspId = 0
+    private var perspAcked = true
+    private var perspBusy = false
+    private var perspSentAt = Date.distantPast
+    private var perspLastTry = Date.distantPast
+    private var perspAnchor: (x: Double, y: Double)?
+    private var perspBearing = Double.nan
+
+    // 样式18「晨昏双景」m04 语义帧（bulk type 14）
+    private var mfcBytes: Data?
+    private var mfcId = 0
+    private var mfcAcked = true
+    private var mfcBusy = false
+    private var mfcLastTry = Date.distantPast
+    private var mfcAnchor: (x: Double, y: Double)?
+    private var mfcBearing = Double.nan
+    static let THEME_M04: Set<Int> = [16, 17, 18]  // 0.16.2.177：昼夜通透(16) / GTA通透(17) / 晨昏双景(18) 前台统一走 18° 3D 语义楼宇 + 后台免Key 2D兜底
+    static let mfcMinInterval: TimeInterval = 0.6
+    static let mfcMoveM = 20.0
+    static let mfcTurnDeg = 8.0
+
     private var lastBearing: Double?
     private var requestSerial = 0
     private var workToken = MapWorkToken()
@@ -95,9 +145,34 @@ final class MapFeeder: ObservableObject {
     private var confirmedCenter: (x: Double, y: Double)?
     private var lastCoverageTrace = Date.distantPast
     private var renderingAvailable=true
-    /// 卫星图只走网络 + CPU，不需要高德截图 / UIKit 渲染：锁屏、息屏、SDK 渲染暂停时仍要取图。
-    private var canCapture:Bool {satMode || (renderingAvailable && UIApplication.shared.applicationState == .active)}
-    private var buildingMode: Bool { Settings.shared.theme == 1 && Settings.shared.mapSource == Self.SRC_AMAP && Settings.shared.buildings && BleLink.shared.buildingsSupported }
+    /// 卫星图 / 天地图 vec_w 只走网络 + CPU，不需要高德截图 / UIKit 渲染：锁屏、息屏、SDK 渲染暂停时仍可取底图。
+    private var httpBasemap: Bool {
+        satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback || Self.THEME_M04.contains(Settings.shared.theme)
+    }
+    /// 0.16.2.177：样式 16/17/18 后台改走免 Key 高德 HTTP 2D 矢量瓦片（不依赖天地图 Key，且 16/17 固件端保持原有 3D 斜俯视效果）。
+    private var lockscreenHttpFallback: Bool {
+        guard !appActive, !satMode else { return false }
+        let t = Settings.shared.theme
+        if Self.THEME_M04.contains(t) { return true }
+        guard Settings.shared.mapSource == Self.SRC_AMAP else { return false }
+        return t == 15 && !Settings.shared.tdtKeyInUse.isEmpty
+    }
+    private var appActive: Bool { renderingAvailable && UIApplication.shared.applicationState == .active }
+    /// 底图：HTTP（天地图/卫星/高德HTTP）可在锁屏取；高德截图须前台。
+    private var canCapture: Bool { httpBasemap || appActive }
+    /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 旧版建筑轮廓（样式 16/17/18 已升级 M04 3D 语义楼宇，不再走旧版双截图）
+    private var buildingMode: Bool {
+        let t = Settings.shared.theme
+        return (t == 1 || t == 14 || t == 15)
+            && (Settings.shared.mapSource == Self.SRC_AMAP || Settings.shared.mapSource == Self.SRC_TDT)
+            && Settings.shared.buildings
+            && BleLink.shared.buildingsSupported
+    }
+    private var canCaptureBuildings: Bool { buildingMode && appActive }
+    private var coverageSource: Bool {
+        let src = Settings.shared.mapSource
+        return src == Self.SRC_AMAP || src == Self.SRC_TDT
+    }
 
     /// 车速越快越早换块，给瓦片下载 + BLE 传输留提前量。
     /// 下限 180m 必须大于 SAT_AHEAD(120m)，否则刚换完的新块会立刻被判为过期。
@@ -140,14 +215,36 @@ final class MapFeeder: ObservableObject {
     func setRenderingAvailable(_ active:Bool) {
         renderingAvailable=active
         if !active {
-            // 卫星图不依赖高德截图，渲染暂停时不要取消在途的卫星取图（锁屏空白的主因之一）
-            if !satMode { workToken.cancel();requestSerial += 1;fetching=false }
-            offlineMaps?.suspendCapture()
+            // 锁屏：立刻停高德截图。若可能在叠建筑，取消在途 worker（避免锁后继续双截图）；
+            // 纯 HTTP 底图（无建筑模式）可保留在途取图。
             AmapCaptureHost.shared.cancel()
-            MapPipelineTrace.event("rendering-paused",["satMode":satMode])
+            // 0.16.2.136：HTTP 底图（天地图源 / 高德锁屏回退）锁屏时仍有在途下载，
+            // 不能因 buildingMode 无条件 cancel，否则瓦片被丢弃且回前台未必补发。
+            let pureHttp = httpBasemap && (Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback)
+            if !httpBasemap || (buildingMode && !pureHttp) {
+                workToken.cancel(); requestSerial += 1; fetching = false
+            }
+            offlineMaps?.suspendCapture()
+            // 0.16.2.177：样式16/17/18 切后台立刻拉取一帧免 Key 高德 HTTP 2D 瓦片兜底（16/17 在固件端保持原有 3D 斜俯视效果）
+            if Self.THEME_M04.contains(Settings.shared.theme), lockscreenHttpFallback, let f = frame, let p = pose, !fetching {
+                lastFetchFail = .distantPast
+                fetchChunk(f, p.x, p.y)
+            }
+            MapPipelineTrace.event("rendering-paused",["satMode":satMode,"tdt":Settings.shared.mapSource==Self.SRC_TDT,"buildings":buildingMode])
         } else {
+            // 回前台：清失败退避，立刻补齐缺口建筑包（锁屏期间只缓存了底图）。
             lastFetchFail = .distantPast
-            MapPipelineTrace.event("rendering-resumed")
+            lastBuildingTry = .distantPast
+            lastRoofUpgradeProbe = .distantPast
+            offlineMaps?.resumeForegroundCatchUp()
+            tryUpgradeBuildings()
+            if Self.THEME_M04.contains(Settings.shared.theme), let p = pose {
+                mfcLastTry = .distantPast
+                maybePushMapfc(x: p.x, y: p.y, bearing: lastBearing ?? 0, kmh: p.kmh, force: true)
+            } else if buildingMode, let f = frame, let p = pose, !chunkBuildingsComplete, !fetching {
+                fetchChunk(f, p.x, p.y)
+            }
+            MapPipelineTrace.event("rendering-resumed", ["buildings": buildingMode, "chunkComplete": chunkBuildingsComplete])
         }
     }
     func onNaviEnd() {
@@ -157,10 +254,24 @@ final class MapFeeder: ObservableObject {
         preparedCoords = []; preparedKey = ""; offlineStatus = "沿线下载已暂停，重新选择路线后继续"
         workToken.cancel(); requestSerial += 1; routeBuildSerial += 1; fetching = false
     }
+    /// 0.16.2.164：模拟导航结束后清掉模拟位姿与坐标系，避免后续规划/底图仍停留在模拟终点
+    func clearSimulatedState() {
+        pose = nil; frame = nil; confirmedCenter = nil
+        haveChunk = false; chunkBytes = nil; chunkStyle = nil; chunkAcked = false
+    }
+    /// 国内/国外导航区域切换：连同坐标系原点一起清掉，避免跨国/跨城市沿用旧 frame 导致位置错乱。
+    func resetForRegionSwitch() {
+        frame = nil
+        preparedCoords = []; preparedKey = ""
+        resetChunk()
+    }
+
     func resetChunk() {
         Settings.shared.syncBuildingContinuity()
         handoff.clear();confirmedCenter=nil;deferredRoofs=nil;upgradeBase=nil;lastRoofUpgradeProbe = .distantPast
         buildingInfo = ""; lastBuildingTry = .distantPast
+        resetPersp()
+        resetMapfc()
         workToken.cancel(); requestSerial += 1; fetching = false
         haveChunk = false; lastFetchFail = .distantPast
         chunkBytes=nil;chunkStyle=nil;chunkAcked=false
@@ -171,7 +282,12 @@ final class MapFeeder: ObservableObject {
         let requestedStyle=Settings.shared.theme
         DispatchQueue.main.async { [weak self] in
             guard let self=self,Settings.shared.theme==requestedStyle,self.enabled,requestedStyle != 11,
-                  !self.fetching,let f=self.frame,let p=self.pose else {return}
+                  let f=self.frame,let p=self.pose else {return}
+            if Self.THEME_M04.contains(requestedStyle) {
+                self.maybePushMapfc(x: p.x, y: p.y, bearing: self.lastBearing ?? 0, kmh: p.kmh, force: true)
+                return
+            }
+            guard !self.fetching else {return}
             self.fetchChunk(f,p.x,p.y)
         }
     }
@@ -184,7 +300,9 @@ final class MapFeeder: ObservableObject {
         // No cache node: the report must come from a new capture of the current area.
         fetchChunk(f,p.x,p.y)
     }
-    func onBuildingCapability() { if Settings.shared.mapSource == Self.SRC_AMAP { resetChunk() } }
+    func onBuildingCapability() {
+        if Settings.shared.mapSource == Self.SRC_AMAP || Settings.shared.mapSource == Self.SRC_TDT { resetChunk() }
+    }
     private func ensureFrame(lat: Double, lng: Double) -> MapGeo.Frame {
         if let f = frame { return f }
         let la = (lat * 10).rounded() / 10, lo = (lng * 10).rounded() / 10
@@ -196,7 +314,10 @@ final class MapFeeder: ObservableObject {
         guard coords.count >= 2 else { return }
         preparedKey = key; preparedCoords = coords
         let f = ensureFrame(lat: coords[0].lat, lng: coords[0].lng), src = Settings.shared.mapSource
-        guard enabled, !satMode, Settings.shared.theme != 11 else { return }
+        // 国外导航必须做沿线预取（切后台靠缓存图不断），不受 M04 样式提前返回限制。
+        let overseas = Settings.shared.overseasNav
+        guard enabled, !satMode, (overseas || !Self.THEME_M04.contains(Settings.shared.theme)),
+              !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
         var hasher = Hasher()
         for c in coords { hasher.combine(c.lat); hasher.combine(c.lng) }
         let identity = "\(key)|\(hasher.finalize())|\(src)|\(buildingMode)"
@@ -254,11 +375,41 @@ final class MapFeeder: ObservableObject {
                 "confirmedCovered": confirmedCenter.map { MapCoveragePolicy.covers(x: x, y: y, cx: $0.x, cy: $0.y, kmh: max(120, kmh)) } ?? false])
         }
         var hdg = bearing
-        if kmh >= 4 || lastBearing == nil { if kmh >= 4 { lastBearing = bearing } } else { hdg = lastBearing! }
-        BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.rounded())),\(kmh)")
+        // .200：低速（等红灯）时不再把朝向冻结成旧值。
+        // 旧写法「kmh>=4 才更新 lastBearing，否则沿用旧值」在车速频繁归 0 时
+        // 会让圆屏地图朝向长时间停在旧方向——这正是「定位不准」的直接观感来源。
+        // 现在只要 bearing 有效就采用；无效才回退到上一个有效值。
+        // .186：先把 bearing 归一到 0~360 再判断有效性。海外导航（WebMotor）的朝向
+        // 用 atan2 路线几何计算，取值 -180~180；旧写法 `bearing >= 0` 会把西/西南向的
+        // 负值当无效丢弃，#p 朝向冻结在旧值 → 圆屏小地图不随车头旋转。国内走高德
+        // SDK course（恒 0~360）从未触发，海外必现。归一后负值也是有效朝向。
+        if hdg.isFinite {
+            hdg = hdg.truncatingRemainder(dividingBy: 360)
+            if hdg < 0 { hdg += 360 }
+        }
+        if hdg.isFinite, hdg >= 0 { lastBearing = hdg } else if let lb = lastBearing { hdg = lb }
+        BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.isFinite ? hdg.rounded() : 0)),\(kmh)")
+        // musicA.195：样式16/17/18 前台主跑 18° M04 3D 语义帧，同时在后台线程预热 2.4km 免 Key 高德 HTTP 2D 底图；
+        // 退后台后 16/17 在固件端保持原有 3D 斜俯视效果，18 平铺 2D，全程永不空白。
+        if Self.THEME_M04.contains(Settings.shared.theme) {
+            if appActive {
+                maybePushMapfc(x: x, y: y, bearing: hdg, kmh: kmh)
+                if enabled, !fetching,
+                   (!haveChunk || hypot(x - chunkCx, y - chunkCy) > 600),
+                   Date().timeIntervalSince(lastFetchFail) > 10 {
+                    fetchChunk(f, x, y)
+                }
+                if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
+                checkResend()
+                return
+            }
+        }
         if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
+        // P3D 与瓦片（小地图）开关独立：瓦片关着也要推 P3D
         if !enabled { return }
-        if Settings.shared.theme == 11 { status = "龙珠雷达（无需底图）"; checkResend(); return }
+        if Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) {
+            status = Settings.themeName(Settings.shared.theme) + "（无需底图）"; checkResend(); return
+        }
         var node: RouteMapPlan.Node?
         var futureNode:RouteMapPlan.Node?
         if let maps = offlineMaps {
@@ -286,16 +437,19 @@ final class MapFeeder: ObservableObject {
         let refresh = chunkSat ? satRefresh(kmh: kmh) : REFRESH
         let satShortfall = satForwardShortfall(x:x,y:y,bearing:bearing,kmh:kmh)
         let changedNode = node.map { abs($0.x - chunkCx) >= 1 || abs($0.y - chunkCy) >= 1 } ?? false
-        let needsCoverage = !satMode && Settings.shared.mapSource == Self.SRC_AMAP && !MapCoveragePolicy.covers(x: x, y: y, cx: chunkCx, cy: chunkCy, kmh: max(120, kmh), margin: 50)
-        let prepareEarly = !satMode && Settings.shared.mapSource == Self.SRC_AMAP &&
+        let needsCoverage = !satMode && coverageSource && !MapCoveragePolicy.covers(x: x, y: y, cx: chunkCx, cy: chunkCy, kmh: max(120, kmh), margin: 50)
+        let prepareEarly = !satMode && coverageSource &&
             MapCoveragePolicy.needsRefresh(x: x, y: y, cx: chunkCx, cy: chunkCy, bearing: bearing, kmh: kmh)
         // A building pass must yield before movement leaves its base map. Cached bases can switch immediately.
-        if fetching, !satMode, Settings.shared.mapSource == Self.SRC_AMAP, let center = fetchingCenter,
+        // 天地图无建筑二阶段；仅在高德且已出基础底图时按移动取消。
+        // 0.16.2.136：样式16天地图源也会走高德建筑双截图，移动时同样要能打断，
+        // 否则在途建筑提取阻塞新块 fetch（376 行 !fetching 门槛）→ 旧瓦片过期后补不上。
+        if fetching, !satMode, let center = fetchingCenter,
            (fetchingBaseReady && (needsCoverage || changedNode) || !MapHandoffBuffer.mayPrepare(x:x,y:y,cx:center.x,cy:center.y)) {
             MapPipelineTrace.event("movement-cancel", ["serial": requestSerial, "baseReady": fetchingBaseReady, "needsCoverage": needsCoverage, "nextBlock": changedNode, "kmh": kmh])
             workToken.cancel(); requestSerial += 1; fetching = false
         }
-        let retryBuildings = offlineMaps == nil && buildingMode && MapCoveragePolicy.mayCaptureBuildings(kmh:kmh) && !chunkBuildingsComplete && canCapture && Date().timeIntervalSince(lastBuildingTry) >= 60
+        let retryBuildings = offlineMaps == nil && canCaptureBuildings && MapCoveragePolicy.mayCaptureBuildings(kmh:kmh) && !chunkBuildingsComplete && Date().timeIntervalSince(lastBuildingTry) >= 10
         // Preparation and display targets differ: a future block may be captured now,
         // then held until it covers the viewport and the previous ATT transfer finishes.
         let wanted = haveChunk && prepareEarly && !recovering ? (futureNode ?? node) : node
@@ -308,13 +462,13 @@ final class MapFeeder: ObservableObject {
         if needsMap,!alreadyPrepared {
             let cacheNode=wanted ?? RouteMapPlan.Node(x:(targetX/2).rounded(.toNearestOrEven)*2,y:(targetY/2).rounded(.toNearestOrEven)*2,distance:0)
             servedCache=useCachedMap(f,node:cacheNode)
-            if !servedCache,!canCapture,!satMode,!confirmedCovered,
+            if !servedCache,!canCapture,!httpBasemap,!confirmedCovered,
                let nearby=RouteMapCache.shared.covering(frame:f,source:Settings.shared.mapSource,style:Settings.shared.theme,x:x,y:y,kmh:kmh) {
                 acceptChunk(nearby.bytes,cx:nearby.node.x,cy:nearby.node.y,sat:false,type:Self.TYPE_RASTER,info:"复用附近已缓存底图",src:Settings.shared.mapSource)
                 servedCache=true
             }
         }
-        let backoff = satMode ? 6.0 : 15.0   // 卫星图失败重试更快，避免长时间停在旧图上
+        let backoff = httpBasemap ? 6.0 : 15.0   // HTTP 瓦片失败重试更快
         if canCapture,!servedCache,!fetching && handoff.pending == nil && !alreadyPrepared && needsMap && Date().timeIntervalSince(lastFetchFail) > backoff {
             fetchChunk(f,targetX,targetY,node:wanted)
         }
@@ -355,7 +509,7 @@ final class MapFeeder: ObservableObject {
             rate:BleLink.shared.mapBytesPerSecond,coverageSeconds:min(seconds,candidateSeconds),nextBaseBytes:reserve) else {return}
         MapPipelineTrace.event("roof-yield",["id":chunkId,"bytes":remaining,"kmh":p.kmh])
         if let bytes=chunkBytes,RasterPacket.isBuilding(bytes) {
-            deferredRoofs = .init(bytes:bytes,cx:chunkCx,cy:chunkCy,sat:chunkSat,type:chunkType,info:"暂缓建筑包",source:Self.SRC_AMAP,style:chunkStyle ?? Settings.shared.theme)
+            deferredRoofs = .init(bytes:bytes,cx:chunkCx,cy:chunkCy,sat:chunkSat,type:chunkType,info:"暂缓建筑包",source:Settings.shared.mapSource,style:chunkStyle ?? Settings.shared.theme)
         }
         BleLink.shared.cancelMapTransfers()
         chunkBytes=old.bytes;chunkRoadBytes=old.roadBytes;chunkCx=old.cx;chunkCy=old.cy;chunkId=saved.id
@@ -376,7 +530,7 @@ final class MapFeeder: ObservableObject {
         if let saved=saved {candidate=saved}
         else if let maps=offlineMaps,let node=maps.plan.nodes.first(where:{abs($0.x-chunkCx)<1 && abs($0.y-chunkCy)<1}),
                 let bytes=maps.read(node),RasterPacket.isBuilding(bytes) {
-            candidate = .init(bytes:bytes,cx:node.x,cy:node.y,sat:false,type:Self.TYPE_RASTER,info:"沿线建筑包",source:Self.SRC_AMAP,style:Settings.shared.theme)
+            candidate = .init(bytes:bytes,cx:node.x,cy:node.y,sat:false,type:Self.TYPE_RASTER,info:"沿线建筑包",source:Settings.shared.mapSource,style:Settings.shared.theme)
         } else {candidate=nil}
         guard let candidate=candidate else {return}
         guard roofDeliveryAllowed(candidate.bytes,cx:candidate.cx,cy:candidate.cy) else {
@@ -386,30 +540,33 @@ final class MapFeeder: ObservableObject {
         acceptChunk(candidate.bytes,cx:candidate.cx,cy:candidate.cy,sat:candidate.sat,type:candidate.type,info:candidate.info,src:candidate.source)
     }
     private func acceptChunk(_ incoming: Data, cx: Double, cy: Double, sat: Bool, type: Int, info: String, src: Int) {
-        guard enabled, Settings.shared.theme != 11 else { return }
+        guard enabled, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
         let kmh=pose?.kmh ?? 0
         if buildingMode,RasterPacket.isBuilding(incoming) {
             deferredRoofs = .init(bytes:incoming,cx:cx,cy:cy,sat:sat,type:type,info:info,source:src,style:Settings.shared.theme)
         }
         let allowRoofs=buildingMode && roofDeliveryAllowed(incoming,cx:cx,cy:cy)
-        let b=allowRoofs ? incoming:MapDeliveryPolicy.compactBase(incoming)
+        let styled = sat ? incoming : MapStyleTransfer.adapt(incoming, style: Settings.shared.theme)
+        let b=allowRoofs ? styled:MapDeliveryPolicy.compactBase(styled)
         if b.count<incoming.count {
             MapPipelineTrace.event("map-base-priority",["beforeBytes":incoming.count,"bytes":b.count,"kmh":kmh])
             if kmh>=60 {buildingInfo="高速行驶优先保证底图，稍后补充建筑"}
         }
         guard sat || MapStyleTransfer.matches(b,style:Settings.shared.theme) else {return}
-        guard src != Self.SRC_AMAP || Settings.shared.theme != 1 || RasterPacket.hasMapContent(b) else {
+        guard !(src == Self.SRC_AMAP || src == Self.SRC_TDT) || Settings.shared.theme != 1 || RasterPacket.hasMapContent(b) else {
             status="底图尚未准备完整，保留已有地图";return
         }
         let complete = RasterPacket.isBuilding(b)
+        // 0.16.2.136：若旧包已 ACK 且发送超过 RESEND 仍无新确认，视为固件侧丢失，允许底图替换。
+        let ackLost = haveChunk && chunkAcked && Date().timeIntervalSince(chunkSentAt) > 8.0
         if haveChunk,chunkType==type,chunkSat==sat,chunkBuildingsComplete,!complete,
-           abs(cx-chunkCx)<1,abs(cy-chunkCy)<1 {
+           abs(cx-chunkCx)<1,abs(cy-chunkCy)<1, !ackLost {
             // A repeated base callback is not a newer building observation.
             // Preserve already-delivered or in-flight detail at the same location.
             MapPipelineTrace.event("roof-downgrade-blocked",["id":chunkId]);return
         }
         if haveChunk, chunkType == type, chunkSat == sat, abs(cx - chunkCx) < 1, abs(cy - chunkCy) < 1,
-           !complete, !chunkAcked {
+           !complete, !chunkAcked, Date().timeIntervalSince(chunkSentAt) <= 8.0 {
             MapPipelineTrace.event("base-kept-inflight", ["id": chunkId])
             return
         }
@@ -417,14 +574,14 @@ final class MapFeeder: ObservableObject {
         // by carrying extra roofs from an older map after that decision.
         let displayBytes = b
         if haveChunk, chunkType == type, chunkSat == sat, abs(cx - chunkCx) < 1, abs(cy - chunkCy) < 1,
-           displayBytes == chunkBytes {
+           displayBytes == chunkBytes, chunkAcked {
             // Cached base then screenshot base often encode the exact same map.
             // Keep the transfer ID so the second callback cannot invalidate fragments already received.
             chunkBuildingsComplete = chunkBuildingsComplete || complete
             return
         }
         let transferPending = haveChunk && !chunkAcked && BleLink.shared.bulkPending(type:chunkType,id:chunkId)
-        let outsideView = pose.map { !sat && src == Self.SRC_AMAP && !MapCoveragePolicy.covers(x:$0.x,y:$0.y,cx:cx,cy:cy,kmh:max(120,$0.kmh),margin:50) } ?? false
+        let outsideView = pose.map { !sat && (src == Self.SRC_AMAP || src == Self.SRC_TDT) && !MapCoveragePolicy.covers(x:$0.x,y:$0.y,cx:cx,cy:cy,kmh:max(120,$0.kmh),margin:50) } ?? false
         if transferPending || outsideView {
             if pose.map({MapHandoffBuffer.mayPrepare(x:$0.x,y:$0.y,cx:cx,cy:cy)}) ?? true {
                 // Keep cached roofs until the packet actually becomes displayable.
@@ -445,14 +602,15 @@ final class MapFeeder: ObservableObject {
         chunkBuildingsComplete = complete
         if complete,deferredRoofs?.cx==cx,deferredRoofs?.cy==cy {deferredRoofs=nil}
         haveChunk = true; chunkSat = sat; chunkCx = cx; chunkCy = cy
-        nextChunkId = (nextChunkId + 1) & 0xFF;chunkId=nextChunkId;chunkType = type; chunkAcked = false
+        nextChunkId = (nextChunkId + 1) & 0xFF;chunkId=nextChunkId;chunkType = type; chunkAcked = false;chunkResendN = 0
         status = complete ? "高德建筑底图已就绪" : "地图已就绪"
         chunkInfo = "地图块 #\(chunkId)：\(info)，\(b.count / 1024) KB" + (buildingMode && !complete ? "（建筑尚未完成，显示普通底图）" : "")
         sendChunk()
     }
     private func useCachedMap(_ f:MapGeo.Frame,node:RouteMapPlan.Node)->Bool {
-        guard !satMode,Settings.shared.theme != 11 else {return false}
-        if haveChunk,chunkStyle==Settings.shared.theme,chunkBuildingsComplete,abs(chunkCx-node.x)<1,abs(chunkCy-node.y)<1 {return true}
+        guard !satMode,!Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else {return false}
+        // 0.16.2.136：未确认的旧包不能挡住缓存刷新（固件丢 K 后靠这里补发）
+        if haveChunk,chunkAcked,chunkStyle==Settings.shared.theme,chunkBuildingsComplete,abs(chunkCx-node.x)<1,abs(chunkCy-node.y)<1 {return true}
         let cache=RouteMapCache.shared,src=Settings.shared.mapSource,style=Settings.shared.theme
         let roofs=buildingMode ? cache.read(frame:f,source:src,buildings:true,node:node,style:style):nil
         guard let bytes=roofs ?? cache.read(frame:f,source:src,buildings:false,node:node,style:style) else {return false}
@@ -466,13 +624,22 @@ final class MapFeeder: ObservableObject {
         // Cached maps are independent of screenshot jobs and their failure backoff.
         if !canCapture { _=useCachedMap(f,node:cacheNode);return }
         fetching = true; status = "正在准备附近地图…"; requestSerial += 1
+        if Settings.shared.overseasNav {
+            overseasDiag = "正在获取海外底图（\(Settings.shared.overseasProvider.label)）…"
+        }
         fetchingCenter = (cx, cy); fetchingBaseReady = false
         let serial = requestSerial
         MapPipelineTrace.event("fetch-start", ["serial": serial, "buildings": buildingMode, "source": Settings.shared.mapSource])
         workToken.cancel(); let token = MapWorkToken(); workToken = token
-        let src = Settings.shared.mapSource, sat = satMode, buildings = node == nil && buildingMode && MapCoveragePolicy.mayCaptureBuildings(kmh:pose?.kmh ?? 0), style = Settings.shared.theme
+        let src = Settings.shared.mapSource, sat = satMode, style = Settings.shared.theme
+        // 建筑双截图仅前台；锁屏只走缓存/HTTP 底图，绝不新开高德楼块提取。
+        let buildings = node == nil && canCaptureBuildings && MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0)
         let half = HALF, satHalf = SAT_HALF
         let tdtKey = Settings.shared.tdtKeyInUse        // 主线程取值，后台只做网络/编码
+        // 0.16.2.177：样式16/17/18 的 2D 兜底始终走免 Key 高德 HTTP 瓦片（不碰高德截图，不依赖天地图 Key）
+        let amapHttpFallback = Self.THEME_M04.contains(style)
+        let tdtFallback = lockscreenHttpFallback && !amapHttpFallback
+        let baseSrc = tdtFallback ? Self.SRC_TDT : src
         // Cached packets can be read and sent even when iOS has suspended graphics rendering.
         let cached=buildingMode ? RouteMapCache.shared.read(frame:f,source:src,buildings:true,node:cacheNode,style:style)
             ?? RouteMapCache.shared.read(frame:f,source:src,buildings:false,node:cacheNode,style:style)
@@ -480,20 +647,80 @@ final class MapFeeder: ObservableObject {
         if let cached = cached,!sat {
             acceptChunk(cached, cx: cx, cy: cy, sat: false, type: Self.TYPE_RASTER, info: "沿线离线包", src: src)
             fetchingBaseReady = true
-            if !buildings || RasterPacket.isBuilding(cached) || !canCapture { fetching = false; return }
+            if !buildings || RasterPacket.isBuilding(cached) || !canCaptureBuildings { fetching = false; return }
             // A cached base is usable immediately, but must not suppress building extraction.
         }
         if buildings { lastBuildingTry = Date() }
         if !canCapture {
-            fetching = false; buildingInfo = "回到 App 前台继续提取建筑；已保存底图仍可使用"; return
+            fetching = false
+            if buildingMode && !appActive {
+                buildingInfo = "回到 App 前台继续提取建筑；已保存底图仍可使用"
+            }
+            return
+        }
+        // 锁屏：可继续天地图 HTTP 底图，但禁止建筑提取（上面 buildings 已为 false）
+        if buildingMode && !buildings && !appActive {
+            buildingInfo = tdtFallback
+                ? "锁屏改用天地图网络底图（无楼块）；回前台恢复高德底图与建筑轮廓"
+                : "锁屏只用已缓存地图包；回前台再提取高德建筑轮廓"
+        } else if !appActive && !satMode && cached == nil {
+            // 锁屏且没有天地图 Key：高德截图取不到，只能靠沿线缓存
+            if Settings.shared.mapSource == Self.SRC_AMAP && Settings.shared.tdtKeyInUse.isEmpty {
+                buildingInfo = "锁屏无法取高德底图：配置天地图 Key 或把地图来源切到天地图（musicA.150 样式 15/16 推荐）"
+            }
         }
         worker.async {
             var bytes: Data?, type = Self.TYPE_RASTER, gotSat = false, errorText = "", info = ""
             do {
                 if token.isCancelled { throw MapProcessingError.cancelled }
-                if sat {
+                if Settings.shared.overseasNav {
+                    // 国外：缓存未命中时前台 SDK 截图；切后台时上面缓存命中分支已返回，不会走到这里。
+                    // 0.16.2.191：build 返回实际出图的源——双源回退后如实显示（含「回退」标记）。
+                    let r = try OverseasRaster.build(f, cx: cx, cy: cy,
+                        provider: Settings.shared.overseasProvider, shouldCancel: { token.isCancelled })
+                    bytes = r.packet
+                    info = (r.used == Settings.shared.overseasProvider ? "" : "所选源失败回退：")
+                        + "\(r.used.label)底图（国外）"
+                } else if sat {
                     bytes = try TdtRaster.buildSat(f, cx: cx, cy: cy, half: satHalf, key: tdtKey).bytes
                     gotSat = true; info = "天地图卫星图（img_w）"
+                } else if amapHttpFallback {
+                    let r = try TdtRaster.buildAmapHttp(f, cx: cx, cy: cy, half: half)
+                    let basePacket = MapStyleTransfer.adapt(r.bytes, style: style)
+                    info = "高德 HTTP 2D 兜底（\(r.tiles) 瓦片，缓存 \(r.fromCache)）"
+                    bytes = basePacket
+                } else if src == Self.SRC_TDT || tdtFallback {
+                    // 底图：天地图 vec_w；可选叠高德建筑（仅 buildings==true / 前台）
+                    // TDT always emits classified flags=2000 — adapt for style 0/5 before match/store.
+                    let baseCached = RouteMapCache.shared.read(frame: f, source: baseSrc, buildings: false, node: cacheNode, style: style)
+                        ?? (cached.flatMap { RasterPacket.isBuilding($0) ? nil : $0 })
+                    let basePacket: Data
+                    if let baseCached, RasterPacket.valid(baseCached) {
+                        basePacket = MapStyleTransfer.adapt(baseCached, style: style)
+                        info = "天地图缓存底图"
+                    } else {
+                        let r = try TdtRaster.build(f, cx: cx, cy: cy, half: half, key: tdtKey)
+                        basePacket = MapStyleTransfer.adapt(r.bytes, style: style)
+                        info = "天地图 vec_w（\(r.tiles) 瓦片，缓存 \(r.fromCache)）"
+                    }
+                    try? RouteMapCache.shared.store(basePacket, frame: f, source: baseSrc, node: cacheNode, style: style)
+                    DispatchQueue.main.async {
+                        if serial == self.requestSerial && !token.isCancelled {
+                            self.fetchingBaseReady = true
+                            self.acceptChunk(basePacket, cx: cx, cy: cy, sat: false, type: Self.TYPE_RASTER, info: info, src: src)
+                        }
+                    }
+                    if buildings {
+                        let hybrid = try AmapSdkRaster.overlayBuildings(onto: basePacket, frame: f, style: style, shouldCancel: { token.isCancelled }, onBuildingStatus: { message in
+                            DispatchQueue.main.async {
+                                if serial == self.requestSerial && !token.isCancelled { self.buildingInfo = message }
+                            }
+                        })
+                        bytes = hybrid.bytes
+                        if RasterPacket.isBuilding(hybrid.bytes) { info = "天地图底图 + 高德建筑轮廓" }
+                    } else {
+                        bytes = basePacket
+                    }
                 } else if src == Self.SRC_AMAP {
                     bytes = try AmapSdkRaster.build(f, cx: cx, cy: cy, includeBuildings: buildings, shouldCancel: { token.isCancelled }, onBaseReady: { base in
                         try? RouteMapCache.shared.store(base, frame: f, source: src, node: cacheNode, style: style)
@@ -509,6 +736,8 @@ final class MapFeeder: ObservableObject {
                         }
                     }, style: style,preparedBase:cached).bytes
                     info = "高德无字底图，2 米/像素"
+                } else {
+                    throw TdtRaster.Fail("未知地图来源 \(src)")
                 }
                 if let packet = bytes, !sat, !token.isCancelled {
                     try? RouteMapCache.shared.store(packet, frame: f, source: src, node: cacheNode, style: style)
@@ -519,7 +748,13 @@ final class MapFeeder: ObservableObject {
                 self.fetching = false
                 guard let packet = bytes else {
                     self.lastFetchFail = Date();self.status = "地图准备失败，保留已有地图：\(errorText)"
+                    if Settings.shared.overseasNav {
+                        self.overseasDiag = "海外底图失败：\(errorText)"
+                    }
                     MapSampleReport.shared.failIfWaiting("本次取图未完成，请保持 App 前台后重试。");return
+                }
+                if Settings.shared.overseasNav {
+                    self.overseasDiag = "海外底图已生成 \(packet.count / 1024) KB：\(info)"
                 }
                 self.acceptChunk(packet, cx: cx, cy: cy, sat: gotSat, type: type, info: info, src: src)
             }
@@ -534,11 +769,252 @@ final class MapFeeder: ObservableObject {
         }
     }
     private func sendChunk() {
-        guard let b = chunkBytes, enabled, Settings.shared.theme != 11,chunkStyle==Settings.shared.theme else { return }
+        guard let b = chunkBytes, enabled, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme),chunkStyle==Settings.shared.theme else { return }
+        // musicA.59：矢量简图不上屏栅格，改把道路层矢量化后走 bulk type 1。
+        if Self.THEME_ROADNET.contains(Settings.shared.theme) { sendRoadNet(b); return }
         chunkSentAt = Date()
         let wire = BleLink.shared.buildingsSupported ? b : RasterPacket.forLegacy(b)
         MapPipelineTrace.packet(wire, type: chunkType, id: chunkId, ready: BleLink.shared.isReady)
-        BleLink.shared.sendBulk(type: chunkType, id: chunkId, data: wire)
+        let prio = (Self.THEME_M04.contains(Settings.shared.theme) && (!chunkAcked || !appActive)) ? 10 : -1
+        BleLink.shared.sendBulk(type: chunkType, id: chunkId, data: wire, prio: prio)
+    }
+
+    /// 矢量简图（13）：把刚抓到的栅格底图的道路标签层抽成折线，只发要素。
+    /// 栅格包留在本地做矢量化输入，不上 BLE；要素包 10 KB 级，导航中不会挤掉路线与路口图。
+    private func sendRoadNet(_ packet: Data) {
+        guard let f = frame else { return }
+        // 建筑包的索引是建筑类型而不是道路标签，等基础底图那一版；已发出的路网保持不动。
+        guard !RasterPacket.isBuilding(packet) else {
+            if netBytes != nil { return }
+            status = "等基础底图，暂缓路网"
+            return
+        }
+        let key = "\(chunkId)-\(Int(chunkCx))-\(Int(chunkCy))"
+        if let cached = netBytes, netKey == key {           // 同一块只算一次，重发直接复用
+            chunkSentAt = Date()
+            netId = (netId + 1) & 0xFF
+            BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: netId, data: cached)
+            return
+        }
+        guard !netBusy else { return }
+        netBusy = true
+        chunkSentAt = Date()                                 // 矢量化期间不要被 checkResend 打断
+        netSerial += 1
+        let serial = netSerial
+        let cx = chunkCx, cy = chunkCy
+        let style = Settings.shared.theme
+        worker.async { [weak self] in
+            guard let self else { return }
+            var out: RoadNetVectorizer.Output?
+            if self.netSerial == serial, self.enabled,
+               let idx = RasterPacket.decode(packet) {
+                let head = [UInt8](packet)
+                let x0 = Double(RasterPacket.i32(head, 2)), y0 = Double(RasterPacket.i32(head, 6))
+                let w = RasterPacket.u16(head, 10), h = RasterPacket.u16(head, 12)
+                out = RoadNetVectorizer.build(frameId: f.id, idx: idx, w: w, h: h,
+                                              originX: x0, originY: y0, mpp: 2.0,
+                                              maxBytes: 48_000, maxFeat: 1_400)
+            }
+            DispatchQueue.main.async {
+                self.netBusy = false
+                self.chunkSentAt = Date()
+                guard self.netSerial == serial, self.enabled,
+                      Settings.shared.theme == style,
+                      Self.THEME_ROADNET.contains(Settings.shared.theme),
+                      abs(self.chunkCx - cx) < 1, abs(self.chunkCy - cy) < 1 else { return }
+                guard let out else {
+                    self.status = "路网要素提取失败，保留主路线"
+                    return
+                }
+                self.netBytes = out.data
+                self.netKey = key
+                self.netId = (self.netId + 1) & 0xFF
+                BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: self.netId, data: out.data)
+                let kb = String(format: "%.1f", Double(out.data.count) / 1024.0)
+                self.status = "路网已就绪：\(out.lines) 条 · \(out.points) 点 · \(kb) KB"
+            }
+        }
+    }
+
+
+    // MARK: - 原生 3D 底图（P3D，bulk type 13）
+
+    /// 「现在能不能发一帧 3D 底图」：nil = 可以，否则返回被拦的原因（设置页原样显示）。
+    /// force = 设置页「立即传一帧」，只跳过 7s / 40m / 块中心三个节流，其它门槛照旧。
+    func perspGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
+        let theme = Settings.shared.theme
+        if !Settings.shared.persp3D { return "开关未开" }
+        if Settings.shared.mapSource != Self.SRC_AMAP { return "底图源是天地图（P3D 只走高德）" }
+        if theme != 15 && theme != 16 { return "主题 \(theme) 不是 15/16" }
+        if !appActive { return "App 不在前台（锁屏不抓图）" }
+        if frame == nil { return "还没有坐标系（等定位）" }
+        // musicA.168：P3D 自带锚点、朝向和屏幕图，不依赖瓦片的 chunk/fetch/handoff，也不再被 tile 队列挡住。
+        if perspBusy { return "上一帧还在抓图" }
+        if !BleLink.shared.isReady { return "蓝牙未连接" }
+        if force { return nil }
+        let since = Date().timeIntervalSince(perspLastTry)
+        if since < Self.perspMinInterval { return String(format: "距上一帧 %.1fs，要 ≥%.0fs", since, Self.perspMinInterval) }
+        var delta = abs(bearing - (perspBearing.isNaN ? bearing : perspBearing)).truncatingRemainder(dividingBy: 360)
+        if delta > 180 { delta = 360 - delta }
+        let moved = perspAnchor.map { hypot(x - $0.x, y - $0.y) } ?? 1e9
+        // 固件允许 8° / 40 m 内复用；这里 6° / 20 m 就换帧，保证画面不超出固件容忍
+        if perspBytes != nil, moved < Self.perspMoveM, delta < Self.perspTurnDeg {
+            return String(format: "没挪 %.0fm（%.0fm）也没转 %.0f°（%.0f°）", Self.perspMoveM, moved, Self.perspTurnDeg, delta)
+        }
+        return nil
+    }
+
+    /// 只在样式 15/16 + 高德源 + 前台 + 底图已确认时补一帧透视底图。
+    /// 固件收到 type 13 就用它当底图（楼块、侧面、立交桥都是高德画的，不再逐像素挤楼块）；
+    /// 没收到、或朝向差超过 8°，固件自己回退到原来的 rasterRows3D，不会变空屏。
+    private func maybePushPersp(x: Double, y: Double, bearing: Double, kmh: Int, force: Bool = false) {
+        let block = perspGate(x: x, y: y, bearing: bearing, force: force)
+        perspBlock = block ?? ""
+        perspNote = chunkAcked ? "" : String(format: "圆屏底图还没回执（已 %.0fs），不影响 3D 底图",
+                                             Date().timeIntervalSince(chunkSentAt))
+        guard block == nil, let f = frame else { return }
+        perspLastTry = Date(); perspBusy = true
+        perspBearing = bearing; perspAnchor = (x, y)
+        worker.async { [weak self] in
+            var packet: Data?
+            var detail = ""
+            do {
+                let built = try AmapSdkRaster.buildPersp(f, ax: x, ay: y, bearing: bearing, shouldCancel: { false })
+                packet = built.packet
+                detail = "\(built.shot.width)×\(built.shot.height) \(built.shot.dMin)…\(built.shot.dMax)m z\(String(format: "%.1f", built.shot.zoom))"
+            } catch { detail = error.localizedDescription }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.perspBusy = false
+                guard let packet = packet else {
+                    self.perspInfo = "3D 底图：\(detail)"
+                    MapPipelineTrace.event("persp-failed", ["reason": detail])
+                    return
+                }
+                self.perspBytes = packet
+                self.perspId = (self.perspId + 1) & 0xFF
+                self.perspAcked = false
+                self.perspInfo = "3D 底图 #\(self.perspId)：\(packet.count / 1024) KB，\(detail)"
+                MapPipelineTrace.event("persp-ready", ["id": self.perspId, "bytes": packet.count, "detail": detail])
+                self.sendPersp()
+            }
+        }
+    }
+
+    private func sendPersp() {
+        // P3D 与瓦片（小地图）开关独立：瓦片关着也必须发，否则圆屏只有底色
+        guard let b = perspBytes, Settings.shared.persp3D else { return }
+        perspSentAt = Date()
+        MapPipelineTrace.event("persp-send", ["id": perspId, "bytes": b.count, "ready": BleLink.shared.isReady])
+        // prio 10：插到 tile 前面发，否则 P3D 永远排在整块底图后面，圆屏一直显示旧瓦片
+        BleLink.shared.sendBulk(type: Self.TYPE_PERSP, id: perspId, data: b, prio: 10)
+    }
+
+    private func resetPersp() {
+        perspBytes = nil; perspAcked = true; perspBusy = false
+        perspAnchor = nil; perspBearing = Double.nan; perspInfo = ""; perspNote = ""
+    }
+
+    /// 设置页「立即传一帧」：跳过 7s / 40m / 块中心节流，立刻抢一帧
+    func forcePersp() {
+        let p = pose ?? (x: 0.0, y: 0.0, kmh: 0)
+        perspLastTry = .distantPast
+        maybePushPersp(x: p.x, y: p.y, bearing: lastBearing ?? 0, kmh: p.kmh, force: true)
+        mfcLastTry = .distantPast
+        maybePushMapfc(x: p.x, y: p.y, bearing: lastBearing ?? 0, force: true)
+    }
+
+    // MARK: - 样式18「晨昏双景」m04 语义帧（0.16.2.168 / 固件 musicA.185）
+
+    private func mfcGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
+        guard Self.THEME_M04.contains(Settings.shared.theme) else { return "非 M04 样式" }
+        guard !Settings.shared.amapKeyInUse.isEmpty else { return "未填高德 Key" }
+        guard BleLink.shared.isReady else { return "BLE 未就绪" }
+        guard UIApplication.shared.applicationState == .active else { return "后台不取图" }
+        if mfcBusy { return "正在取图" }
+        // 0.16.2.173：上一帧 type 14 仍在蓝牙发送队列中时禁止发新帧，防止 bulkQ.replace 把在途帧掐断导致高速永远收不到新帧
+        if !force, BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) { return "上一帧正在蓝牙传输" }
+        if force { return nil }
+        if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
+        if Date().timeIntervalSince(mfcLastTry) > 6 { return nil }   // 0.16.2.179：每 6s 保活刷新，与固件 25s 门闸对齐消除空窗
+        let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
+        let moveThreshold = isGlass ? 35.0 : Self.mfcMoveM
+        if let a = mfcAnchor, hypot(x - a.x, y - a.y) < moveThreshold,
+           !mfcBearing.isNaN, abs(bearing - mfcBearing) < Self.mfcTurnDeg { return "位移/转向不足" }
+        return nil
+    }
+
+    /// 样式18 专属：完整移植 S3-Gate M04（530×530 原生 0.65 m/px 45° 双截图 A7 楼块掩膜 → fmt 3 抗锯齿混色帧 → type14）。
+    private func maybePushMapfc(x: Double, y: Double, bearing: Double, kmh: Int = 0, force: Bool = false) {
+        // 海外导航只走栅格底图：绝不推高德 M04 语义帧（抓不到海外图 + 与海外 raster 双缓冲吃爆 PSRAM）。
+        guard !Settings.shared.overseasNav else { return }
+        let block = mfcGate(x: x, y: y, bearing: bearing, force: force)
+        guard block == nil, let f = frame else { return }
+        mfcLastTry = Date(); mfcBusy = true
+        mfcAnchor = (x, y); mfcBearing = bearing
+        // 0.16.2.177：按车速前瞻 2.0s 提前布设锚点（如 60km/h 前移 33m），配 ~2s 出帧节奏衔接更紧
+        let leadM = min(65.0, max(0.0, Double(kmh) / 3.6 * 2.0))
+        let rad = bearing * Double.pi / 180
+        let axLead = (x + sin(rad) * leadM).rounded()
+        let ayLead = (y + cos(rad) * leadM).rounded()
+        let lat = LocationService.shared.location?.coordinate.latitude ?? 31.23
+        let lon = LocationService.shared.location?.coordinate.longitude ?? 121.47
+        let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
+        let targetMpp = isGlass ? AmapCaptureHost.m04GlassTargetMpp : AmapCaptureHost.m04TargetMpp
+        let centerFwd = isGlass ? 130.0 : 55.0
+        AmapCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
+                                          targetMpp: targetMpp, centerForward: centerFwd) { [weak self] res in
+            guard let self else { return }
+            switch res {
+            case .failure(let err):
+                self.mfcBusy = false
+                self.status = "M04 取图失败：\(err.localizedDescription)"
+                MapPipelineTrace.event("mfc-failed", ["reason": err.localizedDescription])
+            case .success(let shot):
+                self.worker.async { [weak self] in
+                    guard let self else { return }
+                    let meta = MapfcEncoder.Meta(
+                        tok: 1, frame: f.id,
+                        xDm: Int32((axLead * 10).rounded()), yDm: Int32((ayLead * 10).rounded()),
+                        lat: lat, lon: lon, bearing: shot.bearing,
+                        mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
+                        route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av
+                    )
+                    let encoded = MapfcEncoder.encodeM04(
+                        plain: shot.plain, withBuildings: shot.withBuildings,
+                        w: shot.width, h: shot.height, meta: meta
+                    )
+                    let detail = "\(shot.width)×\(shot.height) \(shot.mmX)mm/px z\(String(format: "%.1f", shot.zoom))"
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.mfcBusy = false
+                        guard let encoded else {
+                            self.status = "M04 编码失败：\(detail)"
+                            MapPipelineTrace.event("mfc-failed", ["reason": "encode"])
+                            return
+                        }
+                        self.mfcBytes = encoded.data
+                        self.mfcId = (self.mfcId + 1) & 0xFF
+                        self.mfcAcked = false
+                        self.status = "M04 3D 帧 #\(self.mfcId)：\(encoded.data.count / 1024) KB，楼 \(encoded.bldCount) 栋，\(encoded.ncol) 色，\(detail)"
+                        MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": encoded.data.count, "blds": encoded.bldCount, "ncol": encoded.ncol])
+                        self.sendMapfc()
+                    }
+                }
+            }
+        }
+    }
+
+    private func sendMapfc() {
+        guard !Settings.shared.overseasNav else { return }
+        guard let b = mfcBytes, Self.THEME_M04.contains(Settings.shared.theme) else { return }
+        MapPipelineTrace.event("mfc-send", ["id": mfcId, "bytes": b.count, "ready": BleLink.shared.isReady])
+        BleLink.shared.sendBulk(type: Self.TYPE_MAPFC, id: mfcId, data: b, prio: 10)
+    }
+
+    private func resetMapfc() {
+        mfcBytes = nil; mfcAcked = true; mfcBusy = false
+        mfcAnchor = nil; mfcBearing = Double.nan; mfcLastTry = .distantPast
     }
 
     // MARK: - 路线
@@ -571,7 +1047,8 @@ final class MapFeeder: ObservableObject {
     }
 
     private func sendRoute() {
-        guard let b = routeBytes, enabled else { return }
+        // 路线与瓦片开关独立：关掉小地图也要画导航线
+        guard let b = routeBytes else { return }
         routeSentAt = Date()
         BleLink.shared.sendBulk(type: MapFeeder.TYPE_ROUTE, id: routeId, data: b)
     }
@@ -597,7 +1074,8 @@ final class MapFeeder: ObservableObject {
     }
 
     private func sendGhost() {
-        guard let b = ghostBytes, enabled else { return }
+        // 原路（幽灵车道）与瓦片开关独立
+        guard let b = ghostBytes else { return }
         ghostSentAt = Date()
         BleLink.shared.sendBulk(type: MapFeeder.TYPE_GHOST, id: ghostId, data: b)
     }
@@ -606,8 +1084,15 @@ final class MapFeeder: ObservableObject {
 
     /// 圆屏回复 "K,类型,编号"：这一份收齐了
     func onAck(type: Int, id: Int) {
+        // musicA.59：矢量简图发的是要素包（type 1），回执也算底图就绪，否则会反复重算。
+        if type == MapFeeder.TYPE_CHUNK, id == netId, Self.THEME_ROADNET.contains(Settings.shared.theme) {
+            chunkAcked = true
+            confirmedCenter = (chunkCx, chunkCy)
+            status = "圆屏已收到路网"
+            return
+        }
         if type == chunkType && id == chunkId {
-            chunkAcked = true; status = "圆屏已收到地图"
+            chunkAcked = true; chunkResendN = 0; status = "圆屏已收到地图"
             upgradeBase=nil
             confirmedCenter = (chunkCx, chunkCy);lastRoofUpgradeProbe = .distantPast
             DispatchQueue.main.async { [weak self] in self?.flushPreparedMap();self?.tryUpgradeBuildings() }
@@ -615,18 +1100,25 @@ final class MapFeeder: ObservableObject {
         }
         if type == MapFeeder.TYPE_ROUTE && id == routeId { routeAcked = true }
         if type == MapFeeder.TYPE_GHOST && id == ghostId { ghostAcked = true }
+        if type == Self.TYPE_PERSP && id == perspId { perspAcked = true }
+        if type == Self.TYPE_MAPFC && id == mfcId { mfcAcked = true }
     }
 
     /// 蓝牙重新连上 / 小地图重新打开：圆屏可能重启过，全部重发
     func resendAll() {
-        chunkAcked = false; routeAcked = false; ghostAcked = false
+        chunkAcked = false; routeAcked = false; ghostAcked = false; chunkResendN = 0
         sendChunk(); sendRoute(); sendGhost()
+        if perspBytes != nil { perspAcked = false; sendPersp() }
     }
 
     private func checkResend() {
         let b = BleLink.shared
         if !b.isReady || b.bulkPending { return }
-        if chunkBytes != nil && !chunkAcked && Date().timeIntervalSince(chunkSentAt) > 2 { sendChunk() }
+        let chunkWait: TimeInterval = 2.0
+        // 只补发 3 次：ACK 丢一次就无限重灌会让底图常年占住蓝牙队列（P3D 一帧都挤不进去）
+        if chunkBytes != nil, !chunkAcked, chunkResendN < 3, Date().timeIntervalSince(chunkSentAt) > chunkWait {
+            chunkResendN += 1; sendChunk()
+        }
         if routeBytes != nil && !routeAcked && Date().timeIntervalSince(routeSentAt) > RESEND { sendRoute() }
         if ghostBytes != nil && !ghostAcked && Date().timeIntervalSince(ghostSentAt) > RESEND { sendGhost() }
     }
@@ -640,16 +1132,37 @@ final class MapFeeder: ObservableObject {
     /// iOS v0.6 首页用的一句话状态
     var shortStatus: String {
         if !enabled { return "已关闭" }
+        if Settings.shared.overseasNav {
+            // 海外：优先显示最近一次取图结果，避免把失败原因藏成「导航时自动下载」。
+            if chunkAcked && haveChunk { return "圆屏已收到地图" }
+            if !overseasDiag.isEmpty { return String(overseasDiag.prefix(120)) }
+            if haveChunk { return "已下载，等圆屏收" }
+            return "导航时自动下载海外底图"
+        }
+        if Self.THEME_M04.contains(Settings.shared.theme) {
+            if !appActive {
+                return chunkAcked ? "后台 2D 地图兜底中（回前台恢复 3D）" : "后台正在传输 2D 地图…"
+            }
+            if mfcAcked && mfcBytes != nil { return "圆屏已收到 3D 地图" }
+            if mfcBusy { return "正在生成 3D 地图" }
+            if mfcBytes != nil { return "正在传输 3D 地图" }
+            return "导航时自动生成 3D 地图"
+        }
         if chunkAcked { return "圆屏已收到地图" }
         if status.hasPrefix("地图下载失败") { return "下载失败，稍后自动重试" }
         if status.hasPrefix("正在下载") { return "正在下载" }
+        // 不要把海外底图的失败原因藏成「导航时自动下载」；设置页/圆屏页要能直接看到是
+        // Google Static 没开、Key 受限，还是 Apple 快照超时（0.16.2.184）。
+        if status.contains("失败") || status.contains("不可用") || status.contains("超时") {
+            return String(status.prefix(90))
+        }
         if haveChunk { return "已下载，等圆屏收" }
         return "导航时自动下载"
     }
 
     var infoText: String {
         if !enabled { return "小地图已关闭" }
-        return "\(status)\n\(chunkInfo)\(chunkAcked ? "（圆屏已确认）" : "")\n\(routeInfo)\(routeAcked ? "（圆屏已确认）" : "")\n\(offlineStatus)"
+        return "\(status)\n\(chunkInfo)\(chunkAcked ? "（圆屏已确认）" : "")\n\(routeInfo)\(routeAcked ? "（圆屏已确认）" : "")\n\(offlineStatus)" + (overseasDiag.isEmpty ? "" : "\n\(overseasDiag)") + (perspInfo.isEmpty ? "" : "\n\(perspInfo)")
     }
 }
 

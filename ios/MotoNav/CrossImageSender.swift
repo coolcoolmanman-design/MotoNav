@@ -29,7 +29,7 @@ enum CrossImageSender {
     static let PH = 75
     static let bulkType = 9          // 全图
     static let prevType = 10         // 预览
-    static let PAL_N = 5
+    static let PAL_N = 6          // 0.16.2.129：4 灰 + 路线彩 + 箭头彩，须配固件 musicA.141+
 
     private static var lastHash: UInt64 = 0
     private static var lastSize = 0
@@ -49,6 +49,7 @@ enum CrossImageSender {
     @discardableResult
     static func send(_ image: UIImage) -> String {
         guard Settings.shared.crossOn else { return "路口放大图已关闭" }
+        guard !Settings.crossHiddenThemes.contains(Settings.shared.theme) else { return "该样式下路口放大图自动隐藏" }
         cancelPendingHide()                        // 新图到了：上一个路口的待隐藏作废，直接换图
         let night = Settings.shared.paletteNight    // 主线程取，别跨线程读 @Published
         lastImage = image
@@ -135,6 +136,18 @@ enum CrossImageSender {
         ctx.interpolationQuality = .high
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: W, height: H))
 
+        // 0.16.2.129：高德在夜间开关下未必总给深底图（反之亦然）。按原图自身平均亮度
+        // 决定映射方向，避免「夜间设置 + 浅底图」被反相成灰白浮窗，或深底图被继续压黑。
+        var lumSum = 0.0
+        var lumCnt = 0
+        for i in 0..<(W * H) where Int(rgba[i * 4 + 3]) >= 110 {
+            let rr = Int(rgba[i * 4]), gg = Int(rgba[i * 4 + 1]), bb = Int(rgba[i * 4 + 2])
+            lumSum += 0.299 * Double(rr) + 0.587 * Double(gg) + 0.114 * Double(bb)
+            lumCnt += 1
+        }
+        let srcDark = lumCnt > 0 && lumSum / Double(lumCnt) < 110
+        let darkMap = night && srcDark
+
         var rgb = [UInt8](repeating: 0, count: W * H * 3)
         var chroma = [UInt8](repeating: 0, count: W * H)
         for i in 0..<(W * H) {
@@ -153,15 +166,18 @@ enum CrossImageSender {
             var rr = r, gg = g, bb = b
             if isGray {
                 let v: Int
-                if night {
-                    v = Int(20.0 + (255.0 - lum) * 0.55)   // 灰阶反相：白(255)→20，黑(0)→160
+                if darkMap {
+                    // 0.16.2.129：不再反相。旧版白→20 / 黑→160，把夜间图的底色和道路
+                    // 一并抬到 v≈137~144（只差 7 级），箭头一旦落进灰阶就和路面糊在一起。
+                    // 现在保持原明暗：白字 188、深底 14~45、道路 43，对比自然拉开。
+                    v = Int(14.0 + lum * 0.68)
                 } else {
                     v = Int(24.0 + lum * 0.84)             // 白天：浅底深线，保留高德原图的明暗
                 }
                 rr = v; gg = v; bb = v
             } else {
-                if night {
-                    let target = 96.0 + lum * 0.50        // 彩色保留色相，把明度抬到深底上也看得清
+                if darkMap {
+                    let target = 110.0 + lum * 0.45       // 彩色保留色相，抬到深底上清晰可辨
                     let k = lum > 1 ? target / lum : 1.0
                     rr = min(255, Int(Double(r) * k))
                     gg = min(255, Int(Double(g) * k))
@@ -175,9 +191,16 @@ enum CrossImageSender {
         return Scene(rgb: rgb, chroma: chroma)
     }
 
-    /// 自适应 5 色：灰阶按本图实际亮度四等分取每档均值，第 5 个彩色槽只取高饱和像素的均值。
+    /// 自适应 5 色：前 4 个灰阶按本图实际亮度四等分取每档均值，第 5 个彩色槽锁给路线本体。
     /// 夜间反相后亮度落在 20~160，白天浅底落在 24~238，写死一组边界会让其中一套色带挤成一团，
     /// 所以边界改为按本图 min/max 动态计算。
+    ///
+    /// iOS 0.16.2.124：修「箭头和道路撞色」。旧版把 chroma>=70 的所有像素求均值当彩色槽，
+    /// 一旦图里同时有蓝色路线 + 绿色绿地 + 红色禁令牌，均值就变成低饱和脏色（实测 (140,182,214) 色差仅 74），
+    /// 和浅灰道路几乎同色，箭头就糊进路面了。新版按色相把高饱和像素分成 12 桶，取像素最多的那一桶
+    /// （路线本体面积最大）算中心色，其余色相的图标/绿地一律不参与；再把这个中心色往「纯」推一把
+    /// （饱和度提到满、亮度对齐道路两端，保证和 4 档灰都拉得开）。槽位固定：前 4 灰排序，第 5 恒为彩色，
+    /// 不再整体 sort——否则彩色槽会按亮度被塞进灰阶中间，nearest 就分不清了。
     private static func buildPalette(_ s: Scene) -> [(Int, Int, Int)] {
         var lo = 255, hi = 0
         for i in 0..<(W * H) where s.chroma[i] == 0 {
@@ -185,23 +208,21 @@ enum CrossImageSender {
             if v < lo { lo = v }
             if v > hi { hi = v }
         }
-        if hi - lo < 32 { lo = 0; hi = 255 }              // 退化保护：整张图几乎一个亮度
+        if hi - lo < 32 { lo = 0; hi = 255 }
         let step = Double(hi - lo + 1) / 4.0
 
         var sum = [(Int, Int, Int)](repeating: (0, 0, 0), count: 4)
         var cnt = [Int](repeating: 0, count: 4)
-        var cSum = (0, 0, 0), cCnt = 0
-        var strongSum = (0, 0, 0), strongCnt = 0
+        // 12 色相桶，只收高饱和像素；一个给路线本体，一个给箭头/图标。
+        var hueSum = [(Int, Int, Int)](repeating: (0, 0, 0), count: 12)
+        var hueCnt = [Int](repeating: 0, count: 12)
 
         for i in 0..<(W * H) {
             let r = Int(s.rgb[i * 3]), g = Int(s.rgb[i * 3 + 1]), b = Int(s.rgb[i * 3 + 2])
-            if s.chroma[i] > 0 {
-                cSum = (cSum.0 + r, cSum.1 + g, cSum.2 + b); cCnt += 1
-                // 彩色槽锁给最饱和的那部分像素：绿地 / POI 图标 / 禁令牌的色差一般 < 70，
-                // 路线本体（纯蓝或纯绿）稳稳在阈值之上，这样第 5 色就是「走哪条」。
-                if s.chroma[i] >= 70 {
-                    strongSum = (strongSum.0 + r, strongSum.1 + g, strongSum.2 + b); strongCnt += 1
-                }
+            if s.chroma[i] >= 55 {
+                var h = dominantHue(r, g, b)
+                if h < 0 { h = 0 }
+                hueSum[h] = (hueSum[h].0 + r, hueSum[h].1 + g, hueSum[h].2 + b); hueCnt[h] += 1
                 continue
             }
             let v = (r + g + b) / 3
@@ -211,31 +232,119 @@ enum CrossImageSender {
             sum[k] = (sum[k].0 + r, sum[k].1 + g, sum[k].2 + b); cnt[k] += 1
         }
 
-        var pal: [(Int, Int, Int)] = []
+        var grays: [(Int, Int, Int)] = []
         for k in 0..<4 {
             if cnt[k] > 0 {
-                pal.append((sum[k].0 / cnt[k], sum[k].1 / cnt[k], sum[k].2 / cnt[k]))
+                grays.append((sum[k].0 / cnt[k], sum[k].1 / cnt[k], sum[k].2 / cnt[k]))
             } else {
-                // 空档（比如整张图没有特别亮的区域）：用该档的代表值兜底，保证单调不发灰
                 let v = lo + Int(step * (Double(k) + 0.5))
-                pal.append((v, v, v))
+                grays.append((v, v, v))
             }
         }
-        if strongCnt > 0 {
-            pal.append((strongSum.0 / strongCnt, strongSum.1 / strongCnt, strongSum.2 / strongCnt))
-        } else if cCnt > 0 {
-            pal.append((cSum.0 / cCnt, cSum.1 / cCnt, cSum.2 / cCnt))
-        } else {
-            pal.append(pal[3])                      // 没有彩色就复制最亮档，凑满 5 个
+        grays.sort { ($0.0 + $0.1 + $0.2) < ($1.0 + $1.1 + $1.2) }
+
+        // 0.16.2.129：色相权重——蓝/青优先当路线，红/橙/黄优先当转向箭头，绿色地块降权。
+        // 旧版只有 1 个彩槽且纯按面积选，绿地常压过箭头；现在两槽分开，互不挤占。
+        // 路线槽认蓝/青（桶 8..11），箭头槽认红/橙/黄（桶 0..2），绿色地块两边都降权。
+        // 不能用同一套权重选两槽：参考视频里橙箭头面积大于蓝路线，统一权重会把箭头当路线、
+        // 把绿地当箭头，结果箭头和大片绿地同色，照样看不清。
+        let routeW: [Double] = [0.60, 0.60, 0.60, 0.70, 0.90, 0.90, 0.90, 1.00, 1.50, 1.50, 1.40, 1.10]
+        let arrowW: [Double] = [1.50, 1.50, 1.40, 0.90, 0.60, 0.60, 0.60, 0.70, 0.60, 0.60, 0.60, 0.80]
+        func routeScore(_ h: Int) -> Double { Double(hueCnt[h]) * routeW[h] }
+        func arrowScore(_ h: Int) -> Double { Double(hueCnt[h]) * arrowW[h] }
+
+        var routeHue = -1, bestRoute = 0.0
+        for h in 0..<12 where hueCnt[h] > 0 {
+            let sc = routeScore(h)
+            if sc > bestRoute { bestRoute = sc; routeHue = h }
         }
-        // 亮度单调递增，避免量化后色带倒挂
-        pal.sort { ($0.0 + $0.1 + $0.2) < ($1.0 + $1.1 + $1.2) }
+        var arrowHue = -1, bestArrow = 0.0
+        if routeHue >= 0 {
+            for h in 0..<12 where hueCnt[h] > 0 {
+                let d = abs(h - routeHue)
+                if min(d, 12 - d) < 3 { continue }        // 色相太近会和路线槽混
+                let sc = arrowScore(h)
+                if sc > bestArrow { bestArrow = sc; arrowHue = h }
+            }
+        }
+
+        func accent(_ h: Int) -> (Int, Int, Int)? {
+            guard h >= 0, hueCnt[h] > 0 else { return nil }
+            let c = hueSum[h]
+            return saturateAccent(c.0 / hueCnt[h], c.1 / hueCnt[h], c.2 / hueCnt[h], hueBucket: h)
+        }
+
+        var pal = grays
+        pal.append(accent(routeHue) ?? grays[3])          // 4 = 路线
+        if let a = accent(arrowHue) {
+            pal.append(a)                                 // 5 = 箭头/图标
+        } else {
+            // 图里没有第二个色相簇：固定高亮橙，车道箭头始终有独立色。
+            pal.append((255, 150, 0))
+        }
         return pal
     }
 
-    private static func nearest(_ r: Int, _ g: Int, _ b: Int, _ pal: [(Int, Int, Int)]) -> UInt8 {
-        var best = 0, bestD = Int.max
-        for i in 0..<pal.count {
+    /// 返回 0..11 的色相桶；色差太小返回 -1。
+    private static func dominantHue(_ r: Int, _ g: Int, _ b: Int) -> Int {
+        let mx = max(r, max(g, b)), mn = min(r, min(g, b))
+        let ch = mx - mn
+        if ch < 12 || mx == 0 { return -1 }
+        let hf: Double
+        if mx == r { hf = Double(g - b) / Double(ch) }
+        else if mx == g { hf = 2.0 + Double(b - r) / Double(ch) }
+        else { hf = 4.0 + Double(r - g) / Double(ch) }
+        var h = hf * 60.0
+        if h < 0 { h += 360 }
+        return Int(h / 30.0) % 12
+    }
+
+    /// 把路线色提纯：HSV 里只把饱和度拉满，保住色相和明度（deepScene 已按昼夜归一好明度，这里不动）。
+    /// 这样彩色槽和 4 档中性灰的色差自然拉开，nearest 时箭头像素不会再被分到灰阶槽。
+    /// 0.16.2.131：色相直接用调用方给的 12 桶中心（bucket*30+15°）重建，不再从均值反推。
+    /// 旧版把已经是 0..6 扇区单位的 h 又乘了 60（`let hh = h * 60.0`），扇区绕了 6 圈：
+    /// 蓝色路线被算成荧光绿、玫红箭头变粉紫、水面发紫。
+    private static func saturateAccent(_ r: Int, _ g: Int, _ b: Int, hueBucket: Int) -> (Int, Int, Int) {
+        let rf = Double(r) / 255, gf = Double(g) / 255, bf = Double(b) / 255
+        let mx = max(rf, gf, bf)
+        let v = mx                                         // 明度 = 原最大通道，保持
+        // 桶中心角度 (bucket*30+15)° 换成六扇区单位 0..6，sector 落在 0..5、f 落在 0..1。
+        let bucket = min(max(hueBucket, 0), 11)
+        let hh = (Double(bucket) * 30.0 + 15.0) / 60.0
+        let sector = Int(floor(hh)) % 6
+        let f = hh - floor(hh)
+        let p = 0.0, q = v * (1 - f), t = v * f
+        let out: (Double, Double, Double)
+        switch sector {
+        case 0: out = (v, t, p)
+        case 1: out = (q, v, p)
+        case 2: out = (p, v, t)
+        case 3: out = (p, q, v)
+        case 4: out = (t, p, v)
+        default: out = (v, p, q)
+        }
+        let cl = { (x: Double) -> Int in max(0, min(255, Int((x * 255).rounded()))) }
+        var res = (cl(out.0), cl(out.1), cl(out.2))
+        // 彩槽明度至少 150，深蓝/深绿才不会被量化成和灰阶一样的暗块。
+        let peak = max(res.0, max(res.1, res.2))
+        if peak > 0 && peak < 150 {
+            let k = 150.0 / Double(peak)
+            res = (min(255, Int(Double(res.0) * k)),
+                   min(255, Int(Double(res.1) * k)),
+                   min(255, Int(Double(res.2) * k)))
+        }
+        return res
+    }
+
+    /// 0.16.2.129：灰像素只在 0..3 量化，彩色像素只在 4..5 量化。
+    /// 旧版五个槽一起比，箭头色接近某档灰时会被 nearest 吞进灰阶，和道路同色。
+    private static func nearest(_ r: Int, _ g: Int, _ b: Int, _ colored: Bool,
+                                _ pal: [(Int, Int, Int)]) -> UInt8 {
+        let from = colored ? 4 : 0
+        let to = colored ? pal.count : min(4, pal.count)
+        guard from < to else { return 0 }
+        var best = from, bestD = Int.max
+        for i in from..<to {
             let c = pal[i]
             let dr = r - c.0, dg = g - c.1, db = b - c.2
             let d = dr * dr * 2 + dg * dg * 4 + db * db     // 近似人眼权重，绿>红>蓝
@@ -247,7 +356,8 @@ enum CrossImageSender {
     private static func mapIndex(_ s: Scene, pal: [(Int, Int, Int)]) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: W * H)
         for i in 0..<(W * H) {
-            out[i] = nearest(Int(s.rgb[i * 3]), Int(s.rgb[i * 3 + 1]), Int(s.rgb[i * 3 + 2]), pal)
+            out[i] = nearest(Int(s.rgb[i * 3]), Int(s.rgb[i * 3 + 1]), Int(s.rgb[i * 3 + 2]),
+                             s.chroma[i] >= 55, pal)
         }
         return out
     }
@@ -259,17 +369,20 @@ enum CrossImageSender {
         for y in 0..<PH {
             for x in 0..<PW {
                 var r = 0, g = 0, b = 0
+                var colored = false
                 for dy in 0..<2 {
                     let sy = y * 2 + dy
                     guard sy < H else { continue }
                     for dx in 0..<2 {
                         let sx = x * 2 + dx
                         guard sx < W else { continue }
-                        let i = (sy * W + sx) * 3
+                        let ci = sy * W + sx
+                        let i = ci * 3
                         r += Int(s.rgb[i]); g += Int(s.rgb[i + 1]); b += Int(s.rgb[i + 2])
+                        if s.chroma[ci] >= 55 { colored = true }
                     }
                 }
-                out[y * PW + x] = nearest(r / 4, g / 4, b / 4, pal)
+                out[y * PW + x] = nearest(r / 4, g / 4, b / 4, colored, pal)
             }
         }
         return out

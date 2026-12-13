@@ -8,3 +8,8 @@
 #import <MAMapKit/MAMapKit.h>
 #endif
 #import <AMapSearchKit/AMapSearchKit.h>
+// 腾讯导航 SDK（v7.11.x）：静默骑行导航跑红绿灯读秒回调，主 UI 仍是高德
+#if __has_include(<TencentNavKit/TencentNavKit.h>)
+#import <TencentNavKit/TencentNavKit.h>
+#import <TencentLBS/TencentLBS.h>
+#endif

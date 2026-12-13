@@ -4,14 +4,29 @@ import Foundation
 
 /// 圆屏 Tab：连接卡（产品正视 PNG）+ 圆屏显示 / 圆屏设置入口 + 胎压全字段。
 /// 第一卡：b7 无「圆屏导航」+ 电量/连接/CTA 同行；0.15.33 标题同「胎压监测」主色字号，CTA 略左、设备图仅右移（不改 DevicePuckHero 位图）。
+/// 0.16.2.119 / FO-282：Option A — 全宽「换一块圆屏」→ sheet「选择圆屏」（BleLink list/pick；自 0.16.2.117 重合入）。
+/// 0.16.2.122 / FO-287：sheet 分「历史设备」+「附近发现」；历史点按热切换，无需杀进程。
 struct DeviceConnectionCard<DisplayDest: View, SystemDest: View>: View {
     @ObservedObject var ble = BleLink.shared
     @ObservedObject var navi = NaviBridge.shared
     @ObservedObject var map = MapFeeder.shared
     @ObservedObject var settings = Settings.shared
     @ObservedObject private var connectAnim = ConnectAnimationCoordinator.shared
+    @State private var showScreens = false
     @ViewBuilder var displayDestination: () -> DisplayDest
     @ViewBuilder var systemDestination: () -> SystemDest
+
+    /// 当前绑定的圆屏 UUID（`ble_peripheral`），用于 sheet 标「当前已连接」。
+    private var boundScreenId: UUID? {
+        guard let s = UserDefaults.standard.string(forKey: "ble_peripheral") else { return nil }
+        return UUID(uuidString: s)
+    }
+
+    /// 附近发现：排除已在历史里的，避免与历史区重复。
+    private var nearbyScreens: [BleLink.ScreenChoice] {
+        let hist = Set(ble.screenHistory.map(\.id))
+        return ble.availableScreens.filter { !hist.contains($0.id) }
+    }
 
     var body: some View {
         CardView {
@@ -83,6 +98,18 @@ struct DeviceConnectionCard<DisplayDest: View, SystemDest: View>: View {
                 .offset(x: -4)
             }
 
+            // FO-278/282 Option A：全宽主按钮「换一块圆屏」→ 选择圆屏 sheet
+            VStack(spacing: 8) {
+                GlassButton(title: "换一块圆屏", style: .prominent) {
+                    showScreens = true
+                }
+                Text("扫描附近圆屏并选择连接")
+                    .font(.caption)
+                    .foregroundColor(AppTheme.sub)
+                    .frame(maxWidth: .infinity)
+            }
+            .padding(.top, 4)
+
             Divider().opacity(0.35)
 
             HStack(spacing: 0) {
@@ -97,6 +124,150 @@ struct DeviceConnectionCard<DisplayDest: View, SystemDest: View>: View {
                 .buttonStyle(.plain)
             }
         }
+        .sheet(isPresented: $showScreens) {
+            screenPickerSheet
+        }
+    }
+
+    private var screenPickerSheet: some View {
+        NavigationView {
+            List {
+                Section {
+                    if ble.screenHistory.isEmpty {
+                        Text("连接过的圆屏会出现在这里")
+                            .foregroundColor(AppTheme.sub)
+                    }
+                    ForEach(ble.screenHistory) { entry in
+                        Button {
+                            pickScreen(entry.id)
+                        } label: {
+                            historyRow(entry)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("历史设备")
+                }
+
+                Section {
+                    if nearbyScreens.isEmpty {
+                        Text(ble.availableScreens.isEmpty
+                             ? "正在搜索附近圆屏…"
+                             : "附近暂无新圆屏")
+                            .foregroundColor(AppTheme.sub)
+                    }
+                    ForEach(nearbyScreens) { screen in
+                        Button {
+                            pickScreen(screen.id)
+                        } label: {
+                            nearbyRow(screen)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text("附近发现")
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("历史设备可直接点按连接，无需断开杀进程；附近为实时 BLE 扫描。")
+                        Text("选定后将断开当前连接并绑定新圆屏。")
+                    }
+                    .font(.caption)
+                    .foregroundColor(AppTheme.sub)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("选择圆屏")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showScreens = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("重新搜索") { ble.beginScreenSelection() }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .onAppear { ble.beginScreenSelection() }
+        .onDisappear { ble.endScreenSelection() }
+    }
+
+    private func pickScreen(_ id: UUID) {
+        if id == boundScreenId, ble.isReady {
+            showScreens = false
+            return
+        }
+        ble.selectScreen(id)
+        showScreens = false
+        connectAnim.connectAutomatically()
+    }
+
+    private func historyRow(_ entry: BleLink.ScreenHistoryEntry) -> some View {
+        let isCurrent = entry.id == boundScreenId && ble.isReady
+        return HStack(spacing: 12) {
+            Image(systemName: isCurrent ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 22))
+                .foregroundColor(isCurrent ? AppTheme.accent : AppTheme.stroke)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(AppTheme.text)
+                Text(isCurrent
+                     ? "当前已连接"
+                     : "上次连接 · \(Self.relativeConnected(entry.lastConnectedAt)) · 点按连接")
+                    .font(.caption)
+                    .foregroundColor(isCurrent ? AppTheme.green : AppTheme.sub)
+            }
+            Spacer(minLength: 0)
+            if !isCurrent {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppTheme.sub)
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
+    private func nearbyRow(_ screen: BleLink.ScreenChoice) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "circle")
+                .font(.system(size: 22))
+                .foregroundColor(AppTheme.stroke)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(screen.name)
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(AppTheme.text)
+                Text("附近发现")
+                    .font(.caption)
+                    .foregroundColor(AppTheme.sub)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(AppTheme.sub)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+
+    private static func relativeConnected(_ date: Date) -> String {
+        let s = Int(Date().timeIntervalSince(date))
+        if s < 60 { return "刚刚" }
+        if s < 3600 { return "\(s / 60) 分钟前" }
+        if s < 86_400 { return "\(s / 3600) 小时前" }
+        let days = s / 86_400
+        if days == 1 {
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "zh_CN")
+            fmt.dateFormat = "昨天 HH:mm"
+            return fmt.string(from: date)
+        }
+        if days < 7 { return "\(days) 天前" }
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        fmt.dateFormat = "M月d日"
+        return fmt.string(from: date)
     }
 
     private func deviceQuickLinkLabel(_ title: String, _ icon: String) -> some View {
@@ -529,11 +700,13 @@ struct DeviceBackgroundCard: View {
                 Picker("漂移速度", selection: $settings.dynBgSpeedIdx) {
                     ForEach(Settings.dynBgSpeedNames.indices, id: \.self) { i in Text(Settings.dynBgSpeedNames[i]).tag(i) }
                 }.pickerStyle(.segmented)
-                Text("待机与动态背景始终深色（已取消白天浅底与昼夜自动切换）。地图夜间配色仍由「圆屏显示」控制。")
+                Text("辉光类风格始终深色；「像素夜景/白天」同构图手动选；「申花体育场」为白天草坪看台像素场景（与申花中央动画叠用）。地图夜间配色仍由「圆屏显示」控制。")
+                    .font(.caption2).foregroundColor(AppTheme.sub)
+                Text("仅待机首页生效（中央=动画、非全屏表盘）；音乐页 / 导航页 / 全屏表盘自绘底色，不会显示动态背景。")
                     .font(.caption2).foregroundColor(AppTheme.sub)
                 Text(bg.hasImage
                      ? "已上传自定义壁纸：动态背景暂停但保留已选风格，点「恢复默认」自动恢复。"
-                     : "6 种风格预览在右上圆屏；选「现有静态」零额外开销。")
+                     : "8 种风格预览在右上圆屏；选「现有静态」零额外开销。")
                     .font(.caption2).foregroundColor(bg.hasImage ? .orange : AppTheme.sub)
                 Text(settings.dynBgStatus).font(.caption).foregroundColor(AppTheme.sub)
                 Text("持久化方式：开机连 App 自动重推（掉电不丢）。App 本地保留最后一次选的图。")
@@ -655,6 +828,121 @@ private struct DynamicBgDial: View {
                     .frame(width: CGFloat(28 + i * 18) + CGFloat(4 * sin(phase * 2 + Double(i))),
                            height: CGFloat(28 + i * 18) + CGFloat(4 * sin(phase * 2 + Double(i))))
             }
+        } else if style == 6 {                           // 像素夜景：星月 + 楼群剪影 + 滚动虚线
+            ZStack {
+                ForEach(0..<14, id: \.self) { i in
+                    Circle()
+                        .fill(Color.white.opacity(i % 3 == 0 ? 0.85 : 0.40))
+                        .frame(width: i % 4 == 0 ? 2.5 : 1.5, height: i % 4 == 0 ? 2.5 : 1.5)
+                        .position(x: 8 + Double((i * 17) % 68), y: 6 + Double((i * 11) % 30))
+                }
+                // FO-220：原暖黄满圆改冷白弦月（亮盘 + 右上挖盘）
+                Circle()
+                    .fill(Color(red: 0.91, green: 0.95, blue: 0.98))
+                    .frame(width: 8, height: 8)
+                    .position(x: 60, y: 24)
+                Circle()
+                    .fill(Color(red: 0.05, green: 0.07, blue: 0.14))
+                    .frame(width: 7, height: 7)
+                    .position(x: 62.5, y: 22)
+                ForEach(0..<11, id: \.self) { i in
+                    let h = 12 + Double((i * 7) % 14)
+                    Rectangle()
+                        .fill(Color(red: 0.09, green: 0.13, blue: 0.29))
+                        .frame(width: 7 + Double(i % 3) * 2, height: h)
+                        .position(x: Double(i) * 8 + 4, y: 62 - h / 2)
+                }
+                Rectangle()
+                    .fill(Color(red: 0.07, green: 0.09, blue: 0.18))
+                    .frame(width: 84, height: 22)
+                    .position(x: 42, y: 73)
+                ForEach(0..<6, id: \.self) { i in
+                    let dx = (phase * 8).truncatingRemainder(dividingBy: 16)
+                    Rectangle()
+                        .fill(Color(red: 0.94, green: 0.75, blue: 0.33))
+                        .frame(width: 4, height: 1.5)
+                        .position(x: Double(i) * 16 + 4 - dx, y: 70)
+                }
+            }
+        } else if style == 7 {                           // 像素白天：太阳 + 飘云 + 玻璃反光楼群
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.12, green: 0.29, blue: 0.45),
+                                        Color(red: 0.61, green: 0.81, blue: 0.91)],
+                               startPoint: .top, endPoint: .bottom)
+                    .opacity(0.94)
+                ForEach(0..<3, id: \.self) { i in
+                    Capsule()
+                        .fill(Color.white.opacity(0.85))
+                        .frame(width: 14, height: 3)
+                        .position(x: 16 + Double(i * 26) + 3 * sin(phase * 0.4 + Double(i)),
+                                  y: 10 + Double(i * 9))
+                }
+                ForEach(0..<8, id: \.self) { i in
+                    let a = Double(i) * Double.pi / 4
+                    Capsule()
+                        .fill(Color(red: 1.0, green: 0.93, blue: 0.72))
+                        .frame(width: 3, height: 1.5)
+                        .rotationEffect(.radians(a))
+                        .position(x: 60 + 8 * cos(a), y: 24 + 8 * sin(a))
+                }
+                Circle()
+                    .fill(Color(red: 1.0, green: 0.82, blue: 0.36))
+                    .frame(width: 10, height: 10)
+                    .position(x: 60, y: 24)
+                ForEach(0..<11, id: \.self) { i in
+                    let h = 12 + Double((i * 7) % 14)
+                    Rectangle()
+                        .fill(Color(red: 0.40, green: 0.57, blue: 0.69))
+                        .frame(width: 7 + Double(i % 3) * 2, height: h)
+                        .position(x: Double(i) * 8 + 4, y: 62 - h / 2)
+                }
+                Rectangle()
+                    .fill(Color(red: 0.57, green: 0.64, blue: 0.69))
+                    .frame(width: 84, height: 22)
+                    .position(x: 42, y: 73)
+                ForEach(0..<6, id: \.self) { i in
+                    let dx = (phase * 8).truncatingRemainder(dividingBy: 16)
+                    Rectangle()
+                        .fill(Color.white.opacity(0.92))
+                        .frame(width: 4, height: 1.5)
+                        .position(x: Double(i) * 16 + 4 - dx, y: 70)
+                }
+            }
+        } else if style == 8 {                           // 申花体育场白天
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.45, green: 0.72, blue: 0.92),
+                                        Color(red: 0.70, green: 0.88, blue: 0.98)],
+                               startPoint: .top, endPoint: .bottom)
+                Rectangle()
+                    .fill(Color(red: 0.22, green: 0.28, blue: 0.42))
+                    .frame(width: 84, height: 14)
+                    .position(x: 42, y: 38)
+                ForEach(0..<18, id: \.self) { i in
+                    Circle()
+                        .fill(i % 3 == 0 ? Color.red.opacity(0.85) : Color.blue.opacity(0.75))
+                        .frame(width: 2.2, height: 2.2)
+                        .position(x: 6 + Double(i) * 4.2, y: 34 + Double(i % 2))
+                }
+                Rectangle()
+                    .fill(Color(red: 0.95, green: 0.95, blue: 0.97))
+                    .frame(width: 84, height: 5)
+                    .position(x: 42, y: 48)
+                Rectangle()
+                    .fill(Color(red: 0.28, green: 0.62, blue: 0.32))
+                    .frame(width: 84, height: 34)
+                    .position(x: 42, y: 68)
+                ForEach(0..<7, id: \.self) { i in
+                    let dx = (phase * 10).truncatingRemainder(dividingBy: 14)
+                    Rectangle()
+                        .fill(Color(red: 0.22, green: 0.52, blue: 0.26))
+                        .frame(width: 84, height: 1.2)
+                        .position(x: 42, y: 56 + Double(i) * 4)
+                    Rectangle()
+                        .fill(Color.white.opacity(0.55))
+                        .frame(width: 6, height: 1)
+                        .position(x: Double(i) * 14 + 4 - dx, y: 72)
+                }
+            }
         }
     }
 }
@@ -662,6 +950,8 @@ private struct DynamicBgDial: View {
 /// 胎压区：前/后轮 + 缩小轮胎图 + 阈值 / 配对等完整字段。
 struct DeviceTpmsSection: View {
     @ObservedObject var tpms = TpmsManager.shared
+    /// 生产面默认隐藏「发送测试帧」；「我的 → 关于 → 调试」可打开
+    var showTestFrame: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -671,6 +961,52 @@ struct DeviceTpmsSection: View {
             HStack(spacing: 10) {
                 tireCard(label: "前轮", reading: tpms.front)
                 tireCard(label: "后轮", reading: tpms.rear)
+            }
+            // 空态：明示非 GATT、等 ADV（对齐 mock 01）
+            if tpms.front == nil && tpms.rear == nil {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundColor(AppTheme.accent)
+                        .font(.subheadline)
+                    Text("气嘴只在上电/压力变化/转动时广播 · 非 GATT 连接")
+                        .font(.caption)
+                        .foregroundColor(AppTheme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12).fill(AppTheme.accentSoft))
+            }
+            // LIVE / 扫描状态行（对齐 mock 02）
+            HStack(spacing: 6) {
+                if tpms.front != nil || tpms.rear != nil {
+                    Text("LIVE")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(AppTheme.green)
+                    Text("·").font(.caption2).foregroundColor(AppTheme.sub)
+                    Text("已配对 \(tpms.pairedCount)/2")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(AppTheme.accent)
+                } else {
+                    Text(tpms.scanning ? "扫描中" : "未扫描")
+                        .font(.caption)
+                        .foregroundColor(AppTheme.sub)
+                    Text("·").font(.caption2).foregroundColor(AppTheme.sub)
+                    Text("未配对 \(tpms.pairedCount)/2")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(AppTheme.accent)
+                }
+                Spacer()
+                // 0.16.2.134 诊断三件套：本心跳窗口内广播数 / 最近一次解出读数 / 最近一次发圆屏。
+                // 直接区分「气嘴没广播」「iOS 没扫到」「没发出去」。
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("心跳 \(tpms.lastAdvs)")
+                        .font(.caption2)
+                        .foregroundColor(AppTheme.sub)
+                    Text("收到 \(tpmsAgeText(tpms.lastAdvAt)) · 已发 \(tpmsAgeText(tpms.lastTpSendAt))")
+                        .font(.caption2)
+                        .foregroundColor(AppTheme.sub)
+                }
             }
             CardView {
                 tpmsThreshold("低压报警", value: tpms.lowKpa, unit: "kPa") {
@@ -683,21 +1019,31 @@ struct DeviceTpmsSection: View {
                 } up: {
                     tpms.highTemp = min(110, tpms.highTemp + 5)
                 }
-                Text("越限时读数标红；气嘴静止不广播时保持最后一次读数")
+                Text("越限时读数标红；气嘴静止不广播时保持最后一次读数 · 高温默认 60°C 对齐圆屏")
                     .font(.caption2).foregroundColor(AppTheme.sub)
                 tpmsPairRow("前轮气嘴", id: tpms.frontId)
                 tpmsPairRow("后轮气嘴", id: tpms.rearId)
                 HStack(spacing: 10) {
                     GlassChip(title: "重新配对", icon: "arrow.triangle.2.circlepath", tint: AppTheme.accent, compact: true) { tpms.startRepair() }
-                    GlassChip(title: "发送测试帧", foreground: AppTheme.sub, compact: true) { tpms.sendTest() }
+                    if showTestFrame {
+                        GlassChip(title: "发送测试帧", foreground: AppTheme.sub, compact: true) { tpms.sendTest() }
+                    }
                 }
-                Text("扫描中 · 最近心跳 \(tpms.lastAdvs) 条广播 · 已配对 \(tpms.pairedCount)/2")
-                    .font(.caption2).foregroundColor(AppTheme.sub)
             }
         }
         .sheet(isPresented: $tpms.repairing) {
             TpmsRepairSheet()
         }
+    }
+
+    /// 诊断用的「多久以前」文案（胎压卡片右上角）
+    private func tpmsAgeText(_ d: Date?) -> String {
+        guard let d else { return "—" }
+        let s = Int(Date().timeIntervalSince(d))
+        if s < 1 { return "刚刚" }
+        if s < 60 { return "\(s)s 前" }
+        if s < 3600 { return "\(s / 60)m 前" }
+        return ">1h"
     }
 
     private func tireCard(label: String, reading: TpmsManager.Reading?) -> some View {
@@ -726,13 +1072,15 @@ struct DeviceTpmsSection: View {
                         Text(barText)
                             .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundColor(AppTheme.text)
-                        Text("bar").font(.caption).foregroundColor(AppTheme.sub)
+                        if reading != nil {
+                            Text("bar").font(.caption).foregroundColor(AppTheme.sub)
+                        }
                     }
                     if let r = reading {
                         tpmsMetricRow(icon: "thermometer.medium", text: "\(r.tempC)°C")
                         tpmsMetricRow(icon: batterySymbol(r.battPct), text: "\(r.battPct)%")
                     } else {
-                        Text("等待压力 · 温度 · 电量")
+                        Text("等待气嘴广播")
                             .font(.caption2).foregroundColor(AppTheme.sub)
                     }
                 }
@@ -779,11 +1127,14 @@ struct DeviceTpmsSection: View {
         HStack {
             Text(label).foregroundColor(AppTheme.text)
             Spacer()
+            // 视觉仍 28；contentShape ≥44 对齐 mock 03 / polish P0
             Button(action: down) {
                 Text("−").font(.subheadline.weight(.semibold))
                     .foregroundColor(AppTheme.text)
                     .frame(width: 28, height: 28)
                     .background(Capsule().fill(AppTheme.sunken))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }.buttonStyle(.plain)
             Text("\(value) \(unit)")
                 .font(.subheadline.weight(.semibold))
@@ -794,6 +1145,8 @@ struct DeviceTpmsSection: View {
                     .foregroundColor(AppTheme.text)
                     .frame(width: 28, height: 28)
                     .background(Capsule().fill(AppTheme.sunken))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
     }
@@ -822,9 +1175,27 @@ struct TpmsRepairSheet: View {
         NavigationView {
             List {
                 Section {
+                    repairStep(1, "触发气嘴广播", "上电瞬间 / 按下气嘴 / 转动车轮")
+                    repairStep(2, "点选前后轮", "选择要绑定的轮位")
+                    repairStep(3, "完成", "检查指定状态并完成配对")
+                } header: { Text("操作说明") }
+
+                Section {
                     if tpms.candidates.isEmpty {
-                        Text("正在扫描气嘴…\n请触发气嘴广播（上电瞬间 / 按下气嘴 / 转动车轮），扫到的气嘴会列在下面。")
-                            .font(.caption).foregroundColor(AppTheme.sub)
+                        VStack(spacing: 8) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.title2)
+                                .foregroundColor(AppTheme.sub)
+                            Text("目前没有检测到气嘴信号")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(AppTheme.text)
+                            Text("请触发气嘴广播后重试（非 GATT 连接 · 等 ADV）")
+                                .font(.caption)
+                                .foregroundColor(AppTheme.sub)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
                     } else {
                         ForEach(tpms.candidates) { c in
                             VStack(alignment: .leading, spacing: 6) {
@@ -837,12 +1208,18 @@ struct TpmsRepairSheet: View {
                                     .font(.caption).foregroundColor(AppTheme.sub)
                                 HStack(spacing: 10) {
                                     Button { tpms.assignFront(c.id) } label: {
-                                        Text("设为前轮").frame(maxWidth: .infinity)
+                                        Text("设为前轮")
+                                            .frame(maxWidth: .infinity)
+                                            .frame(minHeight: 44)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(tpms.frontId == c.id ? AppTheme.green : AppTheme.accent)
                                     Button { tpms.assignRear(c.id) } label: {
-                                        Text("设为后轮").frame(maxWidth: .infinity)
+                                        Text("设为后轮")
+                                            .frame(maxWidth: .infinity)
+                                            .frame(minHeight: 44)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.bordered)
                                     .tint(tpms.rearId == c.id ? AppTheme.green : AppTheme.accent)
@@ -851,22 +1228,28 @@ struct TpmsRepairSheet: View {
                             .padding(.vertical, 4)
                         }
                     }
-                } header: { Text("扫描到的气嘴（点按钮指定前后轮）") }
+                } header: {
+                    Text(tpms.candidates.isEmpty
+                         ? "候选气嘴列表"
+                         : "检测到的气嘴（\(tpms.candidates.count)）")
+                }
 
                 Section {
                     HStack {
                         Text("前轮").foregroundColor(AppTheme.text)
                         Spacer()
-                        Text(tpms.frontId.isEmpty ? "未指定" : "\(tpms.frontId.prefix(8))… 已指定")
-                            .foregroundColor(tpms.frontId.isEmpty ? AppTheme.sub : AppTheme.green)
+                        Text(tpms.frontId.isEmpty ? "未指定" : "已指定")
+                            .foregroundColor(tpms.frontId.isEmpty ? AppTheme.sub : AppTheme.accent)
+                            .fontWeight(tpms.frontId.isEmpty ? .regular : .semibold)
                     }
                     HStack {
                         Text("后轮").foregroundColor(AppTheme.text)
                         Spacer()
-                        Text(tpms.rearId.isEmpty ? "未指定" : "\(tpms.rearId.prefix(8))… 已指定")
-                            .foregroundColor(tpms.rearId.isEmpty ? AppTheme.sub : AppTheme.green)
+                        Text(tpms.rearId.isEmpty ? "未指定" : "已指定")
+                            .foregroundColor(tpms.rearId.isEmpty ? AppTheme.sub : AppTheme.accent)
+                            .fontWeight(tpms.rearId.isEmpty ? .regular : .semibold)
                     }
-                } header: { Text("当前指定") }
+                } header: { Text("指定状态") }
             }
             .navigationTitle("重新配对胎压气嘴")
             .navigationBarTitleDisplayMode(.inline)
@@ -881,5 +1264,139 @@ struct TpmsRepairSheet: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func repairStep(_ n: Int, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(n)")
+                .font(.caption.weight(.bold))
+                .foregroundColor(.white)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(AppTheme.accent))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold)).foregroundColor(AppTheme.text)
+                Text(detail).font(.caption).foregroundColor(AppTheme.sub)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// musicA.53 / 0.16.2.51：中央槽「组合」预制卡。预览与 CSP 同帧（正立、主体放大）。
+struct DeviceCenterSpriteCard: View {
+    var embedded = false
+    @ObservedObject var csp = CenterSpriteBridge.shared
+    @ObservedObject var ble = BleLink.shared
+
+    var body: some View {
+        Group {
+            if embedded { core } else { CardView { core } }
+        }
+    }
+
+    private var core: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("组合动画")
+                .font(.body.weight(.semibold))
+                .foregroundColor(AppTheme.text)
+            Text("固件内置 · 16 组合 · 选择即生效 · 无需 BLE 推送")
+                .font(.caption2)
+                .foregroundColor(AppTheme.sub)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("小人").font(.caption).foregroundColor(AppTheme.sub)
+            HStack(spacing: 8) {
+                ForEach(CenterSpriteGender.allCases) { g in
+                    Button { csp.setGender(g) } label: {
+                        Text(g.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(csp.gender == g ? .white : AppTheme.text)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(csp.gender == g ? AppTheme.accent : AppTheme.sunken)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("车型").font(.caption).foregroundColor(AppTheme.sub)
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()),
+                                GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(CenterSpriteVehicle.allCases) { v in
+                    Button { csp.setVehicle(v) } label: {
+                        Text(v.title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(csp.vehicle == v ? .white : AppTheme.text)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(csp.vehicle == v ? AppTheme.accent : AppTheme.sunken)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text("双态预览").font(.caption).foregroundColor(AppTheme.sub)
+            HStack(spacing: 12) {
+                previewRing(csp.previewSleep, title: "未连接 · 瞌睡+Zzz")
+                previewRing(csp.previewChase, title: "已连接 · 挥手")
+            }
+
+            if !csp.status.isEmpty {
+                Text(csp.status).font(.caption).foregroundColor(AppTheme.sub)
+            }
+
+            Button { csp.pushToDevice() } label: {
+                Text("应用到圆屏")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(csp.hasFrames && ble.isReady ? AppTheme.accent : AppTheme.accent.opacity(0.45)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!csp.hasFrames || csp.transferring || !ble.isReady)
+
+            if csp.hasFrames || csp.pushed {
+                Button { csp.clear() } label: {
+                    Text("恢复默认组合")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(AppTheme.sub)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.sunken.opacity(0.6)))
+                }
+                .buttonStyle(.plain)
+                .disabled(csp.transferring)
+            }
+        }
+    }
+
+    private func previewRing(_ img: UIImage?, title: String) -> some View {
+        let side: CGFloat = 132
+        return VStack(spacing: 6) {
+            ZStack {
+                Circle().fill(Color.black).frame(width: side, height: side)
+                if let img {
+                    Image(uiImage: img)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaledToFill()
+                        .frame(width: side, height: side)
+                        .clipShape(Circle())
+                } else {
+                    Text("—").foregroundColor(AppTheme.sub)
+                }
+            }
+            Text(title).font(.caption2).foregroundColor(AppTheme.sub)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
     }
 }

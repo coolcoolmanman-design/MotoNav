@@ -5,6 +5,8 @@ enum MapCoveragePolicy {
     /// Existing building packets remain usable; extra screenshot passes yield at highway speeds.
     static func mayCaptureBuildings(kmh:Int)->Bool {kmh<60}
     static func radius(kmh: Int) -> Double {
+        // Coverage already uses max(120, kmh) at call sites — conservative vs FW subtle far (−0.08).
+        // Do not reference Settings here: ios/tests/maps compiles this file standalone.
         let scale = min(0.6, max(0.38, 0.85 - Double(max(0, kmh)) * 0.006))
         return 292 / scale
     }
@@ -42,9 +44,10 @@ enum MapCoveragePolicy {
         return 60
     }
     static func needsRefresh(x: Double, y: Double, cx: Double, cy: Double, bearing: Double, kmh: Int,
-                             preparationSeconds: Double = 12) -> Bool {
+                             preparationSeconds: Double = 24) -> Bool {
         // Leave time for rendering, processing and BLE delivery before the current map expires.
-        let distance = Double(max(0, kmh)) / 3.6 * max(1, min(30, preparationSeconds))
+        // 0.16.2.91: 12s → 24s ahead so basemap+building prefetch starts earlier while active.
+        let distance = Double(max(0, kmh)) / 3.6 * max(1, min(45, preparationSeconds))
         let angle = bearing * .pi / 180
         let viewSpeed = max(120, kmh) // Firmware zoom recovers gradually after slowing down.
         return !covers(x: x, y: y, cx: cx, cy: cy, kmh: viewSpeed, margin: 100) ||
@@ -53,10 +56,15 @@ enum MapCoveragePolicy {
     }
 }
 
-/// Samples the actual route every 600 m, with 800 m lookahead and overlapping 2.4 km blocks.
+/// Samples the actual route every 600 m, with overlapping 2.4 km blocks.
+/// 0.16.2.91: display lookahead 800→1600 m; prep horizon 12→24 s.
 struct RouteMapPlan {
     struct Node: Equatable { let x: Double, y: Double, distance: Double }
     static let step = 600.0, half = 1200.0
+    /// Along-route display lookahead (meters beyond progress) when picking the next cache node.
+    static let displayLookaheadM = 1600.0
+    /// Time horizon used by preparationTarget (seconds of travel at current speed).
+    static let preparationHorizonS = 24.0
     let points: [(x: Double, y: Double)], cumulative: [Double], length: Double
     private(set) var nodes: [Node] = []
     init(_ points: [(x: Double, y: Double)]) throws {
@@ -92,12 +100,13 @@ struct RouteMapPlan {
         return max(0, result)
     }
     func target(progress: Double, initial: Bool) -> Int {
-        max(0, min(nodes.count - 1, Int(floor((progress + (initial ? Self.step / 2 : 800)) / Self.step))))
+        let ahead = initial ? Self.step / 2 : Self.displayLookaheadM
+        return max(0, min(nodes.count - 1, Int(floor((progress + ahead) / Self.step))))
     }
     /// Capture a future usable block before it can yet cover the current viewport.
     /// Projection follows the route through turns rather than extending the current heading.
     func preparationTarget(progress: Double, kmh: Int) -> Int {
-        let predicted = min(length, max(0, progress) + Double(max(0,kmh))/3.6*12)
+        let predicted = min(length, max(0, progress) + Double(max(0, kmh)) / 3.6 * Self.preparationHorizonS)
         let point = at(predicted)
         return displayTarget(progress:predicted,x:point.x,y:point.y,kmh:kmh)
     }
@@ -125,7 +134,7 @@ final class RouteMapCache {
         self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("route_maps")
     }
     private func file(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int) -> URL {
-        let generation = style == 1 ? 3 : (style == 0 ? 2 : 1)
+        let generation = (style == 1 || style == 14) ? 3 : (style == 0 ? 2 : 1)
         return root.appendingPathComponent("styles-v\(generation)-\(style)/\(buildings && source == 3 ? "v2" : "v1")-\(source)-\(buildings ? "buildings" : "base")/\(frame.refLat)_\(frame.refLng)/\(Int(node.x))_\(Int(node.y)).bin")
     }
     func read(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int = 1) -> Data? {
@@ -173,8 +182,8 @@ final class RouteMapCache {
         lock.lock(); defer { lock.unlock() }
         // Earlier classified maps include pale-land mesh artifacts. Reclaim them
         // before enforcing the quota, so a full old cache cannot block its replacement.
-        if style == 0 || style == 1 {
-            for generation in (style == 1 ? [1, 2] : [1]) {
+        if style == 0 || style == 1 || style == 14 {
+            for generation in ((style == 1 || style == 14) ? [1, 2] : [1]) {
                 let obsolete=root.appendingPathComponent("styles-v\(generation)-\(style)",isDirectory:true)
                 if FileManager.default.fileExists(atPath:obsolete.path) {try FileManager.default.removeItem(at:obsolete)}
             }
@@ -252,10 +261,12 @@ struct MapHandoffBuffer {
 /// does not leave distant route blocks waiting behind expensive building passes.
 enum RouteMapPreparationPolicy {
     struct Job {let index:Int, buildings:Bool}
+    /// Nodes beyond prep target still treated as “near” for base+building catch-up (was +2 ≈1.2 km).
+    static let nearExtraNodes = 5
     static func next(base:[Bool],complete:[Bool],display:Int,target:Int,buildings:Bool,kmh:Int,available:[Bool])->Job? {
         guard !base.isEmpty,base.count==complete.count,base.count==available.count else {return nil}
         let d=max(0,min(base.count-1,display)),t=max(d,min(base.count-1,target))
-        let near=Array(d...min(base.count-1,t+2))
+        let near=Array(d...min(base.count-1,t+nearExtraNodes))
         if let i=near.first(where:{!base[$0] && available[$0]}) {return Job(index:i,buildings:false)}
         let roadsReady=near.allSatisfy{base[$0]}
         let order=Array(t..<base.count)+Array(0..<t)

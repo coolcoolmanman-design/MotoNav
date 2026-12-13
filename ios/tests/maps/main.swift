@@ -13,7 +13,9 @@ check(plan.nodes.count == 5 && plan.length == 2400, "600m route spacing")
 check(plan.nodes[2] == RouteMapPlan.Node(x: 1200, y: 0, distance: 1200), "Follow actual corner")
 check(plan.nodes.last?.y == 1200, "Include destination")
 check(plan.progress(x: 1200, y: 700, previous: 1200) == 1900, "Project onto route")
-check(plan.target(progress: 600, initial: false) == 2, "800m forward lookup")
+check(RouteMapPlan.displayLookaheadM == 1600, "0.16.2.91 display lookahead is 1600m")
+check(plan.target(progress: 600, initial: false) == 3, "1600m forward lookup")
+check(RouteMapPlan.preparationHorizonS == 24, "0.16.2.91 preparation horizon is 24s")
 check(plan.target(progress: 0, initial: true) == 0, "Start with first block")
 let highway = try RouteMapPlan([(0, 0), (12000, 0)])
 for distance in stride(from: 0.0, through: 12000, by: 20) {
@@ -26,7 +28,11 @@ check(highway.displayTarget(progress: 200, x: 200, y: 0, kmh: 120) == 0, "Do not
 check(highway.displayTarget(progress: 240, x: 240, y: 0, kmh: 120) == 1, "Start a safe overlapping block before the midpoint")
 check(highway.displayTarget(progress: 240, x: 240, y: 0, kmh: 0) == 0, "Stationary display remains on nearest block")
 check(MapCoveragePolicy.needsRefresh(x: 100, y: 0, cx: 0, cy: 0, bearing: 90, kmh: 120), "Reserve processing and BLE time ahead of the map edge")
-check(!MapCoveragePolicy.needsRefresh(x: 100, y: 0, cx: 0, cy: 0, bearing: 270, kmh: 120), "Returning toward the centre does not refresh early")
+// 0.16.2.91: prep horizon 24s — at 120 km/h that is ~800 m; returning at highway
+// speed from x=100 would leave the tile. Use a moderate return speed so the
+// projected point stays covered (same intent as the old 12s/120 km/h case).
+check(!MapCoveragePolicy.needsRefresh(x: 100, y: 0, cx: 0, cy: 0, bearing: 270, kmh: 40), "Returning toward the centre does not refresh early")
+check(MapCoveragePolicy.needsRefresh(x: 100, y: 0, cx: 0, cy: 0, bearing: 270, kmh: 120), "Longer 24s horizon at highway return still triggers refresh when projected off-tile")
 for speed in [40, 60, 120, 150] {
     var confirmed = highway.nodes[0], pending: (node: RouteMapPlan.Node, arrives: Double)?
     var time = 0.0, uninterrupted = true

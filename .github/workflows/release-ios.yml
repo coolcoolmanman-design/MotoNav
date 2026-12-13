@@ -50,6 +50,7 @@ on:
       - cursor/ios-ui-cool-tech-fe71
       - cursor/ios-sync-fw-opt-c2ef
       - cursor/ios-0.16.2.14-autorotate-790c
+      - ios-v0.16.2.192-tnk-watch
     paths:
       - RELEASE_VERSION
       - docs/RELEASE-IOS-*.md
@@ -95,6 +96,19 @@ jobs:
             sleep $((i * 20))
           done
           exit 1
+      - name: Build unsigned watchOS app and stage for companion embed
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/MotoNavWatch.xcodeproj -scheme MotoNavWatch \
+            -destination 'generic/platform=watchOS' -configuration Release \
+            -derivedDataPath /tmp/MotoNavWatchDD \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM= build
+          APP=$(find /tmp/MotoNavWatchDD/Build/Products/Release-watchos -maxdepth 1 -name 'MotoNavWatch.app')
+          test -n "$APP"
+          rm -rf ios/PrebuiltWatch/MotoNavWatch.app
+          mkdir -p ios/PrebuiltWatch
+          ditto "$APP" ios/PrebuiltWatch/MotoNavWatch.app
+          echo "watch app version: $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' ios/PrebuiltWatch/MotoNavWatch.app/Info.plist)"
       - name: Build unsigned iPhone IPA
         run: |
           set -o pipefail

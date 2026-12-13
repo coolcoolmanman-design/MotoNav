@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ObjectiveC
+import CoreLocation
 
 /// 版本：跟随 App 版本（见 Config.swift）
 ///
@@ -23,6 +24,33 @@ final class DriveViewController: NSObject, ObservableObject {
     weak var view: AMapNaviDriveView?
     var onClose: (() -> Void)?
     @Published var showMore = false
+    /// 高德导航视图内部的 MAMapView（SDK 未公开，运行时从子视图层级挖出来）
+    /// 挖到后缓存；若被移出层级（视图重建）自动重挖
+    private weak var internalMapView: MAMapView?
+
+    /// 把灯的经纬度转成屏幕点（本页 overlay 与 DriveView 同坐标系，可直接 .position 定位）
+    /// 出屏（含缓冲 80pt）返回 nil，圆标隐藏
+    func screenPoint(for coord: CLLocationCoordinate2D) -> CGPoint? {
+        if internalMapView == nil || internalMapView?.superview == nil {
+            internalMapView = findInternalMapView()
+        }
+        guard let m = internalMapView else { return nil }
+        let pt = m.convert(coord, toPointTo: nil)
+        let b = m.bounds
+        guard pt.x > -80, pt.y > -80, pt.x < b.width + 80, pt.y < b.height + 80 else { return nil }
+        return pt
+    }
+
+    private func findInternalMapView() -> MAMapView? {
+        guard let root = view else { return nil }
+        var queue: [UIView] = [root]
+        while !queue.isEmpty {
+            let v = queue.removeFirst()
+            if let m = v as? MAMapView { return m }
+            queue.append(contentsOf: v.subviews)
+        }
+        return nil
+    }
     /// 高德 setter 常同步回调 didChangeTrackingMode；无门闩时 reassert 再写 trackingMode 会栈溢出闪退
     private var applyingCamera = false
 
@@ -142,6 +170,8 @@ struct AMapDriveViewRep: UIViewRepresentable {
 struct NaviScreen: View {
     @ObservedObject var navi = NaviBridge.shared
     @ObservedObject var settings = Settings.shared
+    @ObservedObject var location = LocationService.shared
+    @ObservedObject var tlight = TencentLightBridge.shared
     @StateObject private var drive = DriveViewController()
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClose = false
@@ -152,6 +182,7 @@ struct NaviScreen: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             AMapDriveViewRep(controller: drive, night: settings.paletteNight).ignoresSafeArea()
+            lightOverlay.allowsHitTesting(false)          // 高德原版风格：读秒圆标钉在地图路口原位
             if !navi.showArrived {
                 topOverlay
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -204,6 +235,7 @@ struct NaviScreen: View {
     /// 顶部浮层：自绘转向卡（整合高德顶卡+底栏"到达"）+ 更快路线提示
     private var topOverlay: some View {
         VStack(spacing: 10) {
+            if location.backgroundPermissionNotGranted { backgroundLocationWarning }
             turnCard
             crossCard
             if navi.uiSuggestMin > 0 {                  // iOS v0.2 高德发现更快的路线
@@ -224,9 +256,42 @@ struct NaviScreen: View {
 
     /// iOS 0.16.2.22 路口放大图预览：验证高德 showCrossImage 到底给了什么（比例 / 尺寸 / 透明 / 体积）。
     /// 点标题可折叠，不影响导航；下一步才是把它压成 16 色 RLE 推到圆屏。
+    private var backgroundLocationWarning: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "location.slash.fill").foregroundColor(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("请开启“始终允许”定位").font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                Text("锁屏和后台导航需要。请到 设置 → MotoNav → 位置 选择“始终”，并允许精确定位。")
+                    .font(.caption).foregroundColor(AppTheme.hudSub)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button("去设置") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            .font(.caption.weight(.semibold))
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16).fill(AppTheme.hudCard))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.orange.opacity(0.55)))
+    }
+
+    /// 腾讯红绿灯读秒圆标（高德原版风格：钉在地图路口原位，圆底随灯色，内嵌读秒）
+    /// 数据来自 TencentLightBridge（骑行静默会话回调自带灯坐标）；无数据 / 过期 / 无权限 / 出屏时不显示
+    /// TimelineView 每 0.25s 重算一次屏幕位置（灯回调只有 1Hz，重算让圆标跟住地图平移）
+    private var lightOverlay: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            if let lc = tlight.displayField, let coord = tlight.lightCoord,
+               let pt = drive.screenPoint(for: coord) {
+                TrafficLightBadge(state: lc.state, sec: lc.sec, dist: lc.dist)
+                    .position(pt)
+                    .transition(.opacity)
+            }
+        }
+    }
+
     @ViewBuilder
-    private var crossCard: some View {
-        if let img = navi.crossImage {
+    private var crossCard: some View {        if let img = navi.crossImage {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     showCrossPreview.toggle()
@@ -237,6 +302,15 @@ struct NaviScreen: View {
                         Text("路口图预览").font(.caption.weight(.semibold))
                         Spacer()
                         Text(navi.crossDebug)
+                            .font(.caption2.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    HStack(spacing: 4) {
+                        Image(systemName: "location.fill").font(.caption2.weight(.bold))
+                        Text("GPS").font(.caption.weight(.semibold))
+                        Spacer()
+                        Text(navi.gpsDebug)
                             .font(.caption2.monospaced())
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -398,5 +472,49 @@ struct NaviScreen: View {
         .liquidGlass(RoundedRectangle(cornerRadius: 22))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .allowsHitTesting(false)
+    }
+}
+
+/// 读秒圆标：白色描边圆 + 灯色底 + 等宽秒数；下方“前方 N 米”小胶囊
+/// 尺寸随距离缩放（近大远小，高德同款语义）：≤120m 64pt → ≥400m 44pt
+private struct TrafficLightBadge: View {
+    let state: Int
+    let sec: Int
+    let dist: Int
+
+    private var fill: Color {
+        state == 1 ? Color(red: 0.20, green: 0.85, blue: 0.42)
+      : state == 2 ? Color(red: 1.00, green: 0.72, blue: 0.11)
+      : Color(red: 1.00, green: 0.27, blue: 0.23)      // 红（0）/ 其他按红处理
+    }
+
+    private var diameter: CGFloat {
+        let t = min(max(CGFloat(dist - 120) / 280, 0), 1)   // 120→400m 线性 0→1
+        return 64 - 20 * t
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                Circle().fill(Color.white.opacity(0.9))
+                Circle().fill(fill).padding(4)
+                Text("\(sec)")
+                    .font(.system(size: diameter * 0.42, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
+                    .minimumScaleFactor(0.6)
+            }
+            .frame(width: diameter, height: diameter)
+            .shadow(color: Color.black.opacity(0.25), radius: 3, y: 1)
+            Text("前方 \(dist) 米")
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+                .foregroundColor(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.black.opacity(0.45)))
+        }
+        .animation(.easeInOut(duration: 0.2), value: sec)
+        .animation(.easeInOut(duration: 0.3), value: state)
     }
 }

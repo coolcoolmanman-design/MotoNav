@@ -22,6 +22,12 @@ final class BleLink: NSObject, ObservableObject {
 
     @Published var status = "未连接"
     struct ScreenChoice:Identifiable { let id:UUID;let name:String }
+    /// 曾连接圆屏（UserDefaults `ble_screen_history`）；换屏 sheet「历史设备」。
+    struct ScreenHistoryEntry: Identifiable, Codable, Equatable {
+        let id: UUID
+        var name: String
+        var lastConnectedAt: Date
+    }
     @Published private(set) var screenName=""
     @Published private(set) var screenBattery:Int?
     /// Connect / 圆屏 Tab 仍读 batteryPercent / peripheralName（fork 壳）
@@ -30,7 +36,21 @@ final class BleLink: NSObject, ObservableObject {
     /// #G 传感器通道是否就绪
     var sensorChannelReady: Bool { isReady && txNotifyReady }
     @Published private(set) var screenCharging=false
+    /// musicA.50：电量管理页电压 / 近几小时折线
+    @Published private(set) var batteryMillivolts: Int?
+    struct BatterySample: Identifiable {
+        let id = UUID()
+        let date: Date
+        let percent: Int
+    }
+    @Published private(set) var batteryHistory: [BatterySample] = []
+    private let batteryHistoryMaxAge: TimeInterval = 6 * 3600
+    private let batteryHistoryMinGap: TimeInterval = 60
     @Published private(set) var availableScreens:[ScreenChoice]=[]
+    /// FO-287：持久化历史设备（点按即可换连，无需杀进程）
+    @Published private(set) var screenHistory:[ScreenHistoryEntry]=[]
+    private let screenHistoryKey = "ble_screen_history"
+    private let screenHistoryLimit = 12
     private var screenChoices:[UUID:CBPeripheral]=[:]
     private var choosingScreen=false
     @Published private(set) var mediaLyricsSupported = false
@@ -99,6 +119,7 @@ final class BleLink: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        screenHistory = Self.loadScreenHistory(key: screenHistoryKey)
         central = CBCentralManager(delegate: self, queue: .main,
                                    options: [CBCentralManagerOptionRestoreIdentifierKey: "motonav.central"])
         clockObserver=NotificationCenter.default.addObserver(forName:UIApplication.significantTimeChangeNotification,object:nil,queue:.main){[weak self] _ in self?.syncPhoneClock(force:true)}
@@ -135,6 +156,13 @@ final class BleLink: NSObject, ObservableObject {
     func beginScreenSelection() {
         choosingScreen=true;availableScreens=[];screenChoices=[:]
         if let p=peripheral {addScreenChoice(p)}
+        // 历史设备：系统已知外设预热进 screenChoices，点按即可换连（无需正在广播）
+        if central.state == .poweredOn, !screenHistory.isEmpty {
+            let ids = screenHistory.map(\.id)
+            for p in central.retrievePeripherals(withIdentifiers: ids) {
+                screenChoices[p.identifier] = p
+            }
+        }
         guard central.state == .poweredOn else{return}
         central.scanForPeripherals(withServices:[serviceUUID],options:nil)
     }
@@ -149,14 +177,55 @@ final class BleLink: NSObject, ObservableObject {
             availableScreens.append(ScreenChoice(id:p.identifier,name:p.name ?? "MotoNav 圆屏"))
         }
     }
+    /// 选定圆屏：断开当前 → 绑定并连接（历史 / 附近同一路径；热切换）。
     func selectScreen(_ id:UUID) {
-        guard central.state == .poweredOn,let chosen=screenChoices[id] else{return}
+        guard central.state == .poweredOn else{return}
+        let chosen: CBPeripheral?
+        if let cached = screenChoices[id] {
+            chosen = cached
+        } else if let retrieved = central.retrievePeripherals(withIdentifiers: [id]).first {
+            screenChoices[id] = retrieved
+            chosen = retrieved
+        } else {
+            status = "找不到该圆屏，请靠近后重新搜索"
+            return
+        }
+        guard let chosen else { return }
         choosingScreen=false;central.stopScan()
         if peripheral === chosen,chosen.state == .connected {return}
-        if let old=peripheral {central.cancelPeripheralConnection(old)}
+        // 先断当前，再连所选（历史设备可达，无需杀 App）
+        if let old=peripheral, old !== chosen {central.cancelPeripheralConnection(old)}
         peripheral=nil;wantConnected=true;connectionRetries=0;retryAfter=0
         UserDefaults.standard.set(id.uuidString,forKey:"ble_peripheral")
+        let histName = screenHistory.first(where:{$0.id==id})?.name
+        rememberScreen(id: id, name: chosen.name ?? histName ?? "MotoNav 圆屏")
         attach(chosen)
+    }
+
+    private func rememberScreen(id: UUID, name: String) {
+        var next = screenHistory.filter { $0.id != id }
+        next.insert(ScreenHistoryEntry(id: id, name: name, lastConnectedAt: Date()), at: 0)
+        if next.count > screenHistoryLimit { next = Array(next.prefix(screenHistoryLimit)) }
+        screenHistory = next
+        Self.saveScreenHistory(next, key: screenHistoryKey)
+    }
+
+    private static func loadScreenHistory(key: String) -> [ScreenHistoryEntry] {
+        guard let data = UserDefaults.standard.data(forKey: key) else {
+            // 迁移：仅有 ble_peripheral 时也进历史，方便首次打开 sheet
+            if let idStr = UserDefaults.standard.string(forKey: "ble_peripheral"),
+               let id = UUID(uuidString: idStr) {
+                return [ScreenHistoryEntry(id: id, name: "MotoNav 圆屏", lastConnectedAt: Date())]
+            }
+            return []
+        }
+        return (try? JSONDecoder().decode([ScreenHistoryEntry].self, from: data)) ?? []
+    }
+
+    private static func saveScreenHistory(_ entries: [ScreenHistoryEntry], key: String) {
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
     }
     func forgetOtherPhones() {
         guard isReady,verified else{return}
@@ -185,16 +254,35 @@ final class BleLink: NSObject, ObservableObject {
 
     func disconnect() {
         wantConnected = false
+        // musicA.86+/0.16.2.80+：立刻假离线，停心跳 P / 时钟，避免 #OFF 后又写出队尾消息清掉固件 appBye。
+        isReady = false
+        txNotifyReady = false
+        verified = false
         handshake.begin(.idle,now:ProcessInfo.processInfo.systemUptime)
         central.stopScan()
-        if let p = peripheral {
+        queue.removeAll()
+        bulkQ.reset(); bulkBarrier.reset(); bulkWriteSerial += 1
+        mapReceipt.reset(); mapMeter.reset(); lastWasCommand = false
+        if let p = peripheral, let rx = rxChar {
             // zelda40.2：发 #OFF 强制离线，挡住 HID 自动重连后的假 ready。
-            sendOnce("#OFF")
+            // 直接写特征值（isReady 已 false，pump/sendOnce 不会再发别的）。
+            let off = Data("#OFF".utf8)
+            let useResponse = rx.properties.contains(.write)
+                && off.count <= p.maximumWriteValueLength(for: .withResponse)
+            p.writeValue(off, for: rx, type: useResponse ? .withResponse : .withoutResponse)
+            lastWriteAt = Date()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                 guard let self, let p = self.peripheral else { return }
+                self.rxChar = nil; self.txChar = nil
                 self.central.cancelPeripheralConnection(p)
             }
+        } else if let p = peripheral {
+            rxChar = nil; txChar = nil
+            central.cancelPeripheralConnection(p)
         }
+        MotionG.shared.stop()
+        MusicBridge.shared.resetAMS()
+        status = "未连接"
     }
 
     private func attach(_ p: CBPeripheral) {
@@ -280,13 +368,18 @@ final class BleLink: NSObject, ObservableObject {
         if msg.hasPrefix("#TIME,"){sendClock(msg);return}
         let k = keyOf(msg)
         if msg == "C" {                                 // 清屏：状态全部忘掉（亮度、风格、方向这些设置除外）
-            let keep: Set<String> = ["#b", "#t", "#BC", "#R", "#Q", "#n", "#m", "#r", "#w"]
+            let keep: Set<String> = ["#b", "#t", "#BC", "#R", "#Q", "#n", "#m", "#r", "#w", "#3D"]
             lastState = lastState.filter { keep.contains($0.key) }
             stateOrder = stateOrder.filter { keep.contains($0) }
             lastImg.removeAll()
             queue.removeAll { $0.key?.hasPrefix("B") == true }
         }
-        if k != "P" {
+        // ui.5：到达帧 "A,0" 是一次性事件，不进重连补发缓存。否则断连重连时
+        // onLinkReady() 会整批复发，固件收到就 inNav=true / navDist=0，
+        // 圆屏从待机页跳回「剩余 0」的导航页。本帧仍正常入队，庆祝动画不受影响。
+        let arrivalFrame = (msg == "A,0")
+        let tripSummary = msg.hasPrefix("#O")   // 行程总结也是一次性帧，别在 lastState 里越攒越多
+        if k != "P" && !arrivalFrame && !tripSummary {
             if lastState[k] == nil { stateOrder.append(k) }
             lastState[k] = msg
         }
@@ -311,6 +404,27 @@ final class BleLink: NSObject, ObservableObject {
     func setScreenFast(_ on: Bool) {
         screenFast = on ? 1 : 0
         sendOnce(on ? "#f,1" : "#f,0")
+    }
+
+    /// 导航会话结束：丢弃导航瞬时帧的缓存与未发送队列项。
+    /// onLinkReady() 重连时会整批补发 lastState；若不清除，上一趟的 A,0 / 方向帧 /
+    /// #e 剩余里程会把圆屏重新拉回导航页（剩余显示 0）。队列里排在 C 之后的尾帧同理，
+    /// BLE 写有 pacer，看起来就像「结束后过一会儿又自己回去了」。
+    /// 只清缓存与队列，不向圆屏发任何命令，避免抢关到达庆祝和设备端 OK。
+    /// #z（巡航）、#M1/#M0（进度开关）是持久状态，故意保留；导航途中重连还要靠
+    /// "NAV" 缓存恢复画面，所以本方法只在会话真正结束时调用。
+    func dropNavigationTransient() {
+        let keys: Set<String> = ["NAV", "#e", "#p", "#v", "#g", "#k", "#c", "#j",
+                                 "#u", "#x", "#y", "#h", "#o", "#J"]
+        func isNav(_ key: String) -> Bool {
+            keys.contains(key) || key.hasPrefix("#O")
+        }
+        lastState = lastState.filter { !isNav($0.key) }
+        stateOrder.removeAll { isNav($0) }
+        queue.removeAll { out in
+            guard let key = out.key else { return false }
+            return isNav(key)
+        }
     }
 
     /// Drop cached weather before resetting the screen; reconnect must not replay stale data.
@@ -349,7 +463,7 @@ final class BleLink: NSObject, ObservableObject {
     /// 每片：'M' 类型 编号 总片数(2) 片序号(2) 总字节(4) 偏移(4) + 数据
     /// prio：插队优先级（预览 20 > 路口图全图/路线 10 > 底图 0）；pumpNow=false 只入队不启动，
     /// 让调用方能把两段数据按顺序摆好再一次性开闸（两段式路口图就靠这个）。
-    func sendBulk(type: Int, id: Int, data: Data, prio: Int = -1, pumpNow: Bool = true) {
+    func sendBulk(type: Int, id: Int, data: Data, prio: Int = -1, pumpNow: Bool = true, append: Bool = false) {
         guard isReady else { return }
         if type==3,bulkPending(type:type,id:id) {return}
         let payload = maxWrite - BULK_HEADER
@@ -378,7 +492,7 @@ final class BleLink: NSObject, ObservableObject {
         // 这里写死 9/10 而不引用 CrossImageSender：那个文件被 #if canImport(UIKit) 包着，
         // 让 BleLink 反向依赖它会平白多一层编译条件。
         let p = prio >= 0 ? prio : (type == 10 ? 20 : (type == MapFeeder.TYPE_ROUTE || type == 9 ? 10 : 0))
-        bulkQ.replace(type:type,id:id,packets:packets,prioritize:p > 0,prio:p)
+        bulkQ.replace(type:type,id:id,packets:packets,prioritize:p > 0,prio:p,append:append)
         bulkKB += total / 1024
         if pumpNow { pump() }
     }
@@ -391,6 +505,12 @@ final class BleLink: NSObject, ObservableObject {
     func cancelMapTransfers() {bulkQ.cancel(types:[1,3]);mapReceipt.reset();mapMeter.cancel()}
     /// 作废某一 bulk 类型尚未发完的分包（电子吧唧 type 7 在导航开始时调用）。
     func cancelBulk(type: Int) { bulkQ.cancel(types: [type]) }
+    /// WiFi 接管某类大块时清掉 BLE 队列里同类型碎片，避免双通道抢带宽（WiFi 地图加速）
+    func clearBulk(type: Int) {
+        bulkQ.cancel(types: [type])
+        bulkWriteSerial += 1
+        pump()
+    }
     func mapPayloadRemaining(id:Int)->Int {bulkQ.payloadRemaining(type:3,id:id)}
     @Published var bulkKB = 0                         // 累计发了多少 KB 地图数据（调试用）
 
@@ -563,7 +683,10 @@ final class BleLink: NSObject, ObservableObject {
         MapFeeder.shared.resendAll()                    // 圆屏可能重启过：地图块和路线重发
         MotionG.shared.start()                          // 手机传感器 G 值兜底
         CoverBridge.shared.resendLast()                 // 封面 type 5 补发
+        CoverQueueBridge.shared.resend()                // FO-225b：封面流队列 type 12 补发
         MusicBridge.shared.refresh(force: true)
+        // 已绑气嘴时强制续发 #TP；async 避开 onLinkReady 同栈重入
+        DispatchQueue.main.async { TpmsManager.shared.forceResend() }
     }
 }
 
@@ -602,6 +725,7 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
         guard p === peripheral else { return }
         status = "已连接，正在读取服务…"
         UserDefaults.standard.set(p.identifier.uuidString, forKey: "ble_peripheral")
+        rememberScreen(id: p.identifier, name: p.name ?? (screenName.isEmpty ? "MotoNav 圆屏" : screenName))
         discover(p)
     }
 
@@ -722,6 +846,15 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             BackgroundBridge.shared.noteDeviceCached()
             return
         }
+        if s == "CAP,CSP,1" {
+            // musicA.50/52 中央组合精灵（bulk type 11）
+            CenterSpriteBridge.shared.resendIfPossible()
+            return
+        }
+        if s == "CSP,cached,1" {
+            CenterSpriteBridge.shared.noteDeviceCached()
+            return
+        }
         if s == "CAP,CXG,1" {
             // musicA.26 固件支持路口放大图（bulk type 9）
             if !crossSupported { crossSupported = true }
@@ -736,8 +869,28 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             // musicA.31：圆屏电池在位但油量计读到越界值时，旧固件会发 -1；旧逻辑直接置 nil，
             // 圆屏 tab 的「设备电量」就变成「—」。V,-1 只代表「这次没读到」，不是没电池，
             // 所以保留上一次的有效值（真断连/真拔电池时 didConnect/didDisconnect 会清空）。
-            if let v = Int(parts[1]), (0...100).contains(v) { screenBattery = v }
+            if let v = Int(parts[1]), (0...100).contains(v) {
+                screenBattery = v
+                recordBatterySample(v)
+            }
             screenCharging=parts[2]=="1"
+            if parts.count >= 5, let mv = Int(parts[4]), mv > 0 { batteryMillivolts = mv }
+            return
+        }
+        if parts.first == "LP", parts.count >= 2, let on = Int(parts[1]) {
+            Settings.shared.lowPowerReply(on)
+            return
+        }
+        if parts.first == "LPA", parts.count >= 2, let on = Int(parts[1]) {
+            Settings.shared.lowPowerAutoReply(on)
+            return
+        }
+        if parts.first == "PBO", parts.count >= 2, let on = Int(parts[1]) {
+            Settings.shared.pwrBatOffReply(on)
+            return
+        }
+        if parts.first == "IDLEOFF", parts.count >= 2, let on = Int(parts[1]) {
+            Settings.shared.idleAutoOffReply(on)
             return
         }
         if parts.first == "ML", parts.count == 2, ["0", "1"].contains(parts[1]) {
@@ -779,6 +932,17 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             return
         }
         onNotify?(s)
+    }
+
+    /// musicA.50：采样 V 到近几小时折线（最少间隔 60s，保留 6h）
+    private func recordBatterySample(_ pct: Int) {
+        let now = Date()
+        if let last = batteryHistory.last, now.timeIntervalSince(last.date) < batteryHistoryMinGap {
+            return
+        }
+        batteryHistory.append(BatterySample(date: now, percent: pct))
+        let cut = now.addingTimeInterval(-batteryHistoryMaxAge)
+        batteryHistory.removeAll { $0.date < cut }
     }
 }
 

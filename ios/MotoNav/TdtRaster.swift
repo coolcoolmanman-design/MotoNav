@@ -152,6 +152,75 @@ enum TdtRaster {
         return l
     }
 
+    /// 生成以 (cx, cy)（平面米坐标）为中心、半边长 half 米的免 Key 高德 HTTP 2D 矢量瓦片（纯网络，iOS 后台 100% 可用，原生 GCJ-02 零偏移）
+    static func buildAmapHttp(_ f: MapGeo.Frame, cx: Double, cy: Double, half: Double) throws -> Result {
+        let n = Int((2 * half / MPP).rounded())
+        let x0 = Int((cx - half).rounded())
+        let y0 = Int((cy + half).rounded())
+        let col = (0..<n).map { i in mx(f.lng(Double(x0) + (Double(i) + 0.5) * MPP)) }
+        let row = (0..<n).map { j in my(f.lat(Double(y0) - (Double(j) + 0.5) * MPP)) }
+        let tx0 = Int(floor(col[0] / 256)), tx1 = Int(floor(col[n - 1] / 256))
+        let ty0 = Int(floor(row[0] / 256)), ty1 = Int(floor(row[n - 1] / 256))
+        let g = Grid(n: n, x0: x0, y0: y0, col: col, row: row, tx0: tx0, ty0: ty0, tw: tx1 - tx0 + 1, th: ty1 - ty0 + 1)
+        if g.tw * g.th > 120 { throw Fail("需要的高德瓦片太多（\(g.tw * g.th)）") }
+        let list = tileList(g)
+        var out = [[UInt32]?](repeating: nil, count: list.count)
+        var hits = 0
+        var err: String?
+        let lock = NSLock()
+        let group = DispatchGroup()
+        let cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("amap_http/\(Z)")
+        for (i, t) in list.enumerated() {
+            let file = cacheRoot.appendingPathComponent("\(t.x)/\(t.y).png")
+            if let d = try? Data(contentsOf: file), d.count > 100, let px = decode(d) { out[i] = px; hits += 1; continue }
+            let host = ((t.x + t.y) & 3) + 1
+            let url = URL(string: "https://webrd0\(host).is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&scl=2&x=\(t.x)&y=\(t.y)&z=\(Z)")!
+            var req = URLRequest(url: url)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+            group.enter()
+            session.dataTask(with: req) { data, resp, e in
+                defer { group.leave() }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                var px: [UInt32]?
+                var msg: String?
+                if let e = e { msg = e.localizedDescription }
+                else if code != 200 { msg = "高德 HTTP 瓦片返回 \(code)" }
+                else if let d = data, let p = decode(d) {
+                    px = p
+                    try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? d.write(to: file)
+                } else { msg = "高德 HTTP 瓦片解析失败" }
+                lock.lock()
+                if let p = px { out[i] = p } else if err == nil { err = msg }
+                lock.unlock()
+            }.resume()
+        }
+        group.wait()
+        let ok = out.compactMap { $0 }
+        guard !ok.isEmpty else { throw Fail(err ?? "高德 HTTP 瓦片下载失败") }
+        let blank = [UInt32](repeating: 0xF5F3EC, count: 256 * 256)
+        let tiles = out.map { $0 ?? blank }
+        var raw = [UInt32](repeating: 0, count: n * n)
+        raw.withUnsafeMutableBufferPointer { r in
+            for j in 0..<n {
+                let py = g.row[j]
+                let ty = Int(floor(py / 256)) - g.ty0
+                let iy = min(255, max(0, Int(py - Double(ty + g.ty0) * 256.0)))
+                for i in 0..<n {
+                    let pxx = g.col[i]
+                    let tx = Int(floor(pxx / 256)) - g.tx0
+                    let ix = min(255, max(0, Int(pxx - Double(tx + g.tx0) * 256.0)))
+                    r[j * n + i] = tiles[ty * g.tw + tx][iy * 256 + ix]
+                }
+            }
+        }
+        let idx2 = MapGeo.classifyAmapBase(raw, w: n, h: n)
+        let bytes = MapGeo.encodeRaster(frameId: f.id, x0: g.x0, y0: g.y0, w: n, h: n, mmPerPx: Int(MPP * 1000), idx: idx2)
+        if bytes.count > 480_000 { throw Fail("压缩后 \(bytes.count / 1024) KB，超过圆屏缓冲") }
+        return Result(bytes: bytes, tiles: g.tw * g.th, fromCache: hits)
+    }
+
     /// 生成以 (cx, cy)（平面米坐标）为中心、半边长 half 米的图片地图
     static func build(_ f: MapGeo.Frame, cx: Double, cy: Double, half: Double, key: String) throws -> Result {
         let g = grid(f, cx, cy, half, MPP)
