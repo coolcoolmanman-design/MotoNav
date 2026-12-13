@@ -1579,7 +1579,7 @@ struct ContentView: View {
                 Text("风格").foregroundColor(AppTheme.text)
                 Spacer()
                 Picker("风格", selection: $settings.theme) {
-                    ForEach(Settings.themeOrder, id: \.self) { t in Text(Settings.themeName(t)).tag(t) }
+                    ForEach(settings.overseasNav ? Settings.overseasThemeOrder : Settings.themeOrder, id: \.self) { t in Text(Settings.themeName(t)).tag(t) }
                 }
                 .tint(ContentView.cyan)
             }
@@ -1617,39 +1617,39 @@ struct ContentView: View {
                     Text("未填 Google Key：请在下方 Key 设置粘贴（Routes API + Static Maps 底图都要用）。")
                         .font(.caption2).foregroundColor(.orange)
                 }
-                // 0.16.2.190：海外 3D 视角（圆屏）——固件自带 T3D 引擎，Apple 源试验版
-                if settings.overseasProvider == .apple {
-                    Toggle("海外 3D 视角（圆屏）", isOn: $settings.overseasRound3D)
-                        .foregroundColor(AppTheme.text).tint(ContentView.pink)
-                    Text("开启后圆屏底图由固件渲染成斜俯视 3D（与国内 3D 样式同一引擎，转弯跟转、路线对齐）。底图路名已去除。Google 源暂不支持。")
-                        .font(.caption2).foregroundColor(ContentView.sub)
-                }
+                Text("海外已开放全套圆屏样式（除高德专属「晨昏双景」）；选择样式 15/16/17 时，Apple 与 Google 源均自动开启 3D 视角与 3D 建筑物。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
             }
             Toggle("小地图", isOn: $settings.mapOn).foregroundColor(AppTheme.text).tint(ContentView.pink)
-            if settings.mapOn && !settings.overseasNav {
-                Text("地图来源").foregroundColor(AppTheme.text)
-                Picker("地图来源", selection: Binding(
-                    get: { settings.mapSource },
-                    set: { settings.setMapSource($0) }
-                )) {
-                    Text("高德").tag(MapFeeder.SRC_AMAP)
-                    Text("天地图").tag(MapFeeder.SRC_TDT)
+            if settings.mapOn {
+                if !settings.overseasNav {
+                    Text("地图来源").foregroundColor(AppTheme.text)
+                    Picker("地图来源", selection: Binding(
+                        get: { settings.mapSource },
+                        set: { settings.setMapSource($0) }
+                    )) {
+                        Text("高德").tag(MapFeeder.SRC_AMAP)
+                        Text("天地图").tag(MapFeeder.SRC_TDT)
+                    }
+                    .pickerStyle(.segmented)
+                    Text(settings.mapSource == MapFeeder.SRC_TDT
+                         ? "天地图 vec_w HTTP 底图 → RLE/BLE；罪恶都市可叠高德建筑轮廓（仅前台提取）。锁屏只发已缓存包。"
+                         : "高德 SDK 截图底图；「卫星图」风格仍走天地图 img_w。底图全程走 BLE 分包。")
+                        .font(.caption2).foregroundColor(ContentView.sub)
+                    if settings.mapSource == MapFeeder.SRC_TDT && settings.tdtKeyInUse.isEmpty {
+                        Text("未填天地图 Key：取图会明确失败。打开下方「Key 设置」粘贴服务端 Key。")
+                            .font(.caption2).foregroundColor(.orange)
+                    }
                 }
-                .pickerStyle(.segmented)
-                Text(settings.mapSource == MapFeeder.SRC_TDT
-                     ? "天地图 vec_w HTTP 底图 → RLE/BLE；罪恶都市可叠高德建筑轮廓（仅前台提取）。锁屏只发已缓存包。"
-                     : "高德 SDK 截图底图；「卫星图」风格仍走天地图 img_w。底图全程走 BLE 分包。")
-                    .font(.caption2).foregroundColor(ContentView.sub)
-                if settings.mapSource == MapFeeder.SRC_TDT && settings.tdtKeyInUse.isEmpty {
-                    Text("未填天地图 Key：取图会明确失败。打开下方「Key 设置」粘贴服务端 Key。")
-                        .font(.caption2).foregroundColor(.orange)
-                }
-                if (settings.theme == 1 || settings.theme == 14 || settings.theme == 15 || settings.theme == 16 || settings.theme == 17) && (settings.mapSource == MapFeeder.SRC_AMAP || settings.mapSource == MapFeeder.SRC_TDT) {
+                if (settings.overseasNav && (settings.theme == 1 || settings.theme == 14))
+                    || (!settings.overseasNav && (settings.theme == 1 || settings.theme == 14 || settings.theme == 15 || settings.theme == 16 || settings.theme == 17) && (settings.mapSource == MapFeeder.SRC_AMAP || settings.mapSource == MapFeeder.SRC_TDT)) {
                     Toggle("俯视建筑轮廓", isOn: $settings.buildings).foregroundColor(AppTheme.text).tint(ContentView.pink)
                     Text(ble.buildingsSupported
-                         ? (settings.mapSource == MapFeeder.SRC_TDT
-                            ? "圆屏支持建筑图层：底图天地图，轮廓来自高德双截图（须前台预缓存）"
-                            : "圆屏支持建筑图层，默认提取高德建筑俯视轮廓")
+                         ? (settings.overseasNav
+                            ? "圆屏支持建筑图层：样式 15/16/17 自动开启 3D 建筑，样式 1/14 由此开关控制"
+                            : (settings.mapSource == MapFeeder.SRC_TDT
+                               ? "圆屏支持建筑图层：底图天地图，轮廓来自高德双截图（须前台预缓存）"
+                               : "圆屏支持建筑图层，样式 16/17 前台真 3D 语义楼宇 + 锁屏自动切预缓存 3D 建筑"))
                          : "正在查询圆屏建筑能力；确认前先显示普通底图")
                         .font(.caption2).foregroundColor(ContentView.sub)
                     if ble.isReady && !ble.buildingsSupported {
@@ -1658,7 +1658,9 @@ struct ContentView: View {
                     if !map.buildingInfo.isEmpty { Text(map.buildingInfo).font(.caption).foregroundColor(ContentView.sub) }
                 }
                 Text(map.offlineStatus).font(.caption).foregroundColor(ContentView.sub)
-                Text("选定路线后请在前台等沿线底图/建筑缓存完成；锁屏后只发送已缓存包，不再新开高德双截图。")
+                Text(settings.overseasNav
+                     ? "Google 源底图与 3D 建筑支持锁屏后台实时获取；Apple 源请在前台等沿线缓存完成后再锁屏。"
+                     : "选定路线后请在前台等沿线底图/建筑缓存完成；锁屏后只发送已缓存包，不再新开高德双截图。")
                     .font(.caption2).foregroundColor(ContentView.sub)
                 Text("走过的路线").foregroundColor(AppTheme.text)
                 Picker("走过的路线", selection: $settings.trail) {

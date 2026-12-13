@@ -75,24 +75,25 @@ final class RouteOfflineMaps {
         }
         let appActive = UIApplication.shared.applicationState == .active
         let overseas = Settings.shared.overseasNav
-        // 天地图 HTTP 底图可在锁屏预取；高德底图与任何建筑双截图必须前台。
-        // 国外 SDK 截图（Apple/Google）必须前台预取；切后台后由缓存继续供图，保证图不断。
-        let allowHttpBase = source == MapFeeder.SRC_TDT
+        let overseasGoogle = overseas && Settings.shared.overseasProvider == .google
+        // 天地图 HTTP 与海外 Google Static Maps（纯 HTTP，含 3D 建筑）可在锁屏预取；
+        // 高德底图/双截图与 Apple MKMapSnapshotter 必须前台，切后台后由缓存继续供图。
+        let allowHttpBase = (source == MapFeeder.SRC_TDT) || overseasGoogle
         guard appActive || allowHttpBase else {
-            onStatus("沿线离线地图：\(baseCount)/\(ready.count) 块可用；回到 App 前台继续下载"); return
-        }
-        if overseas && !appActive {
-            onStatus("国外底图：\(baseCount)/\(ready.count) 块已缓存，切后台继续用缓存供图"); return
+            onStatus(overseas
+                ? "国外底图：\(baseCount)/\(ready.count) 块已缓存，切后台继续用缓存供图"
+                : "沿线离线地图：\(baseCount)/\(ready.count) 块可用；回到 App 前台继续下载")
+            return
         }
         guard !foregroundBusy() else { return }
         let now=Date()
-        // 锁屏不安排建筑步骤（prepareRoofs=false），只补天地图底图缓存。
-        let prepareRoofs = buildings && appActive
+        // 锁屏不安排高德/Apple 双截图建筑步骤，但海外 Google HTTP 锁屏也可直接出 3D 建筑。
+        let prepareRoofs = buildings && (appActive || overseasGoogle)
         guard let next=RouteMapPreparationPolicy.next(base:baseReady,complete:ready,display:display,target:target,
             buildings:prepareRoofs,kmh:currentSpeed(),available:retryAt.map{now >= $0}) else {
                 return
         }
-        let i=next.index,includeBuildings=next.buildings && appActive
+        let i=next.index,includeBuildings=next.buildings && (appActive || overseasGoogle)
         busy = true
         let node = plan.nodes[i]
         onStatus("息屏底图准备：\(baseCount)/\(ready.count) 块，\(baseCount==ready.count ? (prepareRoofs ? "道路已备齐，补充建筑" : "道路已备齐（锁屏不提建筑）"):"优先准备整条路线道路")")
@@ -102,9 +103,11 @@ final class RouteOfflineMaps {
                 if self.token.isCancelled { throw MapProcessingError.cancelled }
                 let packet: Data
                 if Settings.shared.overseasNav {
-                    // 国外导航：SDK 截图（Apple/Google）→ 16 色底图包，写同一缓存管线。
+                    // 0.16.2.195：国外多样式底图 + 15/16/17 自动 3D 建筑，写同一缓存管线。
                     packet = try OverseasRaster.build(self.frame, cx: node.x, cy: node.y,
                         provider: Settings.shared.overseasProvider,
+                        style: self.style,
+                        includeBuildings: includeBuildings,
                         shouldCancel: { self.token.isCancelled || job.isCancelled }).packet
                     DispatchQueue.main.async { if !self.token.isCancelled { self.baseReady[i] = true; self.onReady(node) } }
                 } else if self.source == MapFeeder.SRC_AMAP {

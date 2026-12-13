@@ -44,7 +44,7 @@ enum AmapSdkRaster {
         let half = satellite ? 700.0 : 1200.0
         let n = satellite ? 400 : 1200, x = Int((cx - half).rounded()), y = Int((cy + half).rounded())
         let roads:[UInt8],base:Data
-        if includeBuildings,!satellite,(style==1||style==14),let cached=preparedBase,
+        if includeBuildings,!satellite,(style==1||style==14||style==15||style==16||style==17),let cached=preparedBase,
            RasterPacket.valid(cached,frame:f.id,x:x,y:y),!RasterPacket.isBuilding(cached),
            MapStyleTransfer.matches(cached,style:style),let decoded=RasterPacket.decode(cached) {
             roads=decoded;base=cached
@@ -89,7 +89,7 @@ enum AmapSdkRaster {
                     roofs[(ty * 600 + j) * n + tx * 600 + i] = 0xffff00ff
                 } }
             } }
-            let isDayNightGlass = (style == 16)
+            let isDayNightGlass = (style == 16 || style == 17)
             let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isDayNightGlass)
             MapPipelineTrace.event("buildings-ready", ["job": job, "components": buildings.buildings, "pixels": buildings.roofPixels])
             guard AmapCapturePolicy.completed(buildings) else {
@@ -160,7 +160,7 @@ enum AmapSdkRaster {
                     roofs[(ty * 600 + j) * n + tx * 600 + i] = 0xffff00ff
                 } }
             } }
-            let isDayNightGlass = (style == 16)
+            let isDayNightGlass = (style == 16 || style == 17)
             let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isDayNightGlass)
             MapPipelineTrace.event("hybrid-buildings-ready", ["job": job, "components": buildings.buildings, "pixels": buildings.roofPixels])
             guard AmapCapturePolicy.completed(buildings) else {

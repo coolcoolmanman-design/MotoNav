@@ -208,7 +208,11 @@ final class WebMotorSession: ObservableObject {
         BadgeBridge.shared.forceExitOnNavigation()
         MapFeeder.shared.onNaviStart(); BleLink.shared.send("C")
         MapFeeder.shared.prepareRoute(key: route.id.uuidString, coords: route.coords)
-        WebRouteMetadata.shared.load(route)
+        if Settings.shared.overseasNav {
+            OverseasOsmMetadata.shared.load(route)
+        } else {
+            WebRouteMetadata.shared.load(route)
+        }
         let sessionToken=token
         watchdog=Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in
             guard let self=self,self.running,self.token==sessionToken,!self.simulation else { return }
@@ -218,7 +222,11 @@ final class WebMotorSession: ObservableObject {
                 self.status="重算超时，保留原路线"
             }
             if self.lastFix == nil || Date().timeIntervalSince(self.lastFix!)>3 {
-                WebRouteMetadata.shared.push(route:route,progress:self.progress,fresh:false,speed:0)
+                if Settings.shared.overseasNav {
+                    OverseasOsmMetadata.shared.push(route:route,progress:self.progress,fresh:false,speed:0)
+                } else {
+                    WebRouteMetadata.shared.push(route:route,progress:self.progress,fresh:false,speed:0)
+                }
                 if Date().timeIntervalSince(self.lastFix ?? self.startedAt)>10 {
                     self.status="GPS 信号弱，等待新定位";BleLink.shared.send("#x,1")
                 }
@@ -246,7 +254,7 @@ final class WebMotorSession: ObservableObject {
         // 到达分支在 stop() 之后才发 #O 与 A,0，顺序正确。
         BleLink.shared.dropNavigationTransient()
         token = UUID(); timer?.invalidate(); timer = nil
-        watchdog?.invalidate();watchdog=nil;WebRouteMetadata.shared.stop()
+        watchdog?.invalidate();watchdog=nil;WebRouteMetadata.shared.stop();OverseasOsmMetadata.shared.stop()
         rerouteTask?.cancel(); rerouteTask=nil; reroutePolicy.reset()
         if rerouting { BleLink.shared.send("#y,0") }
         if running { Speech.shared.stopNow(); RideRecorder.shared.finish(); RideRecorder.shared.setRecordingEnabled(true); MapFeeder.shared.onNaviEnd(); if sendCancel {BleLink.shared.send("C")}; LocationService.shared.setPrecise(false) }
@@ -277,7 +285,11 @@ final class WebMotorSession: ObservableObject {
         let shouldReplan = reroutePolicy.observe(offset: match.offset, accuracy: l.horizontalAccuracy, now: now)
         if !rerouting {
             status=match.offset>routeTolerance ? "已偏离路线 · 距路线 \(Int(match.offset)) 米" : "\(route?.request.bicycle == true ? "非机动车" : "摩托车")导航 · 定位精度 \(Int(l.horizontalAccuracy)) 米"
-            if match.offset<=routeTolerance,metadataSuspended,let r=route {metadataSuspended=false;WebRouteMetadata.shared.load(r)}
+            if match.offset<=routeTolerance,metadataSuspended,let r=route {
+                metadataSuspended=false
+                if Settings.shared.overseasNav { OverseasOsmMetadata.shared.load(r) }
+                else { WebRouteMetadata.shared.load(r) }
+            }
         }
         while nextVia < viaProgress.count && progress > viaProgress[nextVia]+40 { nextVia += 1 }
         render(point,off: match.offset)
@@ -290,7 +302,7 @@ final class WebMotorSession: ObservableObject {
         replanStartedAt = ProcessInfo.processInfo.systemUptime
         rerouting = true
         status = "偏航，正在重新规划\(route.request.bicycle ? "非机动车" : "摩托车")路线…"
-        WebRouteMetadata.shared.stop(); metadataSuspended = true; BleLink.shared.send("#y,1")
+        WebRouteMetadata.shared.stop(); OverseasOsmMetadata.shared.stop(); metadataSuspended = true; BleLink.shared.send("#y,1")
         var request = route.request; request.start = point; request.vias = Array(request.vias.dropFirst(nextVia))
         rerouteTask = Task { @MainActor [weak self] in
             guard let self = self, self.running, self.token == generation, self.reroutePolicy.pending == requestID, !Task.isCancelled else { return }
@@ -307,7 +319,8 @@ final class WebMotorSession: ObservableObject {
                 self.viaProgress = new.request.vias.map { v in self.nearestAlong(v) }
                 MapFeeder.shared.prepareRoute(key: new.id.uuidString, coords: new.coords)
                 self.status = "路线已重新规划"
-                WebRouteMetadata.shared.load(new)
+                if Settings.shared.overseasNav { OverseasOsmMetadata.shared.load(new) }
+                else { WebRouteMetadata.shared.load(new) }
                 self.finishReroute(requestID, success: true)
             } catch {
                 if self.token == generation, self.reroutePolicy.pending == requestID {
@@ -350,10 +363,17 @@ final class WebMotorSession: ObservableObject {
         let heading = simulation ? geometryHeading : (realHeading ?? geometryHeading)
         headingDegrees = heading
         MapFeeder.shared.onLocation(lat: p.lat,lng: p.lng,bearing: heading,kmh: speed)
-        _ = MapFeeder.shared.onRoute(key: route.id.uuidString,coords: route.coords,lights: [])
+        let overseas = Settings.shared.overseasNav
+        let osm = OverseasOsmMetadata.shared
+        let routeKey = overseas && osm.revision > 0 ? "\(route.id.uuidString)-osm\(osm.revision)" : route.id.uuidString
+        _ = MapFeeder.shared.onRoute(key: routeKey, coords: route.coords, lights: overseas ? osm.lightCoords : [])
         BleLink.shared.send("#v,\(speed)")
         BleLink.shared.send("#x,0")
-        WebRouteMetadata.shared.push(route:route,progress:progress,fresh:off<=routeTolerance && !rerouting,speed:speed)
+        if overseas {
+            osm.push(route: route, progress: progress, fresh: off <= routeTolerance && !rerouting, speed: speed)
+        } else {
+            WebRouteMetadata.shared.push(route:route,progress:progress,fresh:off<=routeTolerance && !rerouting,speed:speed)
+        }
         if off <= routeTolerance { BleLink.shared.send("\(step.dir),\(distance)") }
         if roadSent != step.instruction {
             roadSent = step.instruction
@@ -363,7 +383,8 @@ final class WebMotorSession: ObservableObject {
         remainingSeconds=seconds
         let formatter = DateFormatter(); formatter.dateFormat = "HHmm"
         let eta = formatter.string(from: Date().addingTimeInterval(Double(seconds)))
-        BleLink.shared.send("#e,\(remaining),\(eta),0")
+        let remainLights = overseas ? osm.remainingLights(after: progress) : 0
+        BleLink.shared.send("#e,\(remaining),\(eta),\(remainLights)")
         let footer = "\(NaviBridge.distText(remaining)) · \(eta.prefix(2)):\(eta.suffix(2))到达"
         if footer != footerSent {
             footerSent = footer

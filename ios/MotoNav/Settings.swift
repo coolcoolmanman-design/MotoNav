@@ -9,6 +9,8 @@ final class Settings: ObservableObject {
 
     /// 风格编号（和固件一样）；列表顺序
     static let themeOrder = [1, 14, 15, 16, 17, 18, 0, 5, 11, 10, 12, 13]   // musicA.185：新增 18「晨昏双景」
+    /// 0.16.2.195：海外导航支持除 18（高德 M04 专属）外的全部样式；选 15/16/17 自动开 Tilt3D 与 3D 建筑。
+    static let overseasThemeOrder = [16, 17, 15, 1, 14, 0, 5, 10, 11, 12, 13]
     /// 这些样式下固件不叠路口放大图，App 直接跳过编码/传输，省 BLE 带宽。
     /// musicA.135：矢量3D鸟瞰(15) 已恢复路口放大图，移出本集合。
     static let crossHiddenThemes: Set<Int> = [12, 13]
@@ -405,7 +407,7 @@ final class Settings: ObservableObject {
             guard !suppressThemeSync else { return }
             ud.set(theme, forKey: "map_theme")
             BleLink.shared.send(MapStyleTransfer.command(theme))
-            BleLink.shared.send(theme == 15 ? "#3D,1" : "#3D,0")   // musicA.134：鸟瞰开 Tilt3D
+            BleLink.shared.send((theme == 15 || theme == 16 || theme == 17) ? "#3D,1" : "#3D,0")
             syncBuildingContinuity()
             // 卫星图和普通地图的数据不一样：切换时重新下载
             if oldValue != theme {
@@ -414,21 +416,21 @@ final class Settings: ObservableObject {
             }
         }
     }
-    /// 海外导航强制走栅格底图的固件样式：样式 0「原版」不用 M04 语义帧、useRaster=true。
-    /// 海外源（Google Static / Apple Snapshot）推的是 16 色 palette raster，固件按调色板查色显示真实配色。
-    static let overseasRasterTheme = 0
-    /// 进入海外前用户的真实样式；切回「国内导航」时恢复（只存内存，不写 UserDefaults）。
+    /// 海外不支持 18「晨昏双景」（高德 M04 专属），切海外时临时替为 16「昼夜通透」，切回国内恢复。
+    static let overseasFallbackTheme = 16
+    /// 进入海外前用户的真实样式（仅当原样式为 18 时记录）；切回「国内导航」时恢复。
     private var themeBeforeOverseas: Int?
     /// 抑制 theme didSet 的持久化与命令下发，避免临时样式覆盖用户设置。
     private var suppressThemeSync = false
-    /// 区域切换时同步「手机显示样式」与「固件底图管线」：
-    /// 海外态临时切到 raster 样式 0（禁掉高德 M04 语义帧，避免抓不到海外图 + PSRAM 被双缓冲吃爆导致空白），
-    /// 且对用户在圆屏里选的任何样式都生效；切回国内恢复原样式。
+    /// 区域切换时同步样式与固件管线：
+    /// 0.16.2.195：海外全面开放多样式，仅当国内停在 18（M04 专属）时临时切到 16「昼夜通透」；切回国内恢复。
     private func applyOverseasDisplayTheme() {
         suppressThemeSync = true
         if overseasNav {
-            if themeBeforeOverseas == nil { themeBeforeOverseas = theme }
-            if theme != Self.overseasRasterTheme { theme = Self.overseasRasterTheme }
+            if theme == 18 {
+                if themeBeforeOverseas == nil { themeBeforeOverseas = theme }
+                theme = Self.overseasFallbackTheme
+            }
         } else if let orig = themeBeforeOverseas {
             theme = orig
             themeBeforeOverseas = nil
@@ -436,8 +438,7 @@ final class Settings: ObservableObject {
         suppressThemeSync = false
         // didSet 被抑制，这里补发固件命令并复位底图管线。
         BleLink.shared.send(MapStyleTransfer.command(theme))
-        // 0.16.2.190：海外 3D 视角开关开时保留固件 T3D（原逻辑海外一律 #3D,0）
-        BleLink.shared.send(overseasRound3DEffective ? "#3D,1" : "#3D,0")
+        BleLink.shared.send((theme == 15 || theme == 16 || theme == 17) ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         MapFeeder.shared.resetChunk()
     }
@@ -592,17 +593,6 @@ final class Settings: ObservableObject {
     }
     var overseasProvider: OverseasProvider { OverseasProvider(rawValue: overseasProviderRaw) ?? .apple }
     func setOverseasProvider(_ p: OverseasProvider) { if p.rawValue != overseasProviderRaw { overseasProviderRaw = p.rawValue } }
-    /// 0.16.2.190：海外 3D 视角（圆屏）——不推预渲染 3D 图，发 `#3D,1` 让固件自带 T3D 引擎
-    /// 把栅格地面投成斜俯视（与国内样式 15/16 同一引擎，旋转/路线对齐天然正确）。
-    /// Apple 源试验版；圆屏底图路名已在手机端擦除（OverseasRaster.stripText）。
-    @Published var overseasRound3D: Bool = false {
-        didSet {
-            ud.set(overseasRound3D, forKey: "overseas_round3d")
-            if overseasNav { BleLink.shared.send(overseasRound3D ? "#3D,1" : "#3D,0") }
-        }
-    }
-    /// 3D 视角是否生效（只对 Apple 源海外态开放，Google 源试验版暂不支持）
-    var overseasRound3DEffective: Bool { overseasNav && overseasProvider == .apple && overseasRound3D }
     /// Google Maps API Key（Routes API 算路 + Static Maps 底图；只存本机）。
     @Published var googleKey: String { didSet { ud.set(googleKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_google") } }
     var googleKeyInUse: String { googleKey.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -634,7 +624,6 @@ final class Settings: ObservableObject {
         tnavKey = ud.string(forKey: "key_tnav") ?? ""
         overseasNav = ud.bool(forKey: "overseas_nav")
         overseasProviderRaw = OverseasProvider(rawValue: ud.integer(forKey: "overseas_provider"))?.rawValue ?? OverseasProvider.apple.rawValue
-        overseasRound3D = ud.bool(forKey: "overseas_round3d")
         googleKey = ud.string(forKey: "key_google") ?? ""
         theme = [1, 14, 15, 16, 17, 18, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
         rotationDeg = ud.object(forKey: "screen_rot_deg") as? Int
@@ -695,12 +684,11 @@ final class Settings: ObservableObject {
             ud.set(true, forKey: "slot_f_defaults_v40")
         }
         ud.set(false, forKey: "bg_auto")   // 取消昼夜自动；固件始终深色
-        // 冷启动时若上次停在海外态：theme 从本地读回的是用户真实样式，静默切到 raster 样式 0。
-        // 不在这里发命令/reset（此时 BLE 与管线未就绪），pushAll 连上圆屏后会按 theme 下发的。
-        if overseasNav {
+        // 冷启动时若停在海外态且原样式为 18（高德 M04 专属），临时替为 16「昼夜通透」。
+        if overseasNav && theme == 18 {
             themeBeforeOverseas = theme
             suppressThemeSync = true
-            theme = Self.overseasRasterTheme
+            theme = Self.overseasFallbackTheme
             suppressThemeSync = false
         }
     }
@@ -719,10 +707,16 @@ final class Settings: ObservableObject {
         }
     }
 
-    /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 / 昼夜通透 + 底图开启建筑时，通知圆屏做楼块继承（#BC）。
+    /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 / 昼夜通透 / VICE通透 + 底图开启建筑时，通知圆屏做楼块继承（#BC）。
     func syncBuildingContinuity() {
-        let hybridOk = mapSource == MapFeeder.SRC_AMAP || mapSource == MapFeeder.SRC_TDT
-        BleLink.shared.send((theme == 1 || theme == 14 || theme == 15 || theme == 16 || theme == 17) && buildings && mapOn && hybridOk ? "#BC,1" : "#BC,0")
+        let on: Bool
+        if overseasNav {
+            on = mapOn && (theme == 15 || theme == 16 || theme == 17 || ((theme == 1 || theme == 14) && buildings))
+        } else {
+            let hybridOk = mapSource == MapFeeder.SRC_AMAP || mapSource == MapFeeder.SRC_TDT
+            on = (theme == 1 || theme == 14 || theme == 15 || theme == 16 || theme == 17) && buildings && mapOn && hybridOk
+        }
+        BleLink.shared.send(on ? "#BC,1" : "#BC,0")
     }
 
     /// 连上圆屏时把所有设置发一遍
@@ -746,7 +740,7 @@ final class Settings: ObservableObject {
         MusicBridge.shared.refresh(force: true)
         applyDayNight(force: true)                      // 亮度、夜间配色
         b.send(MapStyleTransfer.command(theme))
-        b.send((overseasRound3DEffective || theme == 15) ? "#3D,1" : "#3D,0")   // musicA.134 / 0.16.2.190 海外 3D
+        b.send((theme == 15 || theme == 16 || theme == 17) ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         b.send(rotationMsg)
         b.send(autoRotate ? "#AR,1" : "#AR,0")    // musicA.110 / FO-260

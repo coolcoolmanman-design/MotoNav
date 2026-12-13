@@ -3,10 +3,13 @@ import UIKit
 import MapKit
 import CoreLocation
 
-/// 国外导航底图（0.16.2.182 新增；国内高德/天地图链路完全不碰）。
-/// Apple = MKMapSnapshotter（系统 SDK 截图，免 key）；Google = Static Maps HTTP（可后台预取、免 Pod）。
-/// 两者都转 16 色 palette RasterPacket，走现有 TYPE_RASTER 推屏 + RouteOfflineMaps 沿线预取缓存。
-/// 切后台后读缓存 → 图不断。国际坐标 WGS-84：MapKit / Google 都是 WGS-84，不做任何 GCJ 转换。
+/// 国外导航底图（0.16.2.195 升级全样式 + 自动 3D 建筑）：
+/// - 样式 0「原版」/ 10「卫星图」：16 色自携带调色板（Google labels:off / Apple 去字修补）；
+/// - 样式 5「极简黑白」：2 类语义纯道路；
+/// - 样式 1「罪恶都市」/ 14「GTA6」/ 15「矢量3D鸟瞰」/ 16「昼夜通透」/ 17「VICE通透」：
+///   4 类语义底图（0街区/1道路/2绿地/3水系），由固件按所选主题实时上色并做 Tilt3D 透视；
+///   其中 15/16/17 自动叠加 3D 建筑轮廓（Google 单次 HTTP 染色提取，锁屏也可取；Apple 双快照差分提取）。
+/// 国际坐标 WGS-84：MapKit / Google 均为 WGS-84，不做任何 GCJ 转换。
 enum OverseasRaster {
     struct Fail: LocalizedError {
         let msg: String
@@ -18,46 +21,201 @@ enum OverseasRaster {
     static let halfMeters = 1200.0
     private static let lease = NSLock()     // 快照串行，避免资源争用
 
-    /// 生成一块底图包。截图本身须在前台触发（切后台靠缓存，不调用本函数）。
-    /// 返回实际出图的源——双源回退后调用方要如实显示，不能拿用户所选的源糊弄。
+    /// 生成一块国外底图包。严格按用户所选 provider（Apple / Google）与 style 执行，绝不做跨源回退。
     static func build(_ f: MapGeo.Frame, cx: Double, cy: Double, provider: OverseasProvider,
+                      style: Int = 0, includeBuildings: Bool = false,
                       shouldCancel: @escaping () -> Bool) throws -> (packet: Data, used: OverseasProvider) {
         precondition(!Thread.isMainThread)
         while !lease.try() { if shouldCancel() { throw MapProcessingError.cancelled }; Thread.sleep(forTimeInterval: 0.05) }
         defer { lease.unlock() }
+
         let centerLat = f.lat(cy), centerLng = f.lng(cx)
-        // 0.16.2.194：严格按海外源执行，彻底取消 8 分钟 Apple↔Google 自动回退；
-        // 仅 Apple 3D 走 4000mm/px，Google 走标准 2000mm/px（与 Settings.overseasRound3DEffective 对齐）。
-        let t3d = Settings.shared.overseasRound3DEffective
-        let half = t3d ? 2400.0 : 1200.0
-        let mmPerPx = t3d ? 4000 : 2000
+        let half = halfMeters
+        let mmPerPx = 2000
         let x0 = Int((cx - half).rounded()), y0 = Int((cy + half).rounded())
         if shouldCancel() { throw MapProcessingError.cancelled }
-        let raw = try snapshot(provider, lat: centerLat, lng: centerLng, meters: half * 2,
-                               shouldCancel: shouldCancel)
-        guard !shouldCancel() else { throw MapProcessingError.cancelled }
-        let packet = try encodeAdaptive(raw: raw, provider: provider, frameId: f.id, x0: x0, y0: y0,
-                                        mmPerPx: mmPerPx,
-                                        shouldCancel: shouldCancel)
-        guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)底图编码失败") }
+
+        // 1) 卫星图（样式 10）或原版（样式 0）：走 16 色自携带调色板通道
+        if style == 0 || style == 10 {
+            let satellite = (style == 10)
+            let raw: (pixels: [UInt32], w: Int, h: Int)
+            switch provider {
+            case .apple:
+                raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: half * 2,
+                                        satellite: satellite, showsBuildings: false, forceLight: false,
+                                        sizePx: 1024, scale: 2.0, shouldCancel: shouldCancel)
+            case .google:
+                raw = try googleStatic(lat: centerLat, lng: centerLng, meters: half * 2,
+                                       mode: satellite ? .satellite : .roadmapClean,
+                                       shouldCancel: shouldCancel)
+            }
+            guard !shouldCancel() else { throw MapProcessingError.cancelled }
+            let packet = try encodePaletteAdaptive(raw: raw, stripAppleText: provider == .apple && !satellite,
+                                                   frameId: f.id, x0: x0, y0: y0, mmPerPx: mmPerPx,
+                                                   shouldCancel: shouldCancel)
+            guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)底图编码失败") }
+            return (packet, provider)
+        }
+
+        // 2) 语义样式（1/5/14/15/16/17）：4 类语义底图 + 15/16/17 自动 3D 建筑（1/14 跟随建筑开关）
+        let isMinimal = (style == 5)
+        let isGlass = (style == 16 || style == 17)
+        let wantBuildings = !isMinimal && (style == 15 || isGlass || includeBuildings)
+
+        let packet: Data
+        switch provider {
+        case .google:
+            packet = try buildGoogleSemantic(frameId: f.id, x0: x0, y0: y0, mmPerPx: mmPerPx,
+                                             lat: centerLat, lng: centerLng, meters: half * 2,
+                                             minimal: isMinimal, isGlass: isGlass,
+                                             wantBuildings: wantBuildings, shouldCancel: shouldCancel)
+        case .apple:
+            packet = try buildAppleSemantic(frameId: f.id, x0: x0, y0: y0, mmPerPx: mmPerPx,
+                                            lat: centerLat, lng: centerLng, meters: half * 2,
+                                            minimal: isMinimal, isGlass: isGlass,
+                                            wantBuildings: wantBuildings, shouldCancel: shouldCancel)
+        }
+        guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)语义底图编码失败") }
         return (packet, provider)
     }
 
-    private static func snapshot(_ provider: OverseasProvider, lat: Double, lng: Double, meters: Double,
-                                 shouldCancel: @escaping () -> Bool) throws -> (pixels: [UInt32], w: Int, h: Int) {
-        switch provider {
-        case .apple:
-            return try appleSnapshot(lat: lat, lng: lng, meters: meters, shouldCancel: shouldCancel)
-        case .google:
-            return try googleStatic(lat: lat, lng: lng, meters: meters, shouldCancel: shouldCancel)
+    // MARK: - Google 语义底图 + 单次 HTTP 3D 建筑提取（支持锁屏后台）
+
+    private static func buildGoogleSemantic(frameId: Int, x0: Int, y0: Int, mmPerPx: Int,
+                                            lat: Double, lng: Double, meters: Double,
+                                            minimal: Bool, isGlass: Bool, wantBuildings: Bool,
+                                            shouldCancel: @escaping () -> Bool) throws -> Data {
+        let mode: GoogleMode = wantBuildings ? .semanticWithBuildings : .semantic
+        let raw = try googleStatic(lat: lat, lng: lng, meters: meters, mode: mode, shouldCancel: shouldCancel)
+        guard !shouldCancel() else { throw MapProcessingError.cancelled }
+
+        let n = tilePx
+        var roads = [UInt8](repeating: 0, count: n * n)
+        var roofs = wantBuildings ? [UInt32](repeating: 0xFFF8F9FA, count: n * n) : []
+        var bldMarks = 0
+
+        // 最近邻采样到 1200×1200，避免抗锯齿混色破坏纯色语义边界
+        for y in 0..<n {
+            let sy = min(raw.h - 1, y * raw.h / n) * raw.w
+            let dstRow = y * n
+            for x in 0..<n {
+                let sx = min(raw.w - 1, x * raw.w / n)
+                let p = raw.pixels[sy + sx]
+                let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
+                if wantBuildings && r >= 180 && b >= 180 && g <= 95 {
+                    // 纯洋红建筑轮廓：底图标记为地面(0)，同时写入 roofs 掩膜
+                    roads[dstRow + x] = 0
+                    roofs[dstRow + x] = 0xFFFF00FF
+                    bldMarks += 1
+                } else if r >= 242 && g >= 242 && b >= 242 {
+                    // 白色道路
+                    roads[dstRow + x] = 1
+                } else if !minimal && b >= 170 && b > r + 60 && b > g + 35 {
+                    // 蓝色水系
+                    roads[dstRow + x] = 3
+                } else if !minimal && g >= 145 && g > r + 45 && g > b + 35 {
+                    // 绿色公园/绿地
+                    roads[dstRow + x] = 2
+                } else {
+                    roads[dstRow + x] = 0
+                }
+            }
         }
+
+        if wantBuildings && bldMarks >= 24 {
+            if let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass),
+               AmapCapturePolicy.completed(bld) {
+                let finalIdx = isGlass ? AmapBuildings.enhanceDayNightGlass(bld.pixels, w: n, h: n) : bld.pixels
+                let bldPkt = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n,
+                                                 mmPerPx: mmPerPx | RasterPacket.flag, idx: finalIdx)
+                if RasterPacket.valid(bldPkt) { return bldPkt }
+            }
+        }
+        return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
     }
 
-    // MARK: - 自适应 16 色编码
+    // MARK: - Apple 语义底图 + 双快照差分 3D 建筑提取
 
-    /// 真实街道图的 16 色量化噪声很大：1200×1200 原样 RLE 常到 600 KB，
-    /// 既超过 iOS 的 480 KB 校验，也远超固件 500 KB 上限；即使勉强通过，BLE 也传不完。
-    /// 这里按「先降采样 + 轻中值」逐级压缩，优先保住道路与色块，把包稳在 190 KB 内。
+    private static func buildAppleSemantic(frameId: Int, x0: Int, y0: Int, mmPerPx: Int,
+                                           lat: Double, lng: Double, meters: Double,
+                                           minimal: Bool, isGlass: Bool, wantBuildings: Bool,
+                                           shouldCancel: @escaping () -> Bool) throws -> Data {
+        let n = tilePx
+        // 强制浅色外观 (.light)，保证水系/绿地/道路/街区 RGB 特征稳定，不受系统深色模式干扰
+        let plainRaw = try appleSnapshot(lat: lat, lng: lng, meters: meters,
+                                         satellite: false, showsBuildings: false, forceLight: true,
+                                         sizePx: n, scale: 1.0, shouldCancel: shouldCancel)
+        guard !shouldCancel() else { throw MapProcessingError.cancelled }
+
+        let cleaned = eraseTextInpaint(plainRaw.pixels, w: plainRaw.w, h: plainRaw.h)
+        let roads = classifyAppleOverseasBase(cleaned, w: plainRaw.w, h: plainRaw.h, target: n, minimal: minimal)
+
+        if wantBuildings && !shouldCancel() {
+            if let withRaw = try? appleSnapshot(lat: lat, lng: lng, meters: meters,
+                                                satellite: false, showsBuildings: true, forceLight: true,
+                                                sizePx: n, scale: 1.0, shouldCancel: shouldCancel),
+               withRaw.w == plainRaw.w, withRaw.h == plainRaw.h,
+               let diff = try? AmapBuildings.difference(without: plainRaw.pixels, with: withRaw.pixels) {
+                let roofs = resampleRoofs(diff, w: plainRaw.w, h: plainRaw.h, to: n)
+                if let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass),
+                   AmapCapturePolicy.completed(bld) {
+                    let finalIdx = isGlass ? AmapBuildings.enhanceDayNightGlass(bld.pixels, w: n, h: n) : bld.pixels
+                    let bldPkt = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n,
+                                                     mmPerPx: mmPerPx | RasterPacket.flag, idx: finalIdx)
+                    if RasterPacket.valid(bldPkt) { return bldPkt }
+                }
+            }
+        }
+        return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
+    }
+
+    /// Apple 浅色标准底图 4 类语义分类（0 街区 / 1 道路 / 2 绿地 / 3 水系）
+    private static func classifyAppleOverseasBase(_ pixels: [UInt32], w: Int, h: Int, target n: Int, minimal: Bool) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: n * n)
+        for y in 0..<n {
+            let sy = min(h - 1, y * h / n) * w
+            let row = y * n
+            for x in 0..<n {
+                let sx = min(w - 1, x * w / n)
+                let p = pixels[sy + sx]
+                let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
+                let maxC = max(r, max(g, b)), minC = min(r, min(g, b)), sat = maxC - minC
+
+                // 水系：Apple 浅色水体呈明显蓝/青色（B 明显高于 R）
+                if !minimal && b >= 175 && b - r >= 22 && b >= g {
+                    out[row + x] = 3
+                }
+                // 绿地/公园：G 明显高于 R 和 B
+                else if !minimal && g >= 175 && g - r >= 12 && g - b >= 14 {
+                    out[row + x] = 2
+                }
+                // 道路：Apple 主干道/高速为纯白或暖黄/浅橙，普通街道为高亮白（R/G/B >= 246 且低饱和）
+                else if (r >= 246 && g >= 246 && b >= 246)
+                    || (r >= 235 && g >= 185 && r - b >= 28 && sat >= 25) {
+                    out[row + x] = 1
+                } else {
+                    out[row + x] = 0
+                }
+            }
+        }
+        return out
+    }
+
+    private static func resampleRoofs(_ pixels: [UInt32], w: Int, h: Int, to n: Int) -> [UInt32] {
+        if w == n && h == n { return pixels }
+        var out = [UInt32](repeating: 0xFFF8F9FA, count: n * n)
+        for y in 0..<n {
+            let sy = min(h - 1, y * h / n) * w
+            let row = y * n
+            for x in 0..<n {
+                out[row + x] = pixels[sy + min(w - 1, x * w / n)]
+            }
+        }
+        return out
+    }
+
+    // MARK: - 自适应 16 色编码（原版 / 卫星图）
+
     private struct DetailLevel { let grid: Int; let mode: Int }
     private static let maxPacketBytes = 190_000
     private static let hardPacketBytes = 470_000
@@ -70,14 +228,11 @@ enum OverseasRaster {
         DetailLevel(grid: 300, mode: 2),
     ]
 
-    private static func encodeAdaptive(raw: (pixels: [UInt32], w: Int, h: Int),
-                                       provider: OverseasProvider,
-                                       frameId: Int, x0: Int, y0: Int, mmPerPx: Int,
-                                       shouldCancel: () -> Bool) throws -> Data {
-        // 0.16.2.194 方案 A（纯净无字路网）：
-        // - Google 源已通过服务端 labels:off 拿到 100% 纯净无字底图，直接量化；
-        // - Apple 源用道路保持型去字修补（eraseTextInpaint），彻底抹掉旋转发糊的嵌入式路名。
-        let cleaned = (provider == .apple) ? eraseTextInpaint(raw.pixels, w: raw.w, h: raw.h) : raw.pixels
+    private static func encodePaletteAdaptive(raw: (pixels: [UInt32], w: Int, h: Int),
+                                              stripAppleText: Bool,
+                                              frameId: Int, x0: Int, y0: Int, mmPerPx: Int,
+                                              shouldCancel: () -> Bool) throws -> Data {
+        let cleaned = stripAppleText ? eraseTextInpaint(raw.pixels, w: raw.w, h: raw.h) : raw.pixels
         var cached600: (grid: Int, quant: (indices: [UInt8], palette: [Int]))?
         var last: Data?
         for level in levels {
@@ -88,7 +243,6 @@ enum OverseasRaster {
             } else {
                 let grid = blockAverage(cleaned, w: raw.w, h: raw.h, to: level.grid)
                 guard grid.count == level.grid * level.grid else { throw Fail("国外底图缩放失败") }
-                // 16 色量化，保留真实配色（固件 palette 模式按索引查 RGB565，不套高德语义色表）
                 quant = MapStyles.original(grid)
                 if level.grid == 600 { cached600 = (level.grid, quant) }
             }
@@ -106,9 +260,7 @@ enum OverseasRaster {
     }
 
     /// 0.16.2.194 方案 A（Apple 源道路保持型去字修补）：
-    /// 嵌入式路名是地图上最暗且低饱和的细笔画（暗于背景中位亮度 62% 且饱和度低）。
-    /// 检测文字像素及其 1px 抗锯齿光晕后，用周围 ±5px 范围内最近的非文字背景/道路像素无缝填平，
-    /// 既彻底消除旋转发糊的黑块，又保持道路和街区完整，且 RLE 压缩包直降 40%+。
+    /// 检测嵌入式路名像素及其 1px 抗锯齿光晕后，用周围非文字背景/道路像素无缝填平。
     private static func eraseTextInpaint(_ pixels: [UInt32], w: Int, h: Int) -> [UInt32] {
         guard w > 8, h > 8, pixels.count == w * h else { return pixels }
         var lums = [UInt32](); lums.reserveCapacity(pixels.count / 16 + 1)
@@ -133,7 +285,6 @@ enum OverseasRaster {
             if lum < threshold && sat < 45 { mask[k] = true; maskCount += 1 }
         }
         guard maskCount > 0, maskCount * 4 < n else { return pixels }
-        // 1px 轻膨胀覆盖抗锯齿白/灰字边
         var dil = mask
         for y in 1..<(h - 1) {
             let row = y * w
@@ -173,7 +324,7 @@ enum OverseasRaster {
 
     private static func blockAverage(_ pixels: [UInt32], w: Int, h: Int, to n: Int) -> [UInt32] {
         guard w > 0, h > 0, n > 0, pixels.count == w * h else { return [] }
-        var out = [UInt32](repeating: UInt32(0xFF00_0000), count: n * n)
+        var out = [UInt32](repeating: 0xFF00_0000, count: n * n)
         for y in 0..<n {
             let y0 = y * h / n, y1 = min(h, max(y0 + 1, (y + 1) * h / n))
             for x in 0..<n {
@@ -197,7 +348,6 @@ enum OverseasRaster {
         return out
     }
 
-    /// 3×3 / 5×5 众数滤波：抹掉抗锯齿与文字边缘的单像素噪点，RLE 才会明显变短。
     private static func modeFilter(_ idx: [UInt8], size: Int, radius r: Int) -> [UInt8] {
         guard r > 0, size > 2 * r, idx.count == size * size else { return idx }
         var out = idx
@@ -218,7 +368,6 @@ enum OverseasRaster {
         return out
     }
 
-    /// 把低分辨率网格按块放大回固件固定的 1200×1200（最近邻，不额外产生颜色）。
     private static func expand(_ idx: [UInt8], from grid: Int, to size: Int) -> [UInt8] {
         guard grid > 0, idx.count == grid * grid else { return [] }
         if grid == size { return idx }
@@ -236,6 +385,8 @@ enum OverseasRaster {
     // MARK: - Apple MKMapSnapshotter（系统 SDK 截图，免 key）
 
     private static func appleSnapshot(lat: Double, lng: Double, meters: Double,
+                                      satellite: Bool, showsBuildings: Bool, forceLight: Bool,
+                                      sizePx: Int, scale: CGFloat,
                                       shouldCancel: @escaping () -> Bool) throws -> (pixels: [UInt32], w: Int, h: Int) {
         let sem = DispatchSemaphore(value: 0)
         var result: Result<(pixels: [UInt32], w: Int, h: Int), Error> = .failure(Fail("快照未完成"))
@@ -244,12 +395,14 @@ enum OverseasRaster {
             let opts = MKMapSnapshotter.Options()
             opts.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: lat, longitude: lng),
                                              latitudinalMeters: meters, longitudinalMeters: meters)
-            // 0.16.2.186：scale=2 输出 2048px——街名文字像素翻倍，降采样后笔画仍成块，
-            // 量化后文字才不会洗成灰雾（1024 实拍文字发虚）。快照失败会走双源回退。
-            opts.scale = 2.0
-            opts.size = CGSize(width: 1024, height: 1024)
-            opts.mapType = .standard
+            opts.scale = scale
+            opts.size = CGSize(width: sizePx, height: sizePx)
+            opts.mapType = satellite ? .satellite : .standard
+            opts.showsBuildings = showsBuildings
             opts.pointOfInterestFilter = .excludingAll
+            if forceLight {
+                opts.traitCollection = UITraitCollection(userInterfaceStyle: .light)
+            }
             let snap = MKMapSnapshotter(options: opts)
             snap.start { snapshot, error in
                 defer { sem.signal() }
@@ -261,24 +414,52 @@ enum OverseasRaster {
         return try wait(sem, { result }, shouldCancel: shouldCancel, label: "Apple 快照", timeout: 15)
     }
 
-    // MARK: - Google Static Maps（HTTP，可后台预取，免 Pod）
+    // MARK: - Google Static Maps（HTTP，支持锁屏后台预取）
 
-    private static func googleStatic(lat: Double, lng: Double, meters: Double,
+    private enum GoogleMode {
+        case roadmapClean
+        case satellite
+        case semantic
+        case semanticWithBuildings
+    }
+
+    private static func googleStatic(lat: Double, lng: Double, meters: Double, mode: GoogleMode,
                                      shouldCancel: @escaping () -> Bool) throws -> (pixels: [UInt32], w: Int, h: Int) {
         let key = Settings.shared.googleKeyInUse
         guard !key.isEmpty else { throw Fail("请先填写 Google Maps API Key") }
         let zoom = googleZoom(for: meters, lat: lat)
         var comp = URLComponents(string: "https://maps.googleapis.com/maps/api/staticmap")!
-        comp.queryItems = [
+        var items: [URLQueryItem] = [
             .init(name: "center", value: "\(lat),\(lng)"),
             .init(name: "zoom", value: "\(zoom)"),
             .init(name: "size", value: "640x640"),
-            .init(name: "maptype", value: "roadmap"),
-            .init(name: "scale", value: "2"),     // 返回 1280×1280，地理范围不变，路网更清楚
-            // 0.16.2.194 方案 A：服务端原生隐藏全部路名/POI 标签，输出 100% 纯净无字路网（RLE 直降 50%）
-            .init(name: "style", value: "feature:all|element:labels|visibility:off"),
-            .init(name: "key", value: key),
+            .init(name: "maptype", value: mode == .satellite ? "satellite" : "roadmap"),
+            .init(name: "scale", value: "2"),
         ]
+        switch mode {
+        case .roadmapClean:
+            items.append(.init(name: "style", value: "feature:all|element:labels|visibility:off"))
+        case .satellite:
+            items.append(.init(name: "style", value: "feature:all|element:labels|visibility:off"))
+        case .semantic, .semanticWithBuildings:
+            items.append(contentsOf: [
+                .init(name: "style", value: "feature:all|element:labels|visibility:off"),
+                .init(name: "style", value: "feature:landscape|element:geometry|color:0xe8e8e8"),
+                .init(name: "style", value: "feature:poi|element:geometry|color:0xe8e8e8"),
+                .init(name: "style", value: "feature:poi.park|element:geometry|color:0x22cc44"),
+                .init(name: "style", value: "feature:landscape.natural|element:geometry|color:0x22cc44"),
+                .init(name: "style", value: "feature:water|element:geometry|color:0x2266ff"),
+                .init(name: "style", value: "feature:road|element:geometry.fill|color:0xffffff"),
+                .init(name: "style", value: "feature:road|element:geometry.stroke|visibility:off"),
+                .init(name: "style", value: "feature:transit|visibility:off"),
+            ])
+            if mode == .semanticWithBuildings {
+                items.append(.init(name: "style", value: "feature:landscape.man_made|element:geometry.fill|color:0xff00ff"))
+                items.append(.init(name: "style", value: "feature:landscape.man_made|element:geometry.stroke|visibility:off"))
+            }
+        }
+        items.append(.init(name: "key", value: key))
+        comp.queryItems = items
         guard let url = comp.url else { throw Fail("Google 静态图地址无效") }
         var req = URLRequest(url: url); req.timeoutInterval = 20
         let data = try fetchSync(req, shouldCancel: shouldCancel)
@@ -308,8 +489,6 @@ enum OverseasRaster {
         return try wait(sem, { result }, shouldCancel: shouldCancel, label: "Google 静态图")
     }
 
-    /// get 是闭包而非值：异步回调改的是外层 result 变量，若按值传参，wait 读到的永远是
-    /// 调用瞬间的初始失败值（"下载未完成"/"快照未完成"），成功结果会被无条件丢弃。
     private static func wait<T>(_ sem: DispatchSemaphore, _ get: @escaping () -> Result<T, Error>,
                                 shouldCancel: @escaping () -> Bool, label: String,
                                 timeout: Double = 30) throws -> T {
@@ -323,13 +502,12 @@ enum OverseasRaster {
     }
 
     private static func googleZoom(for meters: Double, lat: Double) -> Int {
-        // 256px tile：每像素米数 = 156543·cos(lat) / 2^z；目标 meters/640（静态图边长 640）。
         let target = meters / 640.0
         let z = log2(156543.03392 * cos(lat * .pi / 180) / max(0.001, target))
         return Int(max(1, min(21, z.rounded())))
     }
 
-    // MARK: - 像素解码 + 重采样
+    // MARK: - 像素解码
 
     private static func decodePixels(_ cg: CGImage) throws -> (pixels: [UInt32], w: Int, h: Int) {
         let w = cg.width, h = cg.height
@@ -345,5 +523,4 @@ enum OverseasRaster {
         guard ok else { throw Fail("快照像素解码失败") }
         return (pixels, w, h)
     }
-
 }

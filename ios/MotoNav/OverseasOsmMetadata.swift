@@ -1,0 +1,374 @@
+import Foundation
+
+/// 0.16.2.195：海外导航沿线交通数据（OpenStreetMap Overpass API + 本地几何急弯检测）：
+/// - 红绿灯坐标（highway=traffic_signals）→ 传入 MapFeeder.onRoute(lights:) + #g 300m 距离提示 + #e 剩余个数
+/// - 测速电子眼（highway=speed_camera）→ #c icon 2 + #k 限速距离提醒
+/// - 闯红灯拍照（enforcement=traffic_signals）→ #c icon 3
+/// - 收费站（barrier=toll_booth）→ #c icon 11
+/// - 铁路道口 / 危险警示（railway=level_crossing / hazard=*）→ #c icon 25 / 23 / 16
+/// - 道路限速（way[maxspeed]，自动兼容 km/h 与 mph）→ #k 当前路段限速牌与超速警示
+/// - 急转弯（纯几何曲率自动检测，离线 100% 生效）→ #c icon 16
+/// 完全免费免 Key，后台异步查询、绝不阻塞算路与发车；固件零改动，100% 复用国内 BLE 图标协议。
+final class OverseasOsmMetadata: ObservableObject {
+    static let shared = OverseasOsmMetadata()
+
+    struct Facility {
+        let point: MotorPoint
+        let along: Double
+        let speed: Int
+        let icon: Int
+    }
+    struct Light {
+        let point: MotorPoint
+        let along: Double
+    }
+    struct SpeedZone {
+        let along: Double
+        let speed: Int
+    }
+
+    @Published private(set) var status = ""
+    @Published private(set) var revision = 0
+    private(set) var lights: [Light] = []
+
+    private var routeID: UUID?
+    private var generation = UUID()
+    private var facilities: [Facility] = []
+    private var speedZones: [SpeedZone] = []
+    private var task: URLSessionDataTask?
+    private var lastMap = ""
+    private var lastLimit = ""
+    private var lastLightDist = ""
+
+    private let worker = DispatchQueue(label: "motonav.overseas-osm", qos: .utility)
+    private static let endpoints = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+    ]
+
+    var lightCoords: [(lat: Double, lng: Double)] {
+        lights.map { ($0.point.lat, $0.point.lng) }
+    }
+
+    func remainingLights(after progress: Double) -> Int {
+        lights.reduce(0) { $0 + ($1.along >= progress - 15 ? 1 : 0) }
+    }
+
+    func stop() {
+        generation = UUID()
+        routeID = nil
+        task?.cancel(); task = nil
+        lights = []
+        facilities = []
+        speedZones = []
+        status = ""
+        lastMap = ""; lastLimit = ""; lastLightDist = ""
+        BleLink.shared.send("#c")
+        BleLink.shared.send("#k")
+        BleLink.shared.send("#g")
+    }
+
+    func load(_ route: MotorRoute) {
+        stop()
+        guard Settings.shared.overseasNav, route.points.count >= 2 else { return }
+        routeID = route.id
+        let token = generation
+
+        // 1) 立即离线计算几何急弯（0 延迟、全球 100% 生效）
+        let curves = Self.detectSharpCurves(route)
+        facilities = curves
+        status = curves.isEmpty ? "正在查询沿途 OSM 交通设施…" : "已识别 \(curves.count) 处急弯，正在查询 OSM 红绿灯/限速…"
+
+        // 2) 异步发起单次 Overpass 走廊查询（失败静默保留几何急弯，不影响主导航）
+        worker.async { [weak self] in
+            guard let self else { return }
+            guard let query = Self.buildOverpassQuery(route) else { return }
+            self.fetchWithFallback(query: query, endpointIndex: 0, token: token, route: route, curves: curves)
+        }
+    }
+
+    func push(route: MotorRoute, progress: Double, fresh: Bool, speed: Int) {
+        guard Settings.shared.overseasNav, routeID == route.id else { return }
+        let ok = fresh
+
+        // 1) 前方 1000m 内最多 10 个设施（测速眼 / 闯红灯 / 收费站 / 铁路道口 / 危险警示 / 急弯）
+        let visible = ok ? Array(facilities.filter { $0.along >= progress - 15 && $0.along - progress <= 1000 }.prefix(10)) : []
+        var packet = "#c"
+        if let f = MapFeeder.shared.frame, !visible.isEmpty {
+            packet += ",\(f.id)"
+            for c in visible {
+                if let p = MapFeeder.shared.toFrame(c.point.lat, c.point.lng) {
+                    packet += ",\(p.x),\(p.y),\(c.speed),\(c.icon)"
+                }
+            }
+        }
+        if packet != lastMap { lastMap = packet; BleLink.shared.send(packet) }
+
+        // 2) 前方 300m 内最近红绿灯距离提示（#g）
+        let nextLight = ok ? lights.first(where: { $0.along >= progress && $0.along - progress <= 300 }) : nil
+        let gMsg: String
+        if let nl = nextLight {
+            let d = max(10, ((Int(nl.along - progress) + 5) / 10) * 10)
+            gMsg = "#g,\(d)"
+        } else {
+            gMsg = "#g"
+        }
+        if gMsg != lastLightDist { lastLightDist = gMsg; BleLink.shared.send(gMsg) }
+
+        // 3) 限速牌与超速警示（#k）：优先前方测速电子眼（500–1000m 动态提前量），其次当前路段 OSM 限速
+        let camRange = min(1000.0, max(500.0, Double(speed) / 3.6 * 20.0))
+        let nearestCam = ok ? visible.first(where: { $0.icon == 2 && $0.speed > 0 && $0.along >= progress && $0.along - progress <= camRange }) : nil
+        let limitMsg: String
+        if let cam = nearestCam {
+            let d = max(0, ((Int(cam.along - progress) + 5) / 10) * 10)
+            limitMsg = "#k,\(cam.speed),\(d)"
+        } else if ok, let roadLimit = currentRoadLimit(at: progress), roadLimit > 0 {
+            limitMsg = "#k,\(roadLimit),0"
+        } else {
+            limitMsg = "#k"
+        }
+        if limitMsg != lastLimit { lastLimit = limitMsg; BleLink.shared.send(limitMsg) }
+    }
+
+    private func currentRoadLimit(at progress: Double) -> Int? {
+        guard !speedZones.isEmpty else { return nil }
+        // 取距离当前位置最近且在前后 350m 内的路段限速标注
+        var best: SpeedZone?
+        var bestDist = 350.0
+        for z in speedZones {
+            let d = abs(z.along - progress)
+            if d < bestDist { bestDist = d; best = z }
+        }
+        return best?.speed
+    }
+
+    // MARK: - Overpass 网络请求与解析
+
+    private func fetchWithFallback(query: String, endpointIndex: Int, token: UUID, route: MotorRoute, curves: [Facility]) {
+        guard endpointIndex < Self.endpoints.count,
+              let url = URL(string: Self.endpoints[endpointIndex]) else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == token else { return }
+                self.status = curves.isEmpty ? "OSM 交通设施暂不可用" : "已识别 \(curves.count) 处急弯（OSM 查询超时）"
+            }
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        req.setValue("MotoNav/0.16.2 (iOS)", forHTTPHeaderField: "User-Agent")
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+        req.httpBody = "data=\(encoded)".data(using: .utf8)
+
+        let dataTask = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            guard let self else { return }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard error == nil, code == 200, let data,
+                  let parsed = Self.parseOverpassResponse(data, route: route) else {
+                self.worker.async { [weak self] in
+                    self?.fetchWithFallback(query: query, endpointIndex: endpointIndex + 1, token: token, route: route, curves: curves)
+                }
+                return
+            }
+            let mergedFacilities = (parsed.facilities + curves).sorted { $0.along < $1.along }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == token, self.routeID == route.id else { return }
+                self.lights = parsed.lights
+                self.facilities = mergedFacilities
+                self.speedZones = parsed.speedZones
+                self.revision += 1
+                self.status = "OSM：\(parsed.lights.count) 红绿灯 · \(parsed.facilities.count) 电子眼/警示 · \(parsed.speedZones.count) 限速段"
+            }
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == token else { dataTask.cancel(); return }
+            self.task = dataTask
+            dataTask.resume()
+        }
+    }
+
+    /// 按路线前 30km 构造紧凑边界框查询（Overpass bbox 速度极快、零节点展开开销）。
+    private static func buildOverpassQuery(_ route: MotorRoute) -> String? {
+        guard !route.points.isEmpty else { return nil }
+        let cum = route.cum
+        var minLat = Double.greatestFiniteMagnitude, maxLat = -Double.greatestFiniteMagnitude
+        var minLng = Double.greatestFiniteMagnitude, maxLng = -Double.greatestFiniteMagnitude
+        for (i, p) in route.points.enumerated() {
+            if i > 0 && i < cum.count && cum[i] > 30_000 { break }
+            minLat = min(minLat, p.lat); maxLat = max(maxLat, p.lat)
+            minLng = min(minLng, p.lng); maxLng = max(maxLng, p.lng)
+        }
+        guard minLat.isFinite, maxLat.isFinite else { return nil }
+        // 防止跨城超大框拖慢 Overpass
+        if (maxLat - minLat) > 0.45 || (maxLng - minLng) > 0.45 {
+            let p0 = route.points[0]
+            minLat = p0.lat - 0.12; maxLat = p0.lat + 0.12
+            minLng = p0.lng - 0.12; maxLng = p0.lng + 0.12
+        }
+        let pad = 0.0025
+        let bbox = String(format: "%.5f,%.5f,%.5f,%.5f", minLat - pad, minLng - pad, maxLat + pad, maxLng + pad)
+        return """
+        [out:json][timeout:12];
+        (
+          node["highway"="traffic_signals"](\(bbox));
+          node["highway"="speed_camera"](\(bbox));
+          node["enforcement"="traffic_signals"](\(bbox));
+          node["barrier"="toll_booth"](\(bbox));
+          node["railway"="level_crossing"](\(bbox));
+          node["hazard"](\(bbox));
+          way["maxspeed"](\(bbox));
+        );
+        out body center;
+        """
+    }
+
+    private struct Parsed {
+        let lights: [Light]
+        let facilities: [Facility]
+        let speedZones: [SpeedZone]
+    }
+
+    private static func parseOverpassResponse(_ data: Data, route: MotorRoute) -> Parsed? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let elements = json["elements"] as? [[String: Any]] else { return nil }
+
+        let pts = route.points
+        let cum = route.cum
+        guard pts.count >= 2, cum.count == pts.count else { return nil }
+
+        // 对路线按最多 ~600 点抽样做快速投影匹配
+        let step = max(1, pts.count / 600)
+        var sampleIdx: [Int] = []
+        sampleIdx.reserveCapacity(pts.count / step + 2)
+        var idx = 0
+        while idx < pts.count { sampleIdx.append(idx); idx += step }
+        if sampleIdx.last != pts.count - 1 { sampleIdx.append(pts.count - 1) }
+
+        func project(_ lat: Double, _ lng: Double, maxDist: Double) -> Double? {
+            var bestD = maxDist
+            var bestAlong: Double?
+            for si in sampleIdx {
+                let p = pts[si]
+                let d = RouteShape.metres(MotorPoint(lat: lat, lng: lng), p)
+                if d < bestD {
+                    bestD = d
+                    bestAlong = cum[si]
+                }
+            }
+            return bestAlong
+        }
+
+        var lights: [Light] = []
+        var facilities: [Facility] = []
+        var speedZones: [SpeedZone] = []
+
+        for el in elements {
+            guard let tags = el["tags"] as? [String: Any] else { continue }
+            let type = el["type"] as? String ?? ""
+            let lat: Double?
+            let lng: Double?
+            if type == "node" {
+                lat = el["lat"] as? Double
+                lng = el["lon"] as? Double
+            } else if let center = el["center"] as? [String: Any] {
+                lat = center["lat"] as? Double
+                lng = center["lon"] as? Double
+            } else {
+                lat = nil; lng = nil
+            }
+            guard let la = lat, let lo = lng else { continue }
+
+            if type == "way" {
+                if let rawMax = tags["maxspeed"] as? String, let kmh = parseMaxSpeed(rawMax),
+                   let along = project(la, lo, maxDist: 65) {
+                    speedZones.append(SpeedZone(along: along, speed: kmh))
+                }
+                continue
+            }
+
+            // Node 交通设施（距离路线 ≤ 30m）
+            guard let along = project(la, lo, maxDist: 30) else { continue }
+            let pt = MotorPoint(lat: la, lng: lo)
+            let hw = tags["highway"] as? String ?? ""
+            let enf = tags["enforcement"] as? String ?? ""
+            let barrier = tags["barrier"] as? String ?? ""
+            let rail = tags["railway"] as? String ?? ""
+            let hazard = tags["hazard"] as? String ?? ""
+
+            if hw == "traffic_signals" {
+                if !lights.contains(where: { abs($0.along - along) < 35 }) {
+                    lights.append(Light(point: pt, along: along))
+                }
+            } else if hw == "speed_camera" {
+                let spd = parseMaxSpeed(tags["maxspeed"] as? String ?? "") ?? 0
+                facilities.append(Facility(point: pt, along: along, speed: spd, icon: 2))
+            } else if enf == "traffic_signals" {
+                facilities.append(Facility(point: pt, along: along, speed: 0, icon: 3))
+            } else if barrier == "toll_booth" {
+                facilities.append(Facility(point: pt, along: along, speed: 0, icon: 11))
+            } else if rail == "level_crossing" {
+                facilities.append(Facility(point: pt, along: along, speed: 0, icon: 25))
+            } else if !hazard.isEmpty {
+                let icon: Int
+                if hazard.contains("rock") { icon = 23 }
+                else if hazard.contains("curve") || hazard.contains("bend") { icon = 16 }
+                else { icon = 25 }
+                facilities.append(Facility(point: pt, along: along, speed: 0, icon: icon))
+            }
+        }
+
+        return Parsed(
+            lights: lights.sorted { $0.along < $1.along },
+            facilities: facilities.sorted { $0.along < $1.along },
+            speedZones: speedZones.sorted { $0.along < $1.along }
+        )
+    }
+
+    /// 解析 OSM maxspeed（支持 "50"、"60 km/h"、"30 mph"、"50;60" 等格式），返回 km/h。
+    static func parseMaxSpeed(_ raw: String) -> Int? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !s.isEmpty, s != "none", s != "signals", s != "variable" else { return nil }
+        let isMph = s.contains("mph")
+        var numStr = ""
+        for ch in s {
+            if ch.isNumber { numStr.append(ch) }
+            else if !numStr.isEmpty { break }
+        }
+        guard let val = Int(numStr), val >= 10, val <= 200 else { return nil }
+        let kmh = isMph ? Int((Double(val) * 1.60934).rounded()) : val
+        return max(10, min(200, kmh))
+    }
+
+    /// 纯几何急弯检测：连续约 45m 窗口内航向角突变 ≥ 58° 时标注急弯图标（icon 16），间隔 ≥ 150m 去重。
+    private static func detectSharpCurves(_ route: MotorRoute) -> [Facility] {
+        let pts = route.points
+        let cum = route.cum
+        guard pts.count >= 5, cum.count == pts.count else { return [] }
+        var out: [Facility] = []
+        var lastAlong = -200.0
+        var i = 1
+        while i < pts.count - 1 {
+            let curAlong = cum[i]
+            if curAlong - lastAlong < 150 { i += 1; continue }
+            // 向后找 ~25m、向前找 ~25m
+            var prev = i - 1
+            while prev > 0 && curAlong - cum[prev] < 25 { prev -= 1 }
+            var next = i + 1
+            while next < pts.count - 1 && cum[next] - curAlong < 25 { next += 1 }
+            if curAlong - cum[prev] >= 15 && cum[next] - curAlong >= 15 {
+                let bIn = RouteShape.bearing(pts[prev], pts[i])
+                let bOut = RouteShape.bearing(pts[i], pts[next])
+                var delta = bOut - bIn
+                while delta > 180 { delta -= 360 }
+                while delta < -180 { delta += 360 }
+                if abs(delta) >= 58 && abs(delta) <= 165 {
+                    out.append(Facility(point: pts[i], along: curAlong, speed: 0, icon: 16))
+                    lastAlong = curAlong
+                }
+            }
+            i += 1
+        }
+        return out
+    }
+}
