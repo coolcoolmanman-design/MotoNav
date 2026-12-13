@@ -231,7 +231,8 @@ final class NaviBridge: NSObject, ObservableObject {
         installCallbacks()
         m.allowsBackgroundLocationUpdates = true
         m.pausesLocationUpdatesAutomatically = false
-        m.enableExternalLocation = true        // 用 App 的 WGS-84 定位驱动高德，避免 SDK 内部定位停帧
+        // 0.16.2.193：规划阶段与模拟导航不接管外部定位，仅在真实 GPS 导航 start(emulate: false) 时开启
+        m.enableExternalLocation = false
         m.isUseInternalTTS = false              // 高德自己的播报关掉，文字交给我们念（播报时压低音乐）
         // 多路线导航模式：导航途中高德才会推荐更快的路线（onSuggestChangeMainNaviRoute）。
         // 要在算路前设置；还要求多路线策略、没有途经点、起终点直线 80 公里以内，否则高德自动按单路线导航
@@ -438,6 +439,7 @@ final class NaviBridge: NSObject, ObservableObject {
         emulating = emulate; emuPaused = false
         // 轨迹 Tab：模拟导航全程禁止写入行程
         RideRecorder.shared.setRecordingEnabled(!emulate)
+        manager.enableExternalLocation = !emulate
         if emulate { emuSpeed = 60; manager.setEmulatorNaviSpeed(Int32(emuSpeed)) }
         let ok = emulate ? manager.startEmulatorNavi() : manager.startGPSNavi()
         if ok && arrival.acceptsGuidance(token) {
@@ -464,6 +466,7 @@ final class NaviBridge: NSObject, ObservableObject {
         guard navigating, emulating else { return }
         emuPaused.toggle()
         if emuPaused { manager.pauseNavi(); speedMps = 0 } else { manager.resumeNavi() }   // 暂停时不再按车速往前推算距离
+        TencentLightBridge.shared.setSimulatedPaused(emuPaused)
     }
 
     /// 模拟导航车速：40 → 60 → 100 → 150 km/h 循环
@@ -472,6 +475,7 @@ final class NaviBridge: NSObject, ObservableObject {
         let all = NaviBridge.EMU_SPEEDS
         emuSpeed = all[((all.firstIndex(of: emuSpeed) ?? 0) + 1) % all.count]
         manager.setEmulatorNaviSpeed(Int32(emuSpeed))
+        TencentLightBridge.shared.setSimulatedSpeed(emuSpeed)
     }
 
     func stop() {
@@ -485,6 +489,7 @@ final class NaviBridge: NSObject, ObservableObject {
         let token = arrival.generation
         let wasEmulating = emulating
         let arrived = msg == "A,0"
+        manager.enableExternalLocation = false
         TencentLightBridge.shared.stopRoute()      // 腾讯读秒会话随导航结束
         if arrived {
             guard let event = event, arrival.complete(token, event: event) else { return }
@@ -1039,25 +1044,48 @@ final class NaviBridge: NSObject, ObservableObject {
         return deg
     }
 
-    /// 把每个 CoreLocation WGS-84 定位帧交给高德。调用前不做 GCJ-02 转换；isAMapCoordinate=false。
+    /// 把每个有效 CoreLocation WGS-84 定位帧交给高德（过滤基站粗定位并保留 iOS 13.4+ 速度/航向精度）。
     func feedExternalLocation(_ l: CLLocation) {
         guard navigating, !emulating, !cruising else { return }
+        guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100 else { return }
         let speedMps: Double
         if LocationService.hasValidDopplerSpeed(l) {
-            speedMps = l.speed
+            speedMps = max(0, l.speed)
         } else if let kmh = Self.phoneDerivedGpsKmh() {
-            speedMps = Double(kmh) / 3.6            // invalid Doppler → displacement fallback, never fabricate 0
-        } else { speedMps = -1 }
-        let external = CLLocation(
-            coordinate: l.coordinate,
-            altitude: l.altitude,
-            horizontalAccuracy: l.horizontalAccuracy,
-            verticalAccuracy: l.verticalAccuracy,
-            course: l.course,
-            speed: speedMps,
-            timestamp: Date()                       // AMap 要求 external-location timestamp 为当前时间
-        )
+            speedMps = Double(kmh) / 3.6
+        } else {
+            speedMps = max(0, speedMpsFallback())
+        }
+        let external: CLLocation
+        if #available(iOS 13.4, *) {
+            external = CLLocation(
+                coordinate: l.coordinate,
+                altitude: l.altitude,
+                horizontalAccuracy: l.horizontalAccuracy,
+                verticalAccuracy: l.verticalAccuracy,
+                course: l.course,
+                courseAccuracy: l.courseAccuracy,
+                speed: speedMps,
+                speedAccuracy: l.speedAccuracy >= 0 ? l.speedAccuracy : 2.0,
+                timestamp: Date()
+            )
+        } else {
+            external = CLLocation(
+                coordinate: l.coordinate,
+                altitude: l.altitude,
+                horizontalAccuracy: l.horizontalAccuracy,
+                verticalAccuracy: l.verticalAccuracy,
+                course: l.course,
+                speed: speedMps,
+                timestamp: Date()
+            )
+        }
         manager.setExternalLocation(external, isAMapCoordinate: false)
+    }
+
+    private func speedMpsFallback() -> Double {
+        if let infoSpd = naviInfoDerivedSpeedKmh() { return Double(infoSpd) / 3.6 }
+        return 0
     }
 
     func onPhoneNavLocation(_ l: CLLocation) {
@@ -1316,9 +1344,15 @@ extension NaviBridge {
             let rk = "\(manager.naviRouteID):\(r.routeUID):\(r.routeLength)"
             if rk != lastRouteKey {
                 let coords = r.routeCoordinates.map { (lat: Double($0.latitude), lng: Double($0.longitude)) }
+                let wasEmpty = lastRouteKey.isEmpty
                 if MapFeeder.shared.onRoute(key: rk, coords: coords, lights: routeLights(r)) {
                     lastRouteKey = rk
                     pushTraffic(nil)                        // 新路线：路况也重新发
+                    if !wasEmpty {
+                        // 0.16.2.193：偏航重算换了新路线，同步让腾讯读秒切到新路线
+                        let cl = coords.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
+                        TencentLightBridge.shared.beginRoute(coords: cl, emulate: emulating)
+                    }
                 }
             }
             let ak = "\(rk):\(step):\(icon)"
@@ -1389,12 +1423,10 @@ extension NaviBridge {
                 let dt = now.timeIntervalSince(prev.at)
                 if dt >= 0.7 && dt <= 12.0 {
                     let d = Self.distM(prev.lat, prev.lng, Double(c.latitude), Double(c.longitude))
-                    // .200：位移阈值 2.0m 会把低速（<7km/h @1Hz）直接判 0，
-                    // 这里按采样间隔归一化阈值：位移只要超过采样间隔的合理噪声即可。
-                    naviDerived = d >= 2.0 ? min(300, Int((d / dt * 3.6).rounded())) : 0
+                    naviDerived = d >= 1.5 ? min(300, Int((d / dt * 3.6).rounded())) : 0
                     lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
-                } else {
-                    // 窗口外（断流太久或间隔过短）：重置锚点，本帧不给推速
+                } else if dt > 12.0 {
+                    // 断流太久：重置锚点；dt < 0.7s 时保留旧锚点，避免 2Hz 回调把锚点无限重置成 nil！
                     lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
                     naviDerived = nil
                 }

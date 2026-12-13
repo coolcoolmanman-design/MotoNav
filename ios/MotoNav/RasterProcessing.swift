@@ -16,7 +16,7 @@ enum RasterPacket {
     static func valid(_ data: Data, frame: Int, x: Int, y: Int) -> Bool {
         let b = [UInt8](data)
         guard b.count >= 17, b.count <= 480000, u16(b, 0) == frame, i32(b, 2) == x, i32(b, 6) == y,
-              u16(b, 10) == size, u16(b, 12) == size, [2000, 2000 | flag, 2000 | 0x8000].contains(u16(b, 14)) else { return false }
+              u16(b, 10) == size, u16(b, 12) == size, [2000, 2000 | flag, 2000 | 0x8000, 4000 | 0x8000].contains(u16(b, 14)) else { return false }
         let customPalette = u16(b, 14) & 0x8000 != 0
         guard !customPalette || b.count >= 49 else { return false }
         var pos = customPalette ? 48 : 16, pixels = 0

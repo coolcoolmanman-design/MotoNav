@@ -83,8 +83,7 @@ final class TencentLightBridge: NSObject, ObservableObject {
         guard activated else { return }
         guard coords.count >= 2 else { NaviDiag.log("tnav: 路线坐标不足"); return }
 
-        let seq = { self.activeSeq += 1; return self.activeSeq }()   // 新会话，作废旧回调
-        guard !routeSearching else { NaviDiag.log("tnav: 上一次算路还在飞，跳过"); return }
+        let seq = { self.activeSeq += 1; return self.activeSeq }()   // 新会话，作废旧回调（不因上次算路未回而丢弃新路线）
         routeSearching = true
 
         let dest = coords.last!
@@ -203,12 +202,41 @@ final class TencentLightBridge: NSObject, ObservableObject {
         NaviDiag.log("tnav: key 已更换，等待重新激活")
     }
 
+    /// 同步高德模拟导航暂停/继续
+    func setSimulatedPaused(_ paused: Bool) {
+        guard activated else { return }
+        let sim = TNKRideNavManager.sharedInstance().locationSimulator
+        guard sim.enabled else { return }
+        sim.simulationSpeed = paused ? 0 : Double(NaviBridge.shared.emuSpeed)
+    }
+
+    /// 同步高德模拟导航车速（40/60/100/150 km/h）
+    func setSimulatedSpeed(_ kmh: Int) {
+        guard activated else { return }
+        let sim = TNKRideNavManager.sharedInstance().locationSimulator
+        guard sim.enabled else { return }
+        sim.simulationSpeed = Double(kmh)
+    }
+
+    /// 同步推送读秒到 ESP32-S3 圆屏（固件 TrafficLightLab 协议：#TL,1,<status>,<ms>,<dir>,0,1,3000）
+    private func pushToRoundScreen(state: Int, countdown: Int, clear: Bool = false) {
+        if clear || state < 0 || state > 2 || countdown <= 0 {
+            BleLink.shared.send("#TL,0")
+            return
+        }
+        let fwStatus: Int = (state == 0) ? 1 : (state == 1 ? 4 : -1)   // 0红→1, 1绿→4, 2黄→-1
+        let d = NaviBridge.shared.uiDir
+        let fwDir: Int = (d == "L" || d == "SL") ? 1 : ((d == "R" || d == "SR") ? 2 : 4)
+        BleLink.shared.send("#TL,1,\(fwStatus),\(countdown * 1000),\(fwDir),0,1,3000")
+    }
+
     /// 高德导航结束
     func stopRoute() {
         activeSeq += 1
         routeSearching = false
         light = Light()
         lightCoord = nil
+        pushToRoundScreen(state: -99, countdown: 0, clear: true)
         if activated {
             let mgr = TNKRideNavManager.sharedInstance()
             mgr.locationSimulator.enabled = false
@@ -246,12 +274,14 @@ extension TencentLightBridge: TNKRideNavDelegate {
                 // 路口过了：清掉读秒（distance = -1）
                 self.light = Light(state: -99, countdown: -1, distance: -1, at: Date())
                 self.lightCoord = nil
+                self.pushToRoundScreen(state: -99, countdown: 0, clear: true)
                 NaviDiag.log("tnav: 读秒回调 DISAPPEAR")
             } else {
                 self.light = Light(state: info.state.rawValue,
                                    countdown: info.countdown,
                                    distance: info.distance,
                                    at: Date())
+                self.pushToRoundScreen(state: info.state.rawValue, countdown: info.countdown)
                 let c = info.coordinate
                 self.lightCoord = (c.latitude == 0 && c.longitude == 0) ? nil : c
                 // 状态或秒数变化时记一条（1Hz 回调不刷屏）

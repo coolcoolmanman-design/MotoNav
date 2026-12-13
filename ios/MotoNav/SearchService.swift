@@ -335,14 +335,12 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private var lastFixAt = Date.distantPast
     private var preciseRequested = false
 
-    /// 硬件多普勒车速可用时才采用；精度未知或过差时继续走位移推速，不把 invalid 当 0。
+    /// 硬件多普勒车速可用时才采用；精度过差（>6m/s）时才拒绝，未知(-1)但速度有效仍放行。
     static func hasValidDopplerSpeed(_ c: CLLocation) -> Bool {
         guard c.speed >= 0,
               c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100 else { return false }
         if #available(iOS 13.4, *) {
-            // speedAccuracy < 0 means CoreLocation has no valid speed-accuracy sample.
-            // Require known, reasonably accurate Doppler speed; displacement remains available.
-            guard c.speedAccuracy >= 0, c.speedAccuracy <= 2.0 else { return false }
+            if c.speedAccuracy >= 0 && c.speedAccuracy > 6.0 { return false }
         }
         return true
     }
@@ -415,13 +413,16 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// 同时修掉 .178 引入的锚点污染：多普勒有效时不再无条件覆盖 speedAnchor，
     /// 否则多普勒一失效，位移窗口只剩一帧间隔、必然推不出速度。
     private func updateDerivedSpeed(_ c: CLLocation) {
+        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100 else { return }
         if LocationService.hasValidDopplerSpeed(c) {
-            // 多普勒有效：只更新速度，不动 speedAnchor（留给多普勒失效时的位移推速用）
+            // 0.16.2.193：多普勒有效时仍每 >=1s 滚动刷新 speedAnchor，防止多普勒短暂失效时 dt 暴涨 >12s 导致车速归 0
+            if speedAnchor == nil || c.timestamp.timeIntervalSince(speedAnchor!.timestamp) >= 1.0 {
+                speedAnchor = c
+            }
             derivedSpeedKmh = Int((c.speed * 3.6).rounded())
             derivedSpeedAt = Date()
             return
         }
-        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100 else { return }
         let now = c.timestamp
         guard let a = speedAnchor else { speedAnchor = c; return }
         let dt = now.timeIntervalSince(a.timestamp)
@@ -429,7 +430,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         speedAnchor = c
         if dt > 12.0 { derivedSpeedKmh = -1; return }
         let d = c.distance(from: a)
-        if d < 2.0 {
+        if d < 1.5 {
             derivedSpeedKmh = 0
             derivedSpeedAt = Date()
             return

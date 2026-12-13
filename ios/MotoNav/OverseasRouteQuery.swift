@@ -77,6 +77,9 @@ enum OverseasRouteQuery {
         req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: request.end.lat, longitude: request.end.lng)))
         req.transportType = .automobile
         req.requestsAlternateRoutes = true
+        if #available(iOS 16.0, *), Settings.shared.avoidHighway {
+            req.highwayPreference = .avoid
+        }
         // MKDirections.Request 不支持途经点（Apple 能力限制）：Apple 源忽略 vias，Google 源支持。
         return req
     }
@@ -87,19 +90,21 @@ enum OverseasRouteQuery {
         var idx: [Int] = []
         let all = polylineCoords(route.polyline)
         guard all.count > 1 else { return [] }
+        var searchFrom = 0
         for step in route.steps {
-            // MKRoute.Step.polyline 是 MKPolyline：用 points() 指针取最后一点作该段终点。
+            // MKRoute.Step.polyline 是 MKPolyline：单调向前匹配，避免立交桥/折返路线配错分支。
             let poly = step.polyline
             guard poly.pointCount > 0 else { continue }
             let end = poly.points()[poly.pointCount - 1].coordinate
-            var best = 0, bestD = Double.greatestFiniteMagnitude
-            for (i, p) in all.enumerated() {
+            var best = searchFrom, bestD = Double.greatestFiniteMagnitude
+            for i in searchFrom..<all.count {
+                let p = all[i]
                 let d = (p.latitude - end.latitude) * (p.latitude - end.latitude) + (p.longitude - end.longitude) * (p.longitude - end.longitude)
                 if d < bestD { bestD = d; best = i }
             }
-            if best > 0 { idx.append(best) }
+            if best > 0 { idx.append(best); searchFrom = best }
         }
-        return idx.sorted()
+        return idx
     }
 
     // MARK: - Google Routes API v2 (computeRoutes)
@@ -127,6 +132,7 @@ enum OverseasRouteQuery {
             "units": "METRIC",
         ]
         if !request.vias.isEmpty { body["intermediates"] = request.vias.map(wp) }
+        if Settings.shared.avoidHighway { body["routeModifiers"] = ["avoidHighways": true] }
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else { throw Fail("Google Routes 请求编码失败") }
 
         var req = URLRequest(url: url)
@@ -170,25 +176,27 @@ enum OverseasRouteQuery {
         let seconds = parseRoutesDuration(route["duration"] as? String)
         let meters = Int((route["distanceMeters"] as? NSNumber)?.doubleValue ?? 0)
         var turnPoints: [Int] = []
+        var searchFrom = 0
         if let legs = route["legs"] as? [[String: Any]] {
             for leg in legs {
                 guard let steps = leg["steps"] as? [[String: Any]] else { continue }
                 for step in steps {
                     guard let loc = (step["endLocation"] as? [String: Any])?["latLng"] as? [String: Any],
                           let endLat = loc["latitude"] as? Double, let endLng = loc["longitude"] as? Double else { continue }
-                    var best = 0
+                    var best = searchFrom
                     var bestD = Double.greatestFiniteMagnitude
-                    for (i, p) in pts.enumerated() {
+                    for i in searchFrom..<pts.count {
+                        let p = pts[i]
                         let dLat = p.lat - endLat
                         let dLng = p.lng - endLng
                         let d = dLat * dLat + dLng * dLng
                         if d < bestD { bestD = d; best = i }
                     }
-                    if best > 0 { turnPoints.append(best) }
+                    if best > 0 { turnPoints.append(best); searchFrom = best }
                 }
             }
         }
-        return buildRoute(request: request, points: pts, seconds: seconds, meters: meters, turnPoints: turnPoints.sorted())
+        return buildRoute(request: request, points: pts, seconds: seconds, meters: meters, turnPoints: turnPoints)
     }
 
     /// Routes API 的 duration 是 protobuf 时长字符串（如 "165s"、"0.500s"）。
