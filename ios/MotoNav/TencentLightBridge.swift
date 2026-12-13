@@ -207,7 +207,7 @@ final class TencentLightBridge: NSObject, ObservableObject {
         guard activated else { return }
         let sim = TNKRideNavManager.sharedInstance().locationSimulator
         guard sim.enabled else { return }
-        sim.simulationSpeed = paused ? 0 : Double(NaviBridge.shared.emuSpeed)
+        sim.simulationSpeed = paused ? 0 : Int32(NaviBridge.shared.emuSpeed)
     }
 
     /// 同步高德模拟导航车速（40/60/100/150 km/h）
@@ -215,7 +215,7 @@ final class TencentLightBridge: NSObject, ObservableObject {
         guard activated else { return }
         let sim = TNKRideNavManager.sharedInstance().locationSimulator
         guard sim.enabled else { return }
-        sim.simulationSpeed = Double(kmh)
+        sim.simulationSpeed = Int32(kmh)
     }
 
     /// 同步推送读秒到 ESP32-S3 圆屏（固件 TrafficLightLab 协议：#TL,1,<status>,<ms>,<dir>,0,1,3000）
