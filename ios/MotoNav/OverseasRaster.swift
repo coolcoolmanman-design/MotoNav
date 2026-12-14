@@ -206,7 +206,7 @@ enum OverseasRaster {
                             let shot = AmapCaptureHost.M04Shot(
                                 plain: p1, withBuildings: p2, width: side, height: side,
                                 au: au, av: av, mmX: mmX, mmY: mmY,
-                                bearing: bearing, zoom: zoomApprox, pitch: tilt
+                                bearing: bearing, pitch: tilt, zoom: zoomApprox
                             )
                             DispatchQueue.main.async { completion(.success(shot)) }
                         } catch {
