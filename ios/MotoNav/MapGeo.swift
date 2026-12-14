@@ -355,7 +355,8 @@ enum MapGeo {
             if hue < 0 { hue += 360.0 }
         }
         if sat > 0.12 && hue >= 180 && hue <= 255 { return PX_WATER }
-        if sat > 0.10 && hue >= 60 && hue <= 170 { return PX_PARK }
+        // 0.16.2.199：收紧绿地色相下限 60°→82°、饱和度 0.10→0.14，避免高德底图里的浅黄/米灰建筑色块被误判成绿色公园
+        if sat > 0.14 && hue >= 82 && hue <= 165 { return PX_PARK }
         if sat > 0.18 && hue >= 10 && hue <= 60 { return PX_ROAD }        // 黄色、橙色的主干道
         let l=lum(c)
         // Pale land is a second background colour (typically luminance 248),

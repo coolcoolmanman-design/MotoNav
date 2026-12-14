@@ -115,10 +115,14 @@ enum OverseasRaster {
             }
         }
 
-        // 2) 0.16.2.198：Google Static Maps 在 zoom=15 不渲染 landscape.man_made 建筑轮廓，仅在 zoom>=17 才出楼块！
-        //    并发拉取中心 2×2 格 zoom=17 建筑洋红图（覆盖核心 ~1200m×1200m，恰好覆盖圆屏全部可见视野），精准投影到 roofs。
+        // 2) 0.16.2.199：Google 3D 建筑双保险提取：
+        //    先并发抓中心 2×2 格 zoom=17 洋红建筑图；若 Google 在该区域（如东京）不返回 building 轮廓，
+        //    自动回退免费 OpenStreetMap Overpass 实时建筑多边形光栅化，确保全球 100% 稳定出 3D 楼宇！
         if wantBuildings && !shouldCancel() {
-            let (roofs, bldMarks) = fetchGoogleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
+            var (roofs, bldMarks) = fetchGoogleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
+            if bldMarks < 24 && !shouldCancel() {
+                (roofs, bldMarks) = fetchOsmBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
+            }
             if bldMarks >= 24,
                let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass),
                AmapCapturePolicy.completed(bld) {
@@ -129,6 +133,105 @@ enum OverseasRaster {
             }
         }
         return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
+    }
+
+    /// 0.16.2.199：免 Key OSM Overpass 建筑多边形光栅化（覆盖中心 ~1400m×1400m 核心圆屏视野），
+    /// 解决 Google Static Maps 在部分海外城市不渲染 building 图层导致 3D 建筑为空的问题。
+    private static func fetchOsmBuildingsGrid(lat: Double, lng: Double, meters: Double, n: Int,
+                                              shouldCancel: @escaping () -> Bool) -> (roofs: [UInt32], marks: Int) {
+        var roofs = [UInt32](repeating: 0xFFF8F9FA, count: n * n)
+        let cosLat = max(0.2, cos(lat * .pi / 180.0))
+        let halfCore = min(meters * 0.5, 700.0)
+        let dLat = halfCore / 111_320.0
+        let dLng = halfCore / (111_320.0 * cosLat)
+        let bbox = String(format: "%.5f,%.5f,%.5f,%.5f", lat - dLat, lng - dLng, lat + dLat, lng + dLng)
+        let query = "[out:json][timeout:10];way[\"building\"](\(bbox));out geom;"
+        let endpoints = [
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter",
+        ]
+        var jsonData: Data?
+        for ep in endpoints {
+            if shouldCancel() { return (roofs, 0) }
+            guard let url = URL(string: ep) else { continue }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 12
+            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+            req.setValue("MotoNav/0.16.2 (iOS)", forHTTPHeaderField: "User-Agent")
+            let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+            req.httpBody = "data=\(encoded)".data(using: .utf8)
+            if let d = try? fetchSync(req, shouldCancel: shouldCancel), d.count > 64 {
+                jsonData = d
+                break
+            }
+        }
+        guard let data = jsonData,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let elements = root["elements"] as? [[String: Any]] else {
+            return (roofs, 0)
+        }
+        let mPerPx = meters / Double(n)
+        let halfM = meters * 0.5
+        var marks = 0
+        var polyX: [Double] = []
+        var polyY: [Double] = []
+        var xs: [Double] = []
+        polyX.reserveCapacity(32); polyY.reserveCapacity(32); xs.reserveCapacity(16)
+
+        for el in elements {
+            if shouldCancel() { return (roofs, 0) }
+            guard let geom = el["geometry"] as? [[String: Any]], geom.count >= 3 else { continue }
+            polyX.removeAll(keepingCapacity: true)
+            polyY.removeAll(keepingCapacity: true)
+            var minY = Double.greatestFiniteMagnitude, maxY = -Double.greatestFiniteMagnitude
+            for pt in geom {
+                guard let plat = pt["lat"] as? Double, let plon = pt["lon"] as? Double else { continue }
+                let ex = (plon - lng) * 111_320.0 * cosLat
+                let ny = (plat - lat) * 111_320.0
+                let px = (ex + halfM) / mPerPx
+                let py = (halfM - ny) / mPerPx
+                polyX.append(px); polyY.append(py)
+                if py < minY { minY = py }
+                if py > maxY { maxY = py }
+            }
+            let cnt = polyX.count
+            guard cnt >= 3 else { continue }
+            let y0 = max(0, Int(floor(minY)))
+            let y1 = min(n - 1, Int(ceil(maxY)))
+            guard y0 <= y1 else { continue }
+            for y in y0...y1 {
+                let sy = Double(y) + 0.5
+                xs.removeAll(keepingCapacity: true)
+                var j = cnt - 1
+                for i in 0..<cnt {
+                    let yi = polyY[i], yj = polyY[j]
+                    if (yi > sy) != (yj > sy) {
+                        let x = polyX[i] + (sy - yi) * (polyX[j] - polyX[i]) / (yj - yi)
+                        xs.append(x)
+                    }
+                    j = i
+                }
+                if xs.count < 2 { continue }
+                xs.sort()
+                let row = y * n
+                var k = 0
+                while k + 1 < xs.count {
+                    let x0 = max(0, Int(floor(xs[k])))
+                    let x1 = min(n - 1, Int(ceil(xs[k + 1])))
+                    if x0 <= x1 {
+                        for x in x0...x1 {
+                            if roofs[row + x] != 0xFFFF00FF {
+                                roofs[row + x] = 0xFFFF00FF
+                                marks += 1
+                            }
+                        }
+                    }
+                    k += 2
+                }
+            }
+        }
+        return (roofs, marks)
     }
 
     /// 0.16.2.198：以 zoom=17 并发抓取中心 2×2 块 Google Static Maps 洋红建筑图（每块 ~600m 见方，合计 ~1200m×1200m），
@@ -527,6 +630,7 @@ enum OverseasRaster {
             ])
             if mode == .semanticWithBuildings {
                 items.append(.init(name: "style", value: "feature:landscape.man_made|element:geometry.fill|color:0xff00ff"))
+                items.append(.init(name: "style", value: "feature:landscape.man_made.building|element:geometry.fill|color:0xff00ff"))
                 items.append(.init(name: "style", value: "feature:landscape.man_made|element:geometry.stroke|visibility:off"))
             }
         }

@@ -177,6 +177,8 @@ final class WebMotorSession: ObservableObject {
     private var reroutePolicy = MotorReroutePolicy(), rerouteTask: Task<Void, Never>?
     private var routeTolerance = 25.0
     private var roadSent = "", footerSent = ""
+    private var lastBleSpeed = "", lastBleTurn = "", lastBleTrip = "", lastBleWeak = ""
+    private var lastMapFeedAt: TimeInterval = 0
     private var startedAt = Date(), tripMeters = 0.0, tripMax = 0, previousFix: CLLocation?
     private var viaProgress: [Double] = [], nextVia = 0, lastFix: Date?
     private var tracker: MotorRouteTracker?
@@ -203,7 +205,10 @@ final class WebMotorSession: ObservableObject {
         self.route = route; cum = route.cum; progress = 0; stepIndex = 0; simulation = simulate; paused = false; arrived = false; running = true
         tracker=MotorRouteTracker(route.points);confirmedArrival=false;metadataSuspended=false;simulationTick=nil;realHeading=nil
         speed = 60; reroutePolicy.reset(); routeTolerance = 25; nextVia = 0; lastFix = nil; viaProgress = route.request.vias.map { v in nearestAlong(v) }
-        roadSent = ""; footerSent = ""; startedAt = Date(); tripMeters = 0; tripMax = 0; previousFix = nil
+        roadSent = ""; footerSent = ""
+        lastBleSpeed = ""; lastBleTurn = ""; lastBleTrip = ""; lastBleWeak = ""
+        lastMapFeedAt = 0
+        startedAt = Date(); tripMeters = 0; tripMax = 0; previousFix = nil
         announced = ""; status = simulate ? "模拟导航" : "定位导航"; token = UUID()
         UIApplication.shared.isIdleTimerDisabled = true
         BadgeBridge.shared.forceExitOnNavigation()
@@ -364,33 +369,63 @@ final class WebMotorSession: ObservableObject {
         let geometryHeading = atan2((ahead.lng-p.lng)*cos(p.lat * .pi/180),ahead.lat-p.lat)*180 / .pi
         let heading = simulation ? geometryHeading : (realHeading ?? geometryHeading)
         headingDegrees = heading
-        MapFeeder.shared.onLocation(lat: p.lat,lng: p.lng,bearing: heading,kmh: speed)
+        // 0.16.2.199：海外/模拟 4Hz 渲染节流 BLE 下发（去重 + 位置 2Hz），防止高并发大包传输期间撑爆圆屏内部堆导致重启
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        if !simulation || (nowUptime - lastMapFeedAt) >= 0.50 {
+            lastMapFeedAt = nowUptime
+            MapFeeder.shared.onLocation(lat: p.lat, lng: p.lng, bearing: heading, kmh: speed)
+        }
         let overseas = Settings.shared.overseasNav
         let osm = OverseasOsmMetadata.shared
         let routeKey = overseas && osm.revision > 0 ? "\(route.id.uuidString)-osm\(osm.revision)" : route.id.uuidString
-        _ = MapFeeder.shared.onRoute(key: routeKey, coords: route.coords, lights: overseas ? osm.lightCoords : [])
-        BleLink.shared.send("#v,\(speed)")
-        BleLink.shared.send("#x,0")
+        let cappedLights = overseas ? Array(osm.lightCoords.prefix(200)) : []
+        _ = MapFeeder.shared.onRoute(key: routeKey, coords: route.coords, lights: cappedLights)
+        let spdMsg = "#v,\(speed)"
+        if spdMsg != lastBleSpeed { lastBleSpeed = spdMsg; BleLink.shared.send(spdMsg) }
+        if lastBleWeak != "#x,0" { lastBleWeak = "#x,0"; BleLink.shared.send("#x,0") }
         if overseas {
             osm.push(route: route, progress: progress, fresh: off <= routeTolerance && !rerouting, speed: speed)
         } else {
             WebRouteMetadata.shared.push(route:route,progress:progress,fresh:off<=routeTolerance && !rerouting,speed:speed)
         }
-        if off <= routeTolerance { BleLink.shared.send("\(step.dir),\(distance)") }
-        if roadSent != step.instruction {
-            roadSent = step.instruction
-            if let img = TextImage.render(String((step.instruction.isEmpty ? step.road : step.instruction).prefix(160)),maxW:290,size:26,minSize:18) { BleLink.shared.sendImage(slot:0,w:img.w,h:img.h,data:img.data) }
+        if off <= routeTolerance {
+            let turnMsg = "\(step.dir),\(distance)"
+            if turnMsg != lastBleTurn { lastBleTurn = turnMsg; BleLink.shared.send(turnMsg) }
+        }
+        // 0.16.2.199：恢复圆屏底部胶囊上方路名（走 TextImage.send 防被 "C" 清掉），
+        // 且距下个路口 <= 500m 时切换为「进入 XX路」，其余时候显示当前行驶路名。
+        let nextRoadName = (stepIndex + 1 < route.steps.count) ? route.steps[stepIndex + 1].road : ""
+        let bannerRoad: String
+        if distance > 0 && distance <= 500 && !nextRoadName.isEmpty {
+            bannerRoad = "进入 \(nextRoadName)"
+        } else if !step.road.isEmpty {
+            bannerRoad = step.road
+        } else if !nextRoadName.isEmpty {
+            bannerRoad = "进入 \(nextRoadName)"
+        } else {
+            bannerRoad = step.instruction
+        }
+        let glassTheme = Settings.shared.theme == 16 || Settings.shared.theme == 17
+        if roadSent != bannerRoad && !bannerRoad.isEmpty {
+            roadSent = bannerRoad
+            if glassTheme {
+                TextImage.send(slot: 0, bannerRoad, maxW: 300, size: 36, minSize: 26)
+            } else {
+                TextImage.send(slot: 0, bannerRoad, maxW: 290, size: 26, minSize: 18)
+            }
         }
         let seconds = route.steps.contains(where:{$0.duration>0}) ? Int(Double(step.duration)*fraction)+route.steps.dropFirst(stepIndex+1).reduce(0){$0+max(0,$1.duration)} : Int(Double(route.seconds)*Double(remaining)/max(1,Double(route.totalMeters)))
         remainingSeconds=seconds
         let formatter = DateFormatter(); formatter.dateFormat = "HHmm"
         let eta = formatter.string(from: Date().addingTimeInterval(Double(seconds)))
         let remainLights = overseas ? osm.remainingLights(after: progress) : 0
-        BleLink.shared.send("#e,\(remaining),\(eta),\(remainLights)")
+        let rm = remaining >= 1000 ? (remaining + 50) / 100 * 100 : remaining
+        let tripMsg = "#e,\(rm),\(eta),\(remainLights)"
+        if tripMsg != lastBleTrip { lastBleTrip = tripMsg; BleLink.shared.send(tripMsg) }
         let footer = "\(NaviBridge.distText(remaining)) · \(eta.prefix(2)):\(eta.suffix(2))到达"
         if footer != footerSent {
             footerSent = footer
-            if let img = TextImage.render(footer,maxW:240,size:19,minSize:15) { BleLink.shared.sendImage(slot:1,w:img.w,h:img.h,data:img.data) }
+            TextImage.send(slot: 1, footer, maxW: 240, size: 19, minSize: 15)
         }
         if Settings.shared.overseasNav {
             // 0.16.2.186：海外三档播报（500/180/50），国内独立导航维持原有逐百米逻辑不动

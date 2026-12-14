@@ -682,10 +682,18 @@ final class NaviBridge: NSObject, ObservableObject {
 
     private func updateTexts(dir: String, curRoad: String, nextRoad: String, remainM: Int, remainS: Int, lights: Int) {
         let road: String
-        // musicA.150：样式 16「昼夜通透」参考稿只显示纯路名（大字、无前后缀），字号也更大
+        // 0.16.2.199：样式 16/17 平时显示当前行驶路名，距下个路口 <= 500m 时切为「进入 XX路」
         let glassTheme = Settings.shared.theme == 16 || Settings.shared.theme == 17
         if glassTheme {
-            road = !nextRoad.isEmpty ? nextRoad : curRoad
+            if baseDist > 0 && baseDist <= 500 && !nextRoad.isEmpty {
+                road = "进入 \(nextRoad)"
+            } else if !curRoad.isEmpty {
+                road = curRoad
+            } else if !nextRoad.isEmpty {
+                road = "进入 \(nextRoad)"
+            } else {
+                road = ""
+            }
         } else if dir == "A" { road = "前方为目的地" }
         else if dir == "S" && !curRoad.isEmpty { road = "沿 \(curRoad) 直行" }
         else if !nextRoad.isEmpty { road = "进入 \(nextRoad)" }
