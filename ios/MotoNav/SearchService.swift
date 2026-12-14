@@ -377,6 +377,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private(set) var derivedSpeedAt = Date.distantPast
     private var lastFixAt = Date.distantPast
     private var preciseRequested = false
+    private var bgActivitySession: Any?    // iOS 17+ CLBackgroundActivitySession，防止锁屏/灵动岛期间系统降频 GNSS
 
     /// 硬件多普勒车速可用时才采用；精度过差（>6m/s）时才拒绝，未知(-1)但速度有效仍放行。
     static func hasValidDopplerSpeed(_ c: CLLocation) -> Bool {
@@ -395,7 +396,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     override init() {
         super.init()
         lm.delegate = self
-        lm.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        // 0.16.2.207：冷启动即用 Best 预热卫星（不再用 HundredMeters 关掉 GNSS 芯片）
+        lm.desiredAccuracy = kCLLocationAccuracyBest
+        lm.distanceFilter = kCLDistanceFilterNone
     }
 
     func start() {
@@ -403,15 +406,24 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         lm.startUpdatingLocation()
     }
 
-    /// 巡航/真实导航时打开：高精度、后台持续（蓝条保活）；原地升级档位不再 stopUpdatingLocation 避免打断卫星热星锁定
+    /// 巡航/真实导航时打开：高精度、后台持续（蓝条保活 + iOS 17+ CLBackgroundActivitySession 防 GNSS 降频）
     func setPrecise(_ on: Bool) {
         preciseRequested = on
-        lm.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyHundredMeters
+        lm.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
         lm.distanceFilter = kCLDistanceFilterNone
-        lm.activityType = on ? (WebMotorSession.shared.running && WebMotorSession.shared.route?.request.bicycle == true ? .fitness : .automotiveNavigation) : .other
+        // .otherNavigation：保留 1Hz 卫星 GNSS + 硬件多普勒测速，同时避免车载 CarPlay 外部 GPS 劫持/混入劣质定位
+        lm.activityType = on ? (WebMotorSession.shared.running && WebMotorSession.shared.route?.request.bicycle == true ? .fitness : .otherNavigation) : .other
         lm.pausesLocationUpdatesAutomatically = !on
         lm.allowsBackgroundLocationUpdates = on
         lm.showsBackgroundLocationIndicator = on
+        if #available(iOS 17.0, *) {
+            if on {
+                if bgActivitySession == nil { bgActivitySession = CLBackgroundActivitySession() }
+            } else {
+                (bgActivitySession as? CLBackgroundActivitySession)?.invalidate()
+                bgActivitySession = nil
+            }
+        }
         if on && CLLocationManager.authorizationStatus() == .authorizedWhenInUse {
             lm.requestAlwaysAuthorization()
         }
@@ -443,7 +455,14 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
                 speedAccuracy = c.speedAccuracy >= 0 ? String(format: "%.1f", c.speedAccuracy) : "无效"
             } else { speedAccuracy = "不支持" }
             let dText = (derivedSpeedKmh >= 0 && Date().timeIntervalSince(derivedSpeedAt) < 12) ? "\(derivedSpeedKmh)" : "无"
-            return "权限\(st)\(accNote) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) 原始spd=\(rawText) spdAcc=\(speedAccuracy) 位移推速=\(dText)"
+            var srcTag = ""
+            if #available(iOS 15.0, *), let si = c.sourceInformation {
+                if si.isProducedByAccessory { srcTag = " 源=车载外设" }
+                else if si.isSimulatedBySoftware { srcTag = " 源=模拟" }
+                else { srcTag = " 源=机内" }
+            }
+            let reqTag = preciseRequested ? "BestNav" : "Best"
+            return "权限\(st)\(accNote) 档=\(reqTag)\(srcTag) 精度\(Int(c.horizontalAccuracy))m 上报\(age)s前 坐标\(String(format: "%.5f,%.5f", c.coordinate.latitude, c.coordinate.longitude)) 原始spd=\(rawText) spdAcc=\(speedAccuracy) crs=\(Int(c.course)) 位移推速=\(dText)"
         }
         return "权限\(st)\(accNote) 还没有任何定位帧"
     }
@@ -455,9 +474,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// 同时修掉 .178 引入的锚点污染：多普勒有效时不再无条件覆盖 speedAnchor，
     /// 否则多普勒一失效，位移窗口只剩一帧间隔、必然推不出速度。
     private func updateDerivedSpeed(_ c: CLLocation) {
-        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 100 else { return }
+        // 0.16.2.207：收紧位移推速精度上限 100m → 35m，并按精度加噪声地板，避免 71m/167m 基站跳变推出虚高车速
+        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 35 else { return }
         if LocationService.hasValidDopplerSpeed(c) {
-            // 0.16.2.193：多普勒有效时仍每 >=1s 滚动刷新 speedAnchor，防止多普勒短暂失效时 dt 暴涨 >12s 导致车速归 0
             if speedAnchor == nil || c.timestamp.timeIntervalSince(speedAnchor!.timestamp) >= 1.0 {
                 speedAnchor = c
             }
@@ -472,7 +491,8 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         speedAnchor = c
         if dt > 12.0 { derivedSpeedKmh = -1; return }
         let d = c.distance(from: a)
-        if d < 1.5 {
+        let noiseFloor = max(2.0, c.horizontalAccuracy * 0.35)
+        if d < noiseFloor {
             derivedSpeedKmh = 0
             derivedSpeedAt = Date()
             return

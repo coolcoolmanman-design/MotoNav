@@ -87,7 +87,7 @@ final class TencentLightBridge: NSObject, ObservableObject {
 
     // MARK: - 激活与路线
 
-    /// 激活 SDK（幂等）：隐私协议 + key + 注册读秒回调
+    /// 激活 SDK（幂等）：补齐腾讯定位 + 地图 + 导航三处隐私合规与 Key，再注册读秒回调
     func activate() {
         if activated { return }
         let key = Settings.shared.tnavKeyInUse
@@ -97,6 +97,23 @@ final class TencentLightBridge: NSObject, ObservableObject {
             NaviDiag.log("tnav: 未填腾讯 key，读秒不可用")
             return
         }
+        // 0.16.2.207：TencentNavKit 依赖 TencentNavLocationKit (TencentLBS) 与 TencentNavMapKit (QMapServices)，
+        // 未调 TencentLBSLocationManager.setUserAgreePrivacy(true) 会导致 searchRoutes 成功但 startNav(with: 0) 直接返回 false！
+        TencentLBSLocationManager.setUserAgreePrivacy(true)
+        if let qmapCls = NSClassFromString("QMapServices") as? NSObject.Type,
+           qmapCls.responds(to: NSSelectorFromString("sharedServices")),
+           let qmap = qmapCls.perform(NSSelectorFromString("sharedServices"))?.takeUnretainedValue() as? NSObject {
+            let privSel = NSSelectorFromString("setPrivacyAgreement:")
+            if qmap.responds(to: privSel) {
+                typealias SetBoolIMP = @convention(c) (AnyObject, Selector, Bool) -> Void
+                if let imp = class_getMethodImplementation(type(of: qmap), privSel) {
+                    unsafeBitCast(imp, to: SetBoolIMP.self)(qmap, privSel, true)
+                }
+            }
+            if qmap.responds(to: NSSelectorFromString("setAPIKey:")) {
+                qmap.setValue(key, forKey: "APIKey")
+            }
+        }
         let sv = TNKNavServices.shared()
         sv.setPrivacyAgreement(true)          // 用户已在 App 内同意位置服务；官网隐私政策见 SDK 头文件注释
         sv.key = key
@@ -104,9 +121,10 @@ final class TencentLightBridge: NSObject, ObservableObject {
         mgr.register(self)
         mgr.vehicleType = TNKRideVehicleType(rawValue: 2)   // 2 = 电动自行车档（eBike）              // 电动自行车档位，速度画像最接近摩托
         activated = true
-        diagStage = "已激活 v\(sv.sdkVersion())"
+        let bid = Bundle.main.bundleIdentifier ?? "?"
+        diagStage = "已激活 v\(sv.sdkVersion()) (\(bid))"
         refreshDiag()
-        NaviDiag.log("tnav: activated ver=\(sv.sdkVersion())")
+        NaviDiag.log("tnav: activated ver=\(sv.sdkVersion()) bundle=\(bid)")
     }
 
     /// 高德导航开始：用高德路线坐标串让腾讯还原同一条骑行路线并静默开导
@@ -221,19 +239,25 @@ final class TencentLightBridge: NSObject, ObservableObject {
         }
     }
 
-    /// 开导（模拟模式先启用腾讯沿路线模拟器）
+    /// 开导（模拟模式先启用腾讯沿路线模拟器；实路/偏航重算前先 stopNav 防止重复开导返回 false）
     private func startNavAndSimulate(mgr: TNKRideNavManager, emulate: Bool, count: Int, coordRet: Int) {
+        mgr.stopNav()
         if emulate {
             let sim = mgr.locationSimulator
             sim.enabled = true
             sim.simulateLocationsType = .alongCurrentRoute
             sim.simulationSpeed = 60
+        } else {
+            mgr.locationSimulator.enabled = false
         }
         let ok = mgr.startNav(with: 0)
-        diagStage = ok ? "startNav成功(路线\(count)\(emulate ? "·模拟" : "·实路"))" : "startNav失败(鉴权/路线无效)"
+        let bid = Bundle.main.bundleIdentifier ?? "?"
+        diagStage = ok
+            ? "startNav成功(路线\(count)·ret\(coordRet)\(emulate ? "·模拟" : "·实路"))"
+            : "startNav失败(路线\(count)·ret\(coordRet)·\(bid))"
         refreshDiag()
-        NaviDiag.log("tnav: startNav=\(ok) 路线数=\(count) coordRet=\(coordRet) emulate=\(emulate)")
-        if !ok { logFail("tnav: startNav 失败（鉴权或路线无效）") }
+        NaviDiag.log("tnav: startNav=\(ok) 路线数=\(count) coordRet=\(coordRet) emulate=\(emulate) bundle=\(bid)")
+        if !ok { logFail("tnav: startNav 失败（routes=\(count) coordRet=\(coordRet) bundle=\(bid)）") }
     }
 
     /// Key 换了：废弃当前激活态，下次 beginRoute 用新 key 重新激活
