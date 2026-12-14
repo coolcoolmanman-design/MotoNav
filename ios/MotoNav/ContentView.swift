@@ -20,6 +20,7 @@ struct ContentView: View {
     @ObservedObject var settings = Settings.shared
     @ObservedObject var weather = Weather.shared
     @ObservedObject var map = MapFeeder.shared
+    @ObservedObject var tlight = TencentLightBridge.shared
     @ObservedObject var history = History.shared
     @ObservedObject var favorites = Favorites.shared
     @ObservedObject private var connectAnim = ConnectAnimationCoordinator.shared
@@ -1757,6 +1758,7 @@ struct ContentView: View {
                 GPS诊断：\(navi.gpsDebug)
                 LiveActivity：\(NavLiveActivityBridge.diagText)
                 灯态API：\(navi.apiProbe)
+                腾讯读秒：\(tlight.diagSummary)
                 巡航：\(navi.cruiseRaw)
                 \(navi.extraInfo)
                 小地图：\(map.infoText)

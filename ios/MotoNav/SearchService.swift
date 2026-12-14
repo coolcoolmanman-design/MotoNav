@@ -403,10 +403,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         lm.startUpdatingLocation()
     }
 
-    /// 巡航/真实导航时打开：高精度、后台持续（蓝条保活）
+    /// 巡航/真实导航时打开：高精度、后台持续（蓝条保活）；原地升级档位不再 stopUpdatingLocation 避免打断卫星热星锁定
     func setPrecise(_ on: Bool) {
         preciseRequested = on
-        lm.stopUpdatingLocation()
         lm.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyHundredMeters
         lm.distanceFilter = kCLDistanceFilterNone
         lm.activityType = on ? (WebMotorSession.shared.running && WebMotorSession.shared.route?.request.bicycle == true ? .fitness : .automotiveNavigation) : .other

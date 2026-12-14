@@ -439,7 +439,10 @@ final class NaviBridge: NSObject, ObservableObject {
         emulating = emulate; emuPaused = false
         // 轨迹 Tab：模拟导航全程禁止写入行程
         RideRecorder.shared.setRecordingEnabled(!emulate)
-        manager.enableExternalLocation = !emulate
+        // 0.16.2.206：回归高德 iOS SDK 官方标准模式——关闭外部定位源（enableExternalLocation = false），
+        // 交由 AMapNaviDriveManager 内置 CoreLocation + 陀螺仪惯导 + 道路吸附引擎自主定位，
+        // 避免向高德塞入 course=-1 / speed=0 / 39m 混合点导致「GPS 信号弱」、8s 无 mnLocation 帧与 895m 漂移。
+        manager.enableExternalLocation = false
         if emulate { emuSpeed = 60; manager.setEmulatorNaviSpeed(Int32(emuSpeed)) }
         let ok = emulate ? manager.startEmulatorNavi() : manager.startGPSNavi()
         if ok && arrival.acceptsGuidance(token) {
@@ -1052,9 +1055,9 @@ final class NaviBridge: NSObject, ObservableObject {
         return deg
     }
 
-    /// 把每个有效 CoreLocation WGS-84 定位帧交给高德（过滤基站粗定位并保留 iOS 13.4+ 速度/航向精度）。
+    /// 0.16.2.206：仅当显式开启 enableExternalLocation 时才喂外部点；真实导航已交回高德内置定位引擎，这里直接返回。
     func feedExternalLocation(_ l: CLLocation) {
-        guard navigating, !emulating, !cruising else { return }
+        guard manager.enableExternalLocation, navigating, !emulating, !cruising else { return }
         guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100 else { return }
         let speedMps: Double
         if LocationService.hasValidDopplerSpeed(l) {
@@ -1442,18 +1445,18 @@ extension NaviBridge {
                 lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
             }
         }
-        // .200：速度取值链。多普勒(手机硬件) → 高德位移推速 → 手机位移推速 → 高德 l.speed。
-        // .167 的顺序是「高德 l.speed 在前」，但真机上 l.speed 恒为 0，.178 把手机推速挪到最后，
-        // 于是双路推速一失效就彻底归 0。现在把两路推速提到 l.speed 之前，并各自独立兜底。
+        // 0.16.2.206：已回归高德内置导航定位+惯导融合，优先取硬件多普勒或高德有效融合车速（>0），
+        // 其次按剩余里程差分 → 高德位移推速 → 手机位移推速 → 高德原值兜底。
         let kmh: Int
         if emulating {
             kmh = naviKmh ?? 0
         } else {
             let a = Self.phoneRawGpsKmh()
+            let naviPos = (naviKmh ?? 0) > 0 ? naviKmh : nil
             let infoDerived = naviInfoDerivedSpeedKmh()
             let b = naviDerived
             let c2 = Self.phoneDerivedGpsKmh()
-            if let v = a ?? infoDerived ?? b ?? c2 ?? naviKmh {
+            if let v = a ?? naviPos ?? infoDerived ?? b ?? c2 ?? naviKmh {
                 kmh = v
             } else {
                 kmh = 0                         // protocol has no unknown; fail safe, not speed=-1→0 conversion

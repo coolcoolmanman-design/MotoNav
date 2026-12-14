@@ -281,11 +281,14 @@ struct NaviScreen: View {
     /// TimelineView 每 0.25s 重算一次屏幕位置（灯回调只有 1Hz，重算让圆标跟住地图平移）
     private var lightOverlay: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-            if let lc = tlight.displayField, let coord = tlight.lightCoord,
-               let pt = drive.screenPoint(for: coord) {
-                TrafficLightBadge(state: lc.state, sec: lc.sec, dist: lc.dist)
-                    .position(pt)
-                    .transition(.opacity)
+            ZStack {
+                ForEach(tlight.displayLights) { lc in
+                    if let pt = drive.screenPoint(for: lc.coord) {
+                        TrafficLightBadge(state: lc.state, sec: lc.countdown, dist: lc.distance)
+                            .position(pt)
+                            .transition(.opacity)
+                    }
+                }
             }
         }
     }

@@ -1107,7 +1107,7 @@ final class MapFeeder: ObservableObject {
         if Settings.shared.overseasNav {
             guard !Settings.shared.googleKeyInUse.isEmpty else { mfcBusy = false; return }
             GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: t.brg,
-                                             targetMpp: 0.65, centerForward: 70.0, completion: handleShot)
+                                             targetMpp: 0.90, centerForward: 120.0, completion: handleShot)
         } else {
             AmapCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: t.brg,
                                               targetMpp: targetMpp, centerForward: centerFwd, completion: handleShot)
@@ -1200,7 +1200,7 @@ final class MapFeeder: ObservableObject {
         }
         if Settings.shared.overseasNav {
             GmsCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
-                                             targetMpp: 0.65, centerForward: 70.0, completion: onShot)
+                                             targetMpp: 0.90, centerForward: 120.0, completion: onShot)
         } else {
             AmapCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
                                               targetMpp: targetMpp, centerForward: centerFwd, completion: onShot)

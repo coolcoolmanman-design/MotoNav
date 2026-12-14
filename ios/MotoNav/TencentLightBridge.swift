@@ -23,9 +23,30 @@ final class TencentLightBridge: NSObject, ObservableObject {
         var distance = -1        // 到路口沿路线剩余距离（米）
         var at = Date.distantPast
     }
+    /// 0.16.2.206：多路口红绿灯读秒（腾讯 7.11+ 按路口回调，同一时刻最多返回最近 2 个路口）
+    struct JunctionLight: Identifiable {
+        let id: String
+        var state: Int
+        var countdown: Int
+        var distance: Int
+        var coord: CLLocationCoordinate2D
+        var at: Date
+    }
     @Published private(set) var light = Light()
-    /// 红绿灯路口坐标（SDK 回调自带；DISAPPEAR / 会话结束清空）——供地图原位圆标定位
+    /// 临近最多 2 个路口的有序列表（按距离升序），供手机地图原位同时展示近/远两路读秒
+    @Published private(set) var junctionLights: [JunctionLight] = []
+    /// 红绿灯路口坐标（最近 1 个路口；DISAPPEAR / 会话结束清空）
     @Published private(set) var lightCoord: CLLocationCoordinate2D?
+    /// 0.16.2.206：设置页「调试信息」透明诊断（激活/算路/startNav/进度条数/读秒回调及无权限 state）
+    @Published private(set) var diagSummary = "未启动"
+
+    /// 给手机导航页地图原位多路口圆标使用（8 秒过期过滤，最多 2 个路口）
+    var displayLights: [JunctionLight] {
+        let now = Date()
+        return junctionLights.filter {
+            now.timeIntervalSince($0.at) < 8 && $0.state >= 0 && $0.state <= 2 && $0.distance >= 0 && $0.countdown >= 0
+        }
+    }
 
     /// 给手机导航页读秒胶囊用的展示字段（8 秒过期 + 有数据 + 距离有效才显示）
     var displayField: (state: Int, sec: Int, dist: Int)? {
@@ -50,6 +71,14 @@ final class TencentLightBridge: NSObject, ObservableObject {
     private var lastLoggedRemainM = -999999 // 进度日志节流
     private var rawNavDataCount = 0
     private var rawBriefCount = 0
+    private var rawLightCount = 0
+    private var diagStage = "未启动"
+    private var diagLastLight = "尚无读秒回调"
+
+    private func refreshDiag() {
+        let keyTag = Settings.shared.tnavKeyInUse.isEmpty ? "未填Key" : "已填Key"
+        diagSummary = "\(keyTag) | \(diagStage) | 进度\(rawNavDataCount)条 读秒回调\(rawLightCount)次 | \(diagLastLight)"
+    }
 
     private static let stateNames = ["红", "绿", "黄", "无数据权限", "无权限"]
     static func stateText(_ s: Int) -> String {
@@ -63,6 +92,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
         if activated { return }
         let key = Settings.shared.tnavKeyInUse
         guard !key.isEmpty else {
+            diagStage = "未填腾讯Key"
+            refreshDiag()
             NaviDiag.log("tnav: 未填腾讯 key，读秒不可用")
             return
         }
@@ -73,6 +104,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
         mgr.register(self)
         mgr.vehicleType = TNKRideVehicleType(rawValue: 2)   // 2 = 电动自行车档（eBike）              // 电动自行车档位，速度画像最接近摩托
         activated = true
+        diagStage = "已激活 v\(sv.sdkVersion())"
+        refreshDiag()
         NaviDiag.log("tnav: activated ver=\(sv.sdkVersion())")
     }
 
@@ -85,6 +118,11 @@ final class TencentLightBridge: NSObject, ObservableObject {
 
         let seq = { self.activeSeq += 1; return self.activeSeq }()   // 新会话，作废旧回调（不因上次算路未回而丢弃新路线）
         routeSearching = true
+        rawNavDataCount = 0; rawBriefCount = 0; rawLightCount = 0
+        junctionLights = []; light = Light(); lightCoord = nil
+        diagStage = "算路中(点串还原)"
+        diagLastLight = "等待读秒回调"
+        refreshDiag()
 
         let dest = coords.last!
         let req = TNKRideRouteRequest()
@@ -166,10 +204,14 @@ final class TencentLightBridge: NSObject, ObservableObject {
                 guard seq == self.activeSeq else { return }
                 if let error {
                     let ns = error as NSError
+                    self.diagStage = "纯起终点算路失败(\(ns.code))"
+                    self.refreshDiag()
                     self.logFail("tnav: 纯起终点算路也失败 code=\(ns.code) dom=\(ns.domain) \(ns.localizedDescription)")
                     return
                 }
                 guard let result, !result.routes.isEmpty else {
+                    self.diagStage = "算路为空(Key无骑行/iOS权限)"
+                    self.refreshDiag()
                     self.logFail("tnav: 纯起终点算路也为空 → 服务端拒绝（大概率 Key 未启用 iOS SDK 或骑行算路无权限）")
                     return
                 }
@@ -188,6 +230,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
             sim.simulationSpeed = 60
         }
         let ok = mgr.startNav(with: 0)
+        diagStage = ok ? "startNav成功(路线\(count)\(emulate ? "·模拟" : "·实路"))" : "startNav失败(鉴权/路线无效)"
+        refreshDiag()
         NaviDiag.log("tnav: startNav=\(ok) 路线数=\(count) coordRet=\(coordRet) emulate=\(emulate)")
         if !ok { logFail("tnav: startNav 失败（鉴权或路线无效）") }
     }
@@ -235,7 +279,10 @@ final class TencentLightBridge: NSObject, ObservableObject {
         activeSeq += 1
         routeSearching = false
         light = Light()
+        junctionLights = []
         lightCoord = nil
+        diagStage = "已停止"
+        refreshDiag()
         pushToRoundScreen(state: -99, countdown: 0, clear: true)
         if activated {
             let mgr = TNKRideNavManager.sharedInstance()
@@ -270,29 +317,71 @@ extension TencentLightBridge: TNKRideNavDelegate {
         guard let info else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.rawLightCount += 1
+            let now = Date()
+            let c = info.coordinate
+            let hasCoord = !(c.latitude == 0 && c.longitude == 0)
+            // 先清掉 >8s 未刷新的过期路口
+            self.junctionLights.removeAll { now.timeIntervalSince($0.at) >= 8 }
+
             if info.state == .disappear {
-                // 路口过了：清掉读秒（distance = -1）
-                self.light = Light(state: -99, countdown: -1, distance: -1, at: Date())
-                self.lightCoord = nil
-                self.pushToRoundScreen(state: -99, countdown: 0, clear: true)
+                if hasCoord {
+                    self.junctionLights.removeAll { Self.coordDistM($0.coord, c) < 28 }
+                } else {
+                    self.junctionLights.removeAll()
+                }
+                self.diagLastLight = "DISAPPEAR(已过路口)"
                 NaviDiag.log("tnav: 读秒回调 DISAPPEAR")
             } else {
-                self.light = Light(state: info.state.rawValue,
-                                   countdown: info.countdown,
-                                   distance: info.distance,
-                                   at: Date())
-                self.pushToRoundScreen(state: info.state.rawValue, countdown: info.countdown)
-                let c = info.coordinate
-                self.lightCoord = (c.latitude == 0 && c.longitude == 0) ? nil : c
-                // 状态或秒数变化时记一条（1Hz 回调不刷屏）
-                if info.state.rawValue != self.lastLoggedState || info.countdown != self.lastLoggedSec {
-                    NaviDiag.log("tnav: 读秒 state=\(info.state.rawValue)(\(TencentLightBridge.stateText(info.state.rawValue))) sec=\(info.countdown) dist=\(info.distance)m coord=\(String(format: "%.5f,%.5f", c.latitude, c.longitude))")
-                    self.lastLoggedState = info.state.rawValue
+                let rawState = info.state.rawValue
+                self.diagLastLight = "state=\(rawState)(\(Self.stateText(rawState))) sec=\(info.countdown) dist=\(info.distance)m"
+                if rawState >= 0 && rawState <= 2 {
+                    let item = JunctionLight(
+                        id: hasCoord ? String(format: "%.4f,%.4f", c.latitude, c.longitude) : "single",
+                        state: rawState,
+                        countdown: info.countdown,
+                        distance: info.distance,
+                        coord: c,
+                        at: now
+                    )
+                    if hasCoord, let idx = self.junctionLights.firstIndex(where: { Self.coordDistM($0.coord, c) < 28 }) {
+                        self.junctionLights[idx] = item
+                    } else if !hasCoord, let idx = self.junctionLights.firstIndex(where: { $0.id == "single" }) {
+                        self.junctionLights[idx] = item
+                    } else {
+                        self.junctionLights.append(item)
+                    }
+                    self.junctionLights.sort { $0.distance < $1.distance }
+                    if self.junctionLights.count > 2 {
+                        self.junctionLights = Array(self.junctionLights.prefix(2))
+                    }
+                }
+                if rawState != self.lastLoggedState || info.countdown != self.lastLoggedSec {
+                    NaviDiag.log("tnav: 读秒 state=\(rawState)(\(TencentLightBridge.stateText(rawState))) sec=\(info.countdown) dist=\(info.distance)m coord=\(String(format: "%.5f,%.5f", c.latitude, c.longitude))")
+                    self.lastLoggedState = rawState
                     self.lastLoggedSec = info.countdown
                 }
             }
+
+            if let first = self.junctionLights.first {
+                self.light = Light(state: first.state, countdown: first.countdown, distance: first.distance, at: first.at)
+                let fc = first.coord
+                self.lightCoord = (fc.latitude == 0 && fc.longitude == 0) ? nil : fc
+                self.pushToRoundScreen(state: first.state, countdown: first.countdown)
+            } else {
+                self.light = Light(state: info.state.rawValue, countdown: -1, distance: -1, at: now)
+                self.lightCoord = nil
+                self.pushToRoundScreen(state: -99, countdown: 0, clear: true)
+            }
+            self.refreshDiag()
             self.onLightChange?()
         }
+    }
+
+    private static func coordDistM(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+        let dLat = (a.latitude - b.latitude) * 111_320.0
+        let dLng = (a.longitude - b.longitude) * 111_320.0 * cos(a.latitude * .pi / 180.0)
+        return hypot(dLat, dLng)
     }
 
     func rideNavManagerDidStop(_ manager: TNKRideNavManager!) {
@@ -306,6 +395,10 @@ extension TencentLightBridge: TNKRideNavDelegate {
 
     /// 会话真正启动（startNav=true 后异步确认）
     func rideNavManagerDidStart(_ manager: TNKRideNavManager!) {
+        DispatchQueue.main.async { [weak self] in
+            self?.diagStage = "会话运行中(didStart)"
+            self?.refreshDiag()
+        }
         NaviDiag.log("tnav: 会话已启动 didStart")
     }
 
@@ -316,6 +409,9 @@ extension TencentLightBridge: TNKRideNavDelegate {
             guard let self else { return }
             self.rawNavDataCount += 1
             let rem = Int(d.totalDistanceLeft)
+            if self.rawNavDataCount <= 3 || self.rawNavDataCount % 5 == 0 {
+                self.refreshDiag()
+            }
             if self.rawNavDataCount <= 3 || abs(rem - self.lastLoggedRemainM) >= 500 {
                 self.lastLoggedRemainM = rem
                 NaviDiag.log("tnav: 进度#\(self.rawNavDataCount) 剩余=\(rem)m 路口=\(d.nextDistanceLeft)m 速度=\(d.currentSpeed)")

@@ -11,8 +11,10 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     static let shared = GmsCaptureHost()
 
     static let m04Side = AmapCaptureHost.m04Side          // 530
-    static let m04Tilt: Double = 32.0                     // 32° 立体视角：清晰拉出 Google 3D 屋顶与三面侧墙层次
-    private static var cachedZoom: Float = 17.7
+    /// 0.16.2.206：对齐国内样式 16/17（18°~20° 微倾 + 0.90 m/px 宽幅 477m×477m），
+    /// 消除 32°+0.65m/px 梯形收缩导致圆屏左右两侧露底无 3D 楼的问题。
+    static let m04Tilt: Double = 20.0
+    private static var cachedZoom: Float = 17.2
 
     private struct Job {
         let id: Int
@@ -135,7 +137,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     }
 
     func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
-                    targetMpp: Double = 0.75, centerForward: Double = 80.0,
+                    targetMpp: Double = 0.90, centerForward: Double = 120.0,
                     completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
         precondition(Thread.isMainThread)
         guard pending == nil else {
