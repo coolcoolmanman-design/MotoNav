@@ -80,10 +80,11 @@ static bool mfcUsableAt(float cx, float cy) {
 }
 static bool mfcUsable() { return mfcUsableAt(posX, posY); }
 
-// musicA.195：按当前样式（16 昼夜通透 / 17 GTA通透 / 18 晨昏双景 M04/M05）与昼夜展开 16 类 / 256 混色 RGB565 表。
+// musicA.203：按当前样式（16 昼夜通透 / 17 GTA通透 / 18 晨昏双景 M04/M05）、昼夜与国内外标记（h.tok == 2 为海外暖象牙白 3D 建筑）展开 16 类 / 256 混色 RGB565 表。
 static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cacheKey) {
   if (!f->have) return;
-  uint32_t key = ((uint32_t)f->seq << 8) | ((uint32_t)(themeIdx & 0x1F) << 2) | (nightOn ? 1u : 0u) | 2u;
+  const bool overseasWarm = (f->h.tok == 2);
+  uint32_t key = ((uint32_t)f->seq << 9) | ((uint32_t)(themeIdx & 0x1F) << 3) | (overseasWarm ? 4u : 0u) | (nightOn ? 1u : 0u) | 2u;
   if (key == *cacheKey) return;
   uint32_t cls[MAPFC_NCLS];
   uint32_t col[4];
@@ -95,19 +96,19 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
       col[1] = 0x213442;
       col[2] = 0x081C10;
       col[3] = 0x001429;
-      roof   = 0x1E3347;
-      side   = 0x0A131C;
+      roof   = overseasWarm ? 0x4A453B : 0x1E3347;
+      side   = overseasWarm ? 0x1E1B16 : 0x0A131C;
       route  = 0xFFDA6B;
       edge   = 0x422031;
       passed = 0x6B6E7B;
     } else {
-      // 样式16 昼夜通透·昼（musicA.196）：与 THEMES[16] 后台底色 100% 一致（通透天青 0x3D78 / 纯白路 / 浅薄荷绿 / 晴空蓝水）
+      // 样式16 昼夜通透·昼（musicA.203）：国内冰蓝楼宇 / 海外 Google 暖象牙白建筑（屋顶 #FAF5E8 + 暖石灰背光墙 #9E9788）
       col[0] = 0x39AECE;
       col[1] = 0xFFFFFF;
       col[2] = 0x63C694;
       col[3] = 0x319AD6;
-      roof   = 0x9BE5F8;
-      side   = 0x1A6884;
+      roof   = overseasWarm ? 0xFAF5E8 : 0x9BE5F8;
+      side   = overseasWarm ? 0x9E9788 : 0x1A6884;
       route  = 0xFFDA6B;
       edge   = 0xAD0031;
       passed = 0x94969C;
@@ -119,8 +120,8 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
       col[1] = 0xCE92A5;
       col[2] = 0x945939;
       col[3] = 0x6B3C7B;
-      roof   = 0x522B5C;
-      side   = 0x160818;
+      roof   = overseasWarm ? 0x52483E : 0x522B5C;
+      side   = overseasWarm ? 0x201A16 : 0x160818;
       route  = 0xFF327B;
       edge   = 0xCE1C5A;
       passed = 0x522839;
@@ -130,8 +131,8 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
       col[1] = 0xFFEACE;
       col[2] = 0xFFBD6B;
       col[3] = 0xE7A6CE;
-      roof   = 0xFFD9C7;
-      side   = 0xB85E58;
+      roof   = overseasWarm ? 0xFAF5E8 : 0xFFD9C7;
+      side   = overseasWarm ? 0x9E9788 : 0xB85E58;
       route  = 0xEF1C63;
       edge   = 0xB51442;
       passed = 0x8C455A;
@@ -142,8 +143,8 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     col[1] = 0x4E5B6C;   // C_ROAD 灰蓝路面
     col[2] = 0x2B4739;   // C_GREEN 绿地
     col[3] = 0x1C3552;   // C_WATER 水面
-    roof   = 0x384556;   // bld_roof 深蓝灰楼顶
-    side   = 0x192028;   // bld_side 背光暗侧墙
+    roof   = overseasWarm ? 0x48433A : 0x384556;
+    side   = overseasWarm ? 0x1D1A15 : 0x192028;
     route  = 0x52C98E;
     edge   = 0x2C6ECF;
     passed = 0x5C636B;
@@ -153,8 +154,8 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     col[1] = 0xFBFBFA;   // C_ROAD 白色路面
     col[2] = 0xC5DDBF;   // C_GREEN 绿地
     col[3] = 0xA8C6E6;   // C_WATER 水面
-    roof   = 0xF0F0F0;   // bld_roof 近白楼顶
-    side   = 0xA7A8A6;   // bld_side 浅灰侧墙
+    roof   = overseasWarm ? 0xFAF5E8 : 0xF0F0F0;
+    side   = overseasWarm ? 0x9E9788 : 0xA7A8A6;
     route  = 0x7CC596;
     edge   = 0x2B5FD0;
     passed = 0x646E74;
