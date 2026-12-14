@@ -23,7 +23,7 @@ static bool wifi3dStarted = false;
 static bool wifi3dClientEverConnected = false;
 static uint32_t wifi3dBootMs = 0;
 static uint32_t wifi3dLastClientMs = 0;
-static volatile bool wifi3dClientConnected = false;
+volatile bool wifi3dClientConnected = false;
 static volatile bool wifi3dExitRequested = false;
 
 // Full-duplex uplink events (Round Screen -> Phone over TCP 9001, e.g. "T,M,P" / "T,M,N" / "T,M,T")

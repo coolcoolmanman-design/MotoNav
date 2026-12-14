@@ -334,10 +334,19 @@ static void musicCaptureChrome(const uint16_t *baseFb) {
   musicChromeReady = true;
 }
 
+extern bool wifi3dMode;
+extern volatile bool wifi3dClientConnected;
+static inline bool mediaLinked() {
+  return (bleConnected && bleAuthed) || (wifi3dMode && wifi3dClientConnected);
+}
+static inline bool musicLyricsReady() {
+  return musicLyrics && imgs[12].showW > 0 && (!hidMusicMode || appleMedia.available);
+}
+
 // 歌名/歌手/进度/玻璃三键（静止 overlay）。
 static void drawMusicOverlay() {
   const int titleY = 242, artistY = 276;
-  bool linked = bleConnected && bleAuthed;
+  bool linked = mediaLinked();
   if (hidMusicMode && linked && !appleMedia.available) {
     printCentered("PHONE MEDIA KEYS", CX, titleY, 2, MUSIC_COL_TITLE);
     printCentered("OPEN MUSIC APP ON PHONE", CX, artistY, 2, MUSIC_COL_ARTIST);
@@ -357,7 +366,7 @@ static void drawMusicOverlay() {
     else if (!appleMedia.available) hint = "HID READY / AMS UNAVAILABLE";
   }
   // musicA.38：原版冷雾银在歌名下叠 1–2 行歌词（复用 #ML / imgs[12]）
-  bool showLy = linked && hidMusicMode && musicLyrics && appleMedia.available && imgs[12].showW > 0;
+  bool showLy = linked && musicLyricsReady();
   if (showLy) drawTextImgC(12, 300, 0xD0, MUSIC_COL_TITLE);
   else if (hint) printCentered(hint, CX, 308, 2, musicAck == 4 ? C_ORANGE : MUSIC_COL_TIME);
 
@@ -851,7 +860,7 @@ int musicButtonAt(int x, int y) {
 void musicTap(int x, int y) {
   // FO-225b：短拖（<36px）松手会被当成点按，这里吃掉，避免误切歌 / 误播控
   if (cfSwallowTap) { cfSwallowTap = false; return; }
-  if (dragging || page != 2 || callOn || pairOn || !bleConnected || !bleAuthed) return;
+  if (dragging || page != 2 || callOn || pairOn || !mediaLinked()) return;
   int button = musicButtonAt(x, y);
   // FO-225f：封面流点 prev/next 也要触发卡组滚动（之前只发命令、不滚，HID/AMS 下像卡死）。
   // 与拖动走同一条路：先本地滚一格做即时反馈，吸附收尾时 cfSnapTick 再真正发切歌命令。
@@ -860,7 +869,7 @@ void musicTap(int x, int y) {
     musicAck = 1; musicAckUntil = millis() + 2500;   // 即时回执反馈（cfSendButton 收尾时也可能改写为错误码）
     return;
   }
-  if (hidMusicMode) {
+  if (hidMusicMode && !wifi3dMode) {
     if (button < 0) return;
     bool hidReady = hidMediaReady();
     if (!hidReady && !appleMedia.controlReady(button)) { musicAck = 7; musicAckUntil = millis() + 2500; musicDirty = true; return; }

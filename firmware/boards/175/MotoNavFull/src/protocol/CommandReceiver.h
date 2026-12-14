@@ -36,6 +36,12 @@ int hexVal(char c) {
 
 // 处理文字类消息
 void handleText(const String &m) {
+  if (m == "#mfc,0") {
+    // musicA.199：iOS 切后台主动通知，立即退出前台 M04 3D，瞬切后台 2D/3D 兜底底图
+    mfcCur.have = false; mfcOld.have = false;
+    mapDirty = true;
+    return;
+  }
   if(m.startsWith("#TLA,")) {
     const int previous=trafficLightFrame.key;
     const bool accepted=trafficLightFrame.receive(m.c_str(),millis());

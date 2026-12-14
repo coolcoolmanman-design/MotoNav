@@ -18,9 +18,7 @@ static inline uint16_t musicDim565(uint16_t c, uint32_t k) {   // k: 0~32，32 =
 }
 static inline int musicAbs(int v) { return v < 0 ? -v : v; }
 
-static inline bool musicLyricsReady() {
-  return musicLyrics && hidMusicMode && appleMedia.available && imgs[12].showW > 0;
-}
+// mediaLinked() and musicLyricsReady() are defined in PageNavigation.h before MusicThemes.h is included.
 
 static inline double musicElapsedNow(double *outDur) {
   *outDur = 0;
@@ -259,7 +257,7 @@ static void drawRimProgressArc(float t) {
 }
 
 static void drawMusicMetaCentered(int titleY, int artistY) {
-  bool linked = bleConnected && bleAuthed;
+  bool linked = mediaLinked();
   if (hidMusicMode && linked && !appleMedia.available) {
     printCentered("PHONE MEDIA KEYS", CX, titleY, 2, MUSIC_COL_TITLE);
     printCentered("OPEN MUSIC APP ON PHONE", CX, artistY, 2, MUSIC_COL_ARTIST);
@@ -302,7 +300,7 @@ static void drawMusicThemeCarousel() {
   // 中心橙播控
   {
     int pr = 28;
-    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(1)) : bleConnected && musicHave;
+    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(1)) : mediaLinked() && musicHave;
     musicEnsureChords();
     uint16_t *fb = gfx->getFramebuffer();
     for (int dy = -pr; dy <= pr; dy++) {
@@ -332,7 +330,7 @@ static void drawMusicThemeSoftNeon() {
   drawMusicAmbient();
   const int half = 100, rad = 22, cy = 128;
   drawMusicRoundedSquare(CX, cy, half, rad, 32, 0);
-  bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(1)) : bleConnected && musicHave;
+  bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(1)) : mediaLinked() && musicHave;
   drawNeonPlayOrb(CX, cy, 46, musicPlaying, enabled && musicPressed == 1);
   // 歌词在封面下（保持偏上）
   if (musicLyricsReady()) drawTextImgC(12, 268, 0xD0, MUSIC_COL_TITLE);
@@ -341,7 +339,7 @@ static void drawMusicThemeSoftNeon() {
     int bi = i == 0 ? 0 : 2;
     int x = CX + (i == 0 ? -90 : 90);
     int y = 400;
-    bool en = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(bi)) : bleConnected && musicHave;
+    bool en = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(bi)) : mediaLinked() && musicHave;
     drawMusicGlassButton(x, y, 26, en, en && musicPressed == bi);
     drawMusicControlIcons(x, y, bi, false, musicPlaying, en ? MS_NEON : (uint16_t)0x7BEF);
   }
@@ -352,7 +350,7 @@ static void drawMusicThemeSoftNeon() {
 static void drawMusicThemeLyrics() {
   drawMusicAmbient();
   drawMusicSmallDisc(78, 78, 36);
-  bool linked = bleConnected && bleAuthed;
+  bool linked = mediaLinked();
   if (linked && !(hidMusicMode && !appleMedia.available)) {
     drawTextImgAt(5, 128, 56, 0xE8, MUSIC_COL_TITLE);
     drawTextImgAt(6, 128, 88, 0xC8, MUSIC_COL_ARTIST);
@@ -369,7 +367,7 @@ static void drawMusicThemeLyrics() {
   for (int i = 0; i < 3; i++) {
     int x = CX + (i - 1) * MUSIC_BTN_GAP;
     int r = (i == 1) ? MUSIC_BTN_R_MAIN : MUSIC_BTN_R_SIDE;
-    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : bleConnected && musicHave;
+    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : mediaLinked() && musicHave;
     drawMusicGlassButton(x, MUSIC_BTN_Y, r, enabled, enabled && musicPressed == i);
     drawMusicControlIcons(x, MUSIC_BTN_Y, i, false, musicPlaying, enabled ? MUSIC_COL_ICON : (uint16_t)0x7BEF);
   }
@@ -388,7 +386,7 @@ static void drawMusicThemeGauge() {
   for (int i = 0; i < 3; i++) {
     int x = CX + (i - 1) * MUSIC_BTN_GAP;
     int r = (i == 1) ? 36 : 28;
-    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : bleConnected && musicHave;
+    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : mediaLinked() && musicHave;
     drawWhiteTransport(x, MUSIC_BTN_Y, r, i, enabled, enabled && musicPressed == i, musicPlaying);
   }
 }
@@ -479,7 +477,7 @@ static void drawMusicCapsuleTransport() {
   // 三键图标落在胶囊内
   for (int i = 0; i < 3; i++) {
     int x = CX + (i - 1) * 64;
-    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : bleConnected && musicHave;
+    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : mediaLinked() && musicHave;
     drawMusicControlIcons(x, MS5_CAP_Y, i, false, musicPlaying, enabled ? MUSIC_COL_ICON : (uint16_t)0x7BEF);
   }
 }

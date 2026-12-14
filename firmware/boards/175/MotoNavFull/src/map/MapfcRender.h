@@ -66,12 +66,12 @@ bool parseMapfc(const uint8_t *p, uint32_t len) {
   return true;
 }
 
-// 语义帧现在能不能画：有帧、样式对、新鲜（退后台行驶 >7s 或静止 >15s 且有 2D 瓦片时立刻切换 2D 天地图）、车还在帧范围内。
+// 语义帧现在能不能画：有帧、样式对、新鲜（切后台由 #mfc,0 瞬切 2D；前台宽裕 25s 绝不因 BLE 稍慢闪回 2D）、车还在帧范围内。
 static bool mfcUsableAt(float cx, float cy) {
   if (!mfcCur.have || !isMapfcStyle()) return false;
   unsigned long age = millis() - mfcAt;
   if (age > 90000UL) return false;
-  if (rasterValid && ((posKmh > 3.0f && age > 7000UL) || age > 15000UL)) return false;
+  if (rasterValid && age > 25000UL) return false;
   mapfc_xf_t xf;
   mapfc_xform(&mfcCur.h, cx, cy, 0, &xf);
   if (xf.cu < -16.0f || xf.cu >= (float)mfcCur.h.w + 16.0f ||
