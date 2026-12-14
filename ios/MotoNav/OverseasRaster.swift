@@ -132,32 +132,42 @@ enum OverseasRaster {
         return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
     }
 
-    // MARK: - 0.16.2.200 海外 M04 3D 双快照（MKMapSnapshotter 18° 倾角，Apple/Google 源通用，免 Key）
+    // MARK: - 0.16.2.201 海外 M04 3D 双快照（MKMapSnapshotter 28° 倾角 + iOS16 realistic 3D 建筑，Apple/Google 源通用，免 Key）
 
-    /// 海外前景/沿线预缓存 M04 3D：利用系统 MKMapSnapshotter 拍同相机位置关楼/开楼两张 530×530 快照，
-    /// 直接送入 MapfcEncoder.encodeM04，与国内图 2 保持完全一致的清爽 3D 建筑视觉与高帧率。
+    /// 海外前景/沿线预缓存 M04 3D：
+    /// - Apple Maps 在 camDist > ~600m 时会关闭 3D 建筑 LOD，且 iOS 16+ 需 MKStandardMapConfiguration(elevationStyle: .realistic)
+    ///   才会稳定挤出 3D 立体屋顶与阴影侧墙；若遇山地地形偏移导致 realistic 差分无效，自动回退 legacy showsBuildings=true。
     static func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
                            targetMpp: Double = AmapCaptureHost.m04GlassTargetMpp,
                            centerForward: Double = 95.0,
                            completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
         let side = AmapCaptureHost.m04Side
-        let tilt = AmapCaptureHost.m04Tilt
+        // Apple Maps 3D 建筑 LOD 门限约 zoom >= 17（camDist <= ~550m），且 28° 倾角可拉出清晰立体侧墙
+        let effectiveMpp = min(targetMpp, 0.55)
+        let effectiveFwd = min(centerForward, 65.0)
+        let tilt = 28.0
         let rad = bearing * Double.pi / 180.0
-        let cx = ax + sin(rad) * centerForward
-        let cy = ay + cos(rad) * centerForward
+        let cx = ax + sin(rad) * effectiveFwd
+        let cy = ay + cos(rad) * effectiveFwd
         let centerCoord = CLLocationCoordinate2D(latitude: f.lat(cy), longitude: f.lng(cx))
-        // MKMapCamera centerCoordinateDistance：18° 倾角下约 1.85× 画面边长对应 targetMpp，再由 snapshot.point(for:) 精确标定 mmX/mmY
-        let spanM = Double(side) * targetMpp
-        let camDist = spanM * 1.90
+        let spanM = Double(side) * effectiveMpp
+        let camDist = spanM * 1.80
 
-        func makeOpts(buildings: Bool) -> MKMapSnapshotter.Options {
+        func makeOpts(buildings: Bool, realistic: Bool) -> MKMapSnapshotter.Options {
             let opts = MKMapSnapshotter.Options()
             opts.size = CGSize(width: side, height: side)
             opts.scale = 1.0
-            opts.mapType = .standard
-            opts.showsBuildings = buildings
-            opts.pointOfInterestFilter = .excludingAll
             opts.traitCollection = UITraitCollection(userInterfaceStyle: .light)
+            if buildings, realistic, #available(iOS 16.0, *) {
+                let cfg = MKStandardMapConfiguration(elevationStyle: .realistic)
+                cfg.pointOfInterestFilter = .excludingAll
+                cfg.showsTraffic = false
+                opts.preferredConfiguration = cfg
+            } else {
+                opts.mapType = .standard
+                opts.showsBuildings = buildings
+                opts.pointOfInterestFilter = .excludingAll
+            }
             let cam = MKMapCamera(lookingAtCenter: centerCoord, fromDistance: camDist, pitch: CGFloat(tilt), heading: bearing)
             opts.camera = cam
             return opts
@@ -174,7 +184,7 @@ enum OverseasRaster {
                 completion(.failure(MapProcessingError.cancelled))
                 return
             }
-            let snapPlain = MKMapSnapshotter(options: makeOpts(buildings: false))
+            let snapPlain = MKMapSnapshotter(options: makeOpts(buildings: false, realistic: false))
             snapPlain.start { s1, e1 in
                 if let e1 { DispatchQueue.main.async { completion(.failure(e1)) }; return }
                 guard let s1, let cg1 = s1.image.cgImage else {
@@ -191,8 +201,9 @@ enum OverseasRaster {
                 let mmY = max(250, min(4000, Int((50_000.0 / dyPx).rounded())))
                 let au = max(16, min(side - 16, Int(carPt.x.rounded())))
                 let av = max(16, min(side - 16, Int(carPt.y.rounded())))
+                let zoomApprox = log2(156543.03392 * cos(centerCoord.latitude * .pi / 180.0) / max(0.2, Double(mmX) / 1000.0))
 
-                let snapBld = MKMapSnapshotter(options: makeOpts(buildings: true))
+                let snapBld = MKMapSnapshotter(options: makeOpts(buildings: true, realistic: true))
                 snapBld.start { s2, e2 in
                     if let e2 { DispatchQueue.main.async { completion(.failure(e2)) }; return }
                     guard let s2, let cg2 = s2.image.cgImage else {
@@ -202,13 +213,37 @@ enum OverseasRaster {
                         do {
                             let p1 = try decodePixelsExact(cg1, width: side, height: side)
                             let p2 = try decodePixelsExact(cg2, width: side, height: side)
-                            let zoomApprox = log2(156543.03392 * cos(centerCoord.latitude * .pi / 180.0) / max(0.2, Double(mmX) / 1000.0))
-                            let shot = AmapCaptureHost.M04Shot(
-                                plain: p1, withBuildings: p2, width: side, height: side,
-                                au: au, av: av, mmX: mmX, mmY: mmY,
-                                bearing: bearing, pitch: tilt, zoom: zoomApprox
-                            )
-                            DispatchQueue.main.async { completion(.success(shot)) }
+                            let m1 = MapfcEncoder.buildingMask(plain: p1, with: p2, w: side, h: side, hardThreshold: 4)
+                            if let m1, m1.count > 0 {
+                                let shot = AmapCaptureHost.M04Shot(
+                                    plain: p1, withBuildings: p2, width: side, height: side,
+                                    au: au, av: av, mmX: mmX, mmY: mmY,
+                                    bearing: bearing, pitch: tilt, zoom: zoomApprox
+                                )
+                                DispatchQueue.main.async { completion(.success(shot)) }
+                                return
+                            }
+                            // 兜底：若 realistic 因地形起伏导致差分超阈或未出楼，改用 flat+showsBuildings=true 重拍一次
+                            DispatchQueue.main.async {
+                                let snapLegacy = MKMapSnapshotter(options: makeOpts(buildings: true, realistic: false))
+                                snapLegacy.start { s3, _ in
+                                    DispatchQueue.global(qos: .userInitiated).async {
+                                        var bestP2 = p2
+                                        if let cg3 = s3?.image.cgImage,
+                                           let p3 = try? decodePixelsExact(cg3, width: side, height: side),
+                                           let m3 = MapfcEncoder.buildingMask(plain: p1, with: p3, w: side, h: side, hardThreshold: 4),
+                                           m3.count > (m1?.count ?? 0) {
+                                            bestP2 = p3
+                                        }
+                                        let shot = AmapCaptureHost.M04Shot(
+                                            plain: p1, withBuildings: bestP2, width: side, height: side,
+                                            au: au, av: av, mmX: mmX, mmY: mmY,
+                                            bearing: bearing, pitch: tilt, zoom: zoomApprox
+                                        )
+                                        DispatchQueue.main.async { completion(.success(shot)) }
+                                    }
+                                }
+                            }
                         } catch {
                             DispatchQueue.main.async { completion(.failure(error)) }
                         }

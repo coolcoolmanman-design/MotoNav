@@ -55,7 +55,7 @@ enum MapfcEncoder {
         let pixels: Int
     }
 
-    private static let bldHard = 6
+    static let bldHard = 6
     private static let bldSoft = 2
     private static let bldMinPx = 12
     private static let bldMinSide = 3
@@ -79,16 +79,17 @@ enum MapfcEncoder {
         Int((c >> 16) & 0xFF) > Int(c & 0xFF) + 4
     }
 
-    static func buildingMask(plain: [UInt32], with: [UInt32], w: Int, h: Int) -> BuildingMask? {
+    static func buildingMask(plain: [UInt32], with: [UInt32], w: Int, h: Int, hardThreshold: Int = bldHard) -> BuildingMask? {
         let n = w * h
         guard plain.count == n, with.count == n else { return nil }
+        let hardTh = max(2, hardThreshold)
         var d = [Int](repeating: 0, count: n)
         var hard = [Bool](repeating: false, count: n)
         var hardCount = 0
         for i in 0..<n {
             let v = chDiff(plain[i], with[i])
             d[i] = v
-            if v >= bldHard { hard[i] = true; hardCount += 1 }
+            if v >= hardTh { hard[i] = true; hardCount += 1 }
         }
         if Double(hardCount) > Double(n) * bldMaxShare { return nil }
 
@@ -150,7 +151,7 @@ enum MapfcEncoder {
                     }
                 }
                 if nb < 0 { continue }
-                let aVal = max(1, min(254, d[p] * 255 / (2 * bldHard)))
+                let aVal = max(1, min(254, d[p] * 255 / (2 * hardTh)))
                 alpha[p] = UInt8(aVal)
                 dark[p] = dark[nb]
             }
@@ -271,13 +272,13 @@ enum MapfcEncoder {
 
     // MARK: - 完整 S3-Gate M04 编码入口（fmt 3：FMT_MIX8_DEFLATE）
 
-    static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta) -> (data: Data, bldCount: Int, ncol: Int)? {
+    static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta, hardThreshold: Int = bldHard) -> (data: Data, bldCount: Int, ncol: Int)? {
         guard w > 0, h > 0, w <= 640, h <= 640, w * h <= 640 * 512 else { return nil }
         let n = w * h
         guard plain.count == n, withBuildings.count == n else { return nil }
 
         // 1) S3-Gate A7 双截图楼块掩膜（纯亮度差分，与高德底图配色无关）
-        let mask = buildingMask(plain: plain, with: withBuildings, w: w, h: h)
+        let mask = buildingMask(plain: plain, with: withBuildings, w: w, h: h, hardThreshold: hardThreshold)
         let basePixels = mask != nil ? plain : withBuildings
 
         // 2) 底图语义分类：复用 iOS 高德标准底图实测分类器（白路/黄橙主干道/灰高架/绿地/水面），

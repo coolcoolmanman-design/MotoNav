@@ -302,7 +302,7 @@ final class MapFeeder: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self=self,Settings.shared.theme==requestedStyle,self.enabled,requestedStyle != 11,
                   let f=self.frame,let p=self.pose else {return}
-            if !Settings.shared.overseasNav, Self.THEME_M04.contains(requestedStyle) {
+            if Self.THEME_M04.contains(requestedStyle) {
                 self.maybePushMapfc(x: p.x, y: p.y, bearing: self.lastBearing ?? 0, kmh: p.kmh, force: true)
                 return
             }
@@ -1085,9 +1085,10 @@ final class MapFeeder: ObservableObject {
                         mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                         route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av
                     )
+                    let hardTh = Settings.shared.overseasNav ? 4 : MapfcEncoder.bldHard
                     let encoded = MapfcEncoder.encodeM04(
                         plain: shot.plain, withBuildings: shot.withBuildings,
-                        w: shot.width, h: shot.height, meta: meta
+                        w: shot.width, h: shot.height, meta: meta, hardThreshold: hardTh
                     )
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
@@ -1162,9 +1163,10 @@ final class MapFeeder: ObservableObject {
                         mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                         route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av
                     )
+                    let hardTh = Settings.shared.overseasNav ? 4 : MapfcEncoder.bldHard
                     let encoded = MapfcEncoder.encodeM04(
                         plain: shot.plain, withBuildings: shot.withBuildings,
-                        w: shot.width, h: shot.height, meta: meta
+                        w: shot.width, h: shot.height, meta: meta, hardThreshold: hardTh
                     )
                     let detail = "\(shot.width)×\(shot.height) \(shot.mmX)mm/px z\(String(format: "%.1f", shot.zoom))"
                     DispatchQueue.main.async { [weak self] in
@@ -1323,6 +1325,10 @@ final class MapFeeder: ObservableObject {
     var shortStatus: String {
         if !enabled { return "已关闭" }
         if Settings.shared.overseasNav {
+            if Self.THEME_M04.contains(Settings.shared.theme) {
+                if mfcAcked && mfcBytes != nil { return "圆屏已收到海外实时 3D 地图" }
+                if mfcBusy { return "正在生成海外实时 3D 地图" }
+            }
             // 海外：优先显示最近一次取图结果，避免把失败原因藏成「导航时自动下载」。
             if chunkAcked && haveChunk { return "圆屏已收到地图" }
             if !overseasDiag.isEmpty { return String(overseasDiag.prefix(120)) }
