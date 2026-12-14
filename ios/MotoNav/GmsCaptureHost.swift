@@ -29,6 +29,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         var mmX: Int
         var mmY: Int
         var plainPixels: [UInt32]?
+        var bldRetries: Int
         var stage: Stage
     }
 
@@ -48,42 +49,18 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     private var settleWork: DispatchWorkItem?
     private var observer: NSObjectProtocol?
 
-    /// 无楼底图样式：彻底隐藏 landscape.man_made（否则 Google 在 isBuildingsEnabled=false 时仍画 2D 建筑投影，
-    /// 导致 plain 与 withBuildings 屋顶重叠区差分为 0，只剩空心细线轮廓）。
-    private static let plainStyleJSON = """
+    /// 0.16.2.205：只隐藏文字/POI/公交站牌，绝不修改 landscape / landscape.man_made 样式！
+    /// Google Maps iOS SDK 9.x 一旦给 landscape.man_made 设自定义 color/visibility 会压平/禁用 3D 建筑挤出，
+    /// 保持默认地形样式 + 仅关标签即可 100% 保留 App 截图同款原生 3D 建筑，同时画面零杂字。
+    private static let cleanLabelsOffStyleJSON = """
     [
       {"elementType":"labels","stylers":[{"visibility":"off"}]},
       {"featureType":"poi","stylers":[{"visibility":"off"}]},
-      {"featureType":"transit","stylers":[{"visibility":"off"}]},
-      {"featureType":"landscape","elementType":"geometry","stylers":[{"color":"#d4d8dc"}]},
-      {"featureType":"landscape.man_made","stylers":[{"visibility":"off"}]},
-      {"featureType":"landscape.natural","elementType":"geometry","stylers":[{"color":"#98dc90"}]},
-      {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"#88d888"}]},
-      {"featureType":"water","elementType":"geometry","stylers":[{"color":"#5cb4f2"}]},
-      {"featureType":"road","elementType":"geometry.fill","stylers":[{"color":"#ffffff"}]},
-      {"featureType":"road","elementType":"geometry.stroke","stylers":[{"color":"#dce0e4"}]}
+      {"featureType":"transit","stylers":[{"visibility":"off"}]}
     ]
     """
 
-    /// 开楼 3D 样式：恢复 landscape.man_made 为高亮暖象牙白（#faf6ea，与 #d4d8dc 地面差值 > 34 RGB），
-    /// 配合 isBuildingsEnabled=true 的原生立体阴影侧墙，一次差分 100% 实心抠出屋顶 + 受光墙 + 背光墙。
-    private static let buildingsStyleJSON = """
-    [
-      {"elementType":"labels","stylers":[{"visibility":"off"}]},
-      {"featureType":"poi","stylers":[{"visibility":"off"}]},
-      {"featureType":"transit","stylers":[{"visibility":"off"}]},
-      {"featureType":"landscape","elementType":"geometry","stylers":[{"color":"#d4d8dc"}]},
-      {"featureType":"landscape.man_made","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"#faf6ea"}]},
-      {"featureType":"landscape.natural","elementType":"geometry","stylers":[{"color":"#98dc90"}]},
-      {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"#88d888"}]},
-      {"featureType":"water","elementType":"geometry","stylers":[{"color":"#5cb4f2"}]},
-      {"featureType":"road","elementType":"geometry.fill","stylers":[{"color":"#ffffff"}]},
-      {"featureType":"road","elementType":"geometry.stroke","stylers":[{"color":"#dce0e4"}]}
-    ]
-    """
-
-    private lazy var plainStyle: GMSMapStyle? = try? GMSMapStyle(jsonString: Self.plainStyleJSON)
-    private lazy var buildingsStyle: GMSMapStyle? = try? GMSMapStyle(jsonString: Self.buildingsStyleJSON)
+    private lazy var cleanStyle: GMSMapStyle? = try? GMSMapStyle(jsonString: Self.cleanLabelsOffStyleJSON)
 
     func attach(_ view: UIView) {
         container = view
@@ -136,7 +113,6 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
             m.layer.contentsScale = 1.0
             m.mapType = .normal
             m.isBuildingsEnabled = false
-        m.mapStyle = plainStyle
             m.isIndoorEnabled = false
             m.isTrafficEnabled = false
             m.isMyLocationEnabled = false
@@ -146,7 +122,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
             m.isUserInteractionEnabled = false
             m.isAccessibilityElement = false
             m.accessibilityElementsHidden = true
-            m.mapStyle = plainStyle
+            m.mapStyle = cleanStyle
             m.delegate = self
             view.addSubview(m)
             map = m
@@ -176,7 +152,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
                 zoom: Self.cachedZoom, calibTries: 0,
                 au: side / 2, av: 307,
                 mmX: Int((targetMpp * 1000).rounded()), mmY: Int((targetMpp * 1000).rounded()),
-                plainPixels: nil, stage: .calibrating
+                plainPixels: nil, bldRetries: 0, stage: .calibrating
             )
             pending = completion
             job = j
@@ -199,7 +175,6 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         let cy = j.ay + cos(rad) * j.centerForward
         let center = CLLocationCoordinate2D(latitude: j.frame.lat(cy), longitude: j.frame.lng(cx))
         m.isBuildingsEnabled = false
-        m.mapStyle = plainStyle
         let cam = GMSCameraPosition(
             target: center,
             zoom: j.zoom,
@@ -287,14 +262,22 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         }
         if cur.stage == .waitPlain {
             cur.plainPixels = pixels
+            cur.bldRetries = 0
             cur.stage = .waitBuildings
             job = cur
-            m.mapStyle = buildingsStyle
             m.isBuildingsEnabled = true
-            scheduleCapture(jobId: jobId, delay: 0.45)
+            scheduleCapture(jobId: jobId, delay: 0.55)
             return
         }
         guard cur.stage == .waitBuildings, let plain = cur.plainPixels else { return }
+        // 等待 Google Metal 3D 建筑真正绘制完成（isBuildingsEnabled 切换后有时需 0.6~1.4s 才完成挤出）
+        let checkMask = MapfcEncoder.buildingMask(plain: plain, with: pixels, w: side, h: side, hardThreshold: 5)
+        if (checkMask?.count ?? 0) == 0 && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
+            cur.bldRetries += 1
+            job = cur
+            scheduleCapture(jobId: jobId, delay: 0.45)
+            return
+        }
         let shot = AmapCaptureHost.M04Shot(
             plain: plain, withBuildings: pixels,
             width: side, height: side,
@@ -361,17 +344,18 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         done(result)
     }
 
-    /// Google 纯净语义样式（#e0e0e0 灰地 / #ffffff 白路 / #90dc90 绿地 / #68b8f4 蓝水）4 类极速精准分类
+    /// Google 标准浅色无标签底图 4 类语义分类（水系 #aadaff / 绿地 #ceead6 / 道路白+黄橙主干道 / 浅灰地面）
     static func classifyGoogleSemanticBase(_ pixels: [UInt32], w: Int, h: Int) -> [UInt8] {
         var out = [UInt8](repeating: MapGeo.PX_BLOCK, count: w * h)
         for i in 0..<(w * h) {
             let p = pixels[i]
             let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
-            if b >= 170 && b - r >= 30 && b >= g {
+            if b >= 175 && b - r >= 22 && b >= g {
                 out[i] = MapGeo.PX_WATER
-            } else if g >= 170 && g - r >= 22 && g - b >= 22 {
+            } else if g >= 175 && g - r >= 10 && g - b >= 8 {
                 out[i] = MapGeo.PX_PARK
-            } else if r >= 244 && g >= 244 && b >= 244 {
+            } else if (r >= 248 && g >= 248 && b >= 248)
+                || (r >= 235 && g >= 180 && r - b >= 35) {
                 out[i] = MapGeo.PX_ROAD
             } else {
                 out[i] = MapGeo.PX_BLOCK
