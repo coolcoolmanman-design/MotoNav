@@ -134,7 +134,8 @@ final class RouteMapCache {
         self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("route_maps")
     }
     private func file(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int) -> URL {
-        let generation = (style == 1 || style == 14) ? 3 : (style == 0 ? 2 : 1)
+        // 0.16.2.200：样式 16/17 升级 generation=4，自动失效 .199 之前按旧色相(60°)缓存的泛绿地块瓦片
+        let generation = (style == 16 || style == 17) ? 4 : ((style == 1 || style == 14) ? 3 : (style == 0 ? 2 : 1))
         return root.appendingPathComponent("styles-v\(generation)-\(style)/\(buildings && source == 3 ? "v2" : "v1")-\(source)-\(buildings ? "buildings" : "base")/\(frame.refLat)_\(frame.refLng)/\(Int(node.x))_\(Int(node.y)).bin")
     }
     func read(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int = 1) -> Data? {

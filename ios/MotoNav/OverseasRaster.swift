@@ -57,10 +57,12 @@ enum OverseasRaster {
             return (packet, provider)
         }
 
-        // 2) 语义样式（1/5/14/15/16/17）：4 类语义底图 + 15/16/17 自动 3D 建筑（1/14 跟随建筑开关）
+        // 2) 语义样式（1/5/14/15/16/17）：4 类语义底图；
+        //    0.16.2.200：样式 16/17 改由手机端统一渲染清爽 M04 3D 建筑（图2风格），底图保持干净 2D 鸟瞰不再叠密麻白块；
+        //    样式 15 保留原有 3D 轮廓，1/14 跟随建筑开关。
         let isMinimal = (style == 5)
         let isGlass = (style == 16 || style == 17)
-        let wantBuildings = !isMinimal && (style == 15 || isGlass || includeBuildings)
+        let wantBuildings = !isMinimal && !isGlass && (style == 15 || includeBuildings)
 
         let packet: Data
         switch provider {
@@ -115,14 +117,9 @@ enum OverseasRaster {
             }
         }
 
-        // 2) 0.16.2.199：Google 3D 建筑双保险提取：
-        //    先并发抓中心 2×2 格 zoom=17 洋红建筑图；若 Google 在该区域（如东京）不返回 building 轮廓，
-        //    自动回退免费 OpenStreetMap Overpass 实时建筑多边形光栅化，确保全球 100% 稳定出 3D 楼宇！
+        // 2) 0.16.2.200：仅样式 15 / 手动开楼的 1/14 走 Google zoom=17 洋红建筑；样式 16/17 由 M04 统一出立体 3D 建筑
         if wantBuildings && !shouldCancel() {
-            var (roofs, bldMarks) = fetchGoogleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
-            if bldMarks < 24 && !shouldCancel() {
-                (roofs, bldMarks) = fetchOsmBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
-            }
+            let (roofs, bldMarks) = fetchGoogleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
             if bldMarks >= 24,
                let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass),
                AmapCapturePolicy.completed(bld) {
@@ -135,103 +132,104 @@ enum OverseasRaster {
         return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
     }
 
-    /// 0.16.2.199：免 Key OSM Overpass 建筑多边形光栅化（覆盖中心 ~1400m×1400m 核心圆屏视野），
-    /// 解决 Google Static Maps 在部分海外城市不渲染 building 图层导致 3D 建筑为空的问题。
-    private static func fetchOsmBuildingsGrid(lat: Double, lng: Double, meters: Double, n: Int,
-                                              shouldCancel: @escaping () -> Bool) -> (roofs: [UInt32], marks: Int) {
-        var roofs = [UInt32](repeating: 0xFFF8F9FA, count: n * n)
-        let cosLat = max(0.2, cos(lat * .pi / 180.0))
-        let halfCore = min(meters * 0.5, 700.0)
-        let dLat = halfCore / 111_320.0
-        let dLng = halfCore / (111_320.0 * cosLat)
-        let bbox = String(format: "%.5f,%.5f,%.5f,%.5f", lat - dLat, lng - dLng, lat + dLat, lng + dLng)
-        let query = "[out:json][timeout:10];way[\"building\"](\(bbox));out geom;"
-        let endpoints = [
-            "https://overpass-api.de/api/interpreter",
-            "https://overpass.kumi.systems/api/interpreter",
-        ]
-        var jsonData: Data?
-        for ep in endpoints {
-            if shouldCancel() { return (roofs, 0) }
-            guard let url = URL(string: ep) else { continue }
-            var req = URLRequest(url: url)
-            req.httpMethod = "POST"
-            req.timeoutInterval = 12
-            req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-            req.setValue("MotoNav/0.16.2 (iOS)", forHTTPHeaderField: "User-Agent")
-            let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-            req.httpBody = "data=\(encoded)".data(using: .utf8)
-            if let d = try? fetchSync(req, shouldCancel: shouldCancel), d.count > 64 {
-                jsonData = d
-                break
-            }
-        }
-        guard let data = jsonData,
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let elements = root["elements"] as? [[String: Any]] else {
-            return (roofs, 0)
-        }
-        let mPerPx = meters / Double(n)
-        let halfM = meters * 0.5
-        var marks = 0
-        var polyX: [Double] = []
-        var polyY: [Double] = []
-        var xs: [Double] = []
-        polyX.reserveCapacity(32); polyY.reserveCapacity(32); xs.reserveCapacity(16)
+    // MARK: - 0.16.2.200 海外 M04 3D 双快照（MKMapSnapshotter 18° 倾角，Apple/Google 源通用，免 Key）
 
-        for el in elements {
-            if shouldCancel() { return (roofs, 0) }
-            guard let geom = el["geometry"] as? [[String: Any]], geom.count >= 3 else { continue }
-            polyX.removeAll(keepingCapacity: true)
-            polyY.removeAll(keepingCapacity: true)
-            var minY = Double.greatestFiniteMagnitude, maxY = -Double.greatestFiniteMagnitude
-            for pt in geom {
-                guard let plat = pt["lat"] as? Double, let plon = pt["lon"] as? Double else { continue }
-                let ex = (plon - lng) * 111_320.0 * cosLat
-                let ny = (plat - lat) * 111_320.0
-                let px = (ex + halfM) / mPerPx
-                let py = (halfM - ny) / mPerPx
-                polyX.append(px); polyY.append(py)
-                if py < minY { minY = py }
-                if py > maxY { maxY = py }
+    /// 海外前景/沿线预缓存 M04 3D：利用系统 MKMapSnapshotter 拍同相机位置关楼/开楼两张 530×530 快照，
+    /// 直接送入 MapfcEncoder.encodeM04，与国内图 2 保持完全一致的清爽 3D 建筑视觉与高帧率。
+    static func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
+                           targetMpp: Double = AmapCaptureHost.m04GlassTargetMpp,
+                           centerForward: Double = 95.0,
+                           completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
+        let side = AmapCaptureHost.m04Side
+        let tilt = AmapCaptureHost.m04Tilt
+        let rad = bearing * Double.pi / 180.0
+        let cx = ax + sin(rad) * centerForward
+        let cy = ay + cos(rad) * centerForward
+        let centerCoord = CLLocationCoordinate2D(latitude: f.lat(cy), longitude: f.lng(cx))
+        // MKMapCamera centerCoordinateDistance：18° 倾角下约 1.85× 画面边长对应 targetMpp，再由 snapshot.point(for:) 精确标定 mmX/mmY
+        let spanM = Double(side) * targetMpp
+        let camDist = spanM * 1.90
+
+        func makeOpts(buildings: Bool) -> MKMapSnapshotter.Options {
+            let opts = MKMapSnapshotter.Options()
+            opts.size = CGSize(width: side, height: side)
+            opts.scale = 1.0
+            opts.mapType = .standard
+            opts.showsBuildings = buildings
+            opts.pointOfInterestFilter = .excludingAll
+            opts.traitCollection = UITraitCollection(userInterfaceStyle: .light)
+            let cam = MKMapCamera(lookingAtCenter: centerCoord, fromDistance: camDist, pitch: CGFloat(tilt), heading: bearing)
+            opts.camera = cam
+            return opts
+        }
+
+        func worldCoord(forward: Double, lateral: Double) -> CLLocationCoordinate2D {
+            let north = forward * cos(rad) - lateral * sin(rad)
+            let east = forward * sin(rad) + lateral * cos(rad)
+            return CLLocationCoordinate2D(latitude: f.lat(ay + north), longitude: f.lng(ax + east))
+        }
+
+        DispatchQueue.main.async {
+            guard UIApplication.shared.applicationState == .active else {
+                completion(.failure(MapProcessingError.cancelled))
+                return
             }
-            let cnt = polyX.count
-            guard cnt >= 3 else { continue }
-            let y0 = max(0, Int(floor(minY)))
-            let y1 = min(n - 1, Int(ceil(maxY)))
-            guard y0 <= y1 else { continue }
-            for y in y0...y1 {
-                let sy = Double(y) + 0.5
-                xs.removeAll(keepingCapacity: true)
-                var j = cnt - 1
-                for i in 0..<cnt {
-                    let yi = polyY[i], yj = polyY[j]
-                    if (yi > sy) != (yj > sy) {
-                        let x = polyX[i] + (sy - yi) * (polyX[j] - polyX[i]) / (yj - yi)
-                        xs.append(x)
-                    }
-                    j = i
+            let snapPlain = MKMapSnapshotter(options: makeOpts(buildings: false))
+            snapPlain.start { s1, e1 in
+                if let e1 { DispatchQueue.main.async { completion(.failure(e1)) }; return }
+                guard let s1, let cg1 = s1.image.cgImage else {
+                    DispatchQueue.main.async { completion(.failure(Fail("海外 M04 无底图快照"))) }; return
                 }
-                if xs.count < 2 { continue }
-                xs.sort()
-                let row = y * n
-                var k = 0
-                while k + 1 < xs.count {
-                    let x0 = max(0, Int(floor(xs[k])))
-                    let x1 = min(n - 1, Int(ceil(xs[k + 1])))
-                    if x0 <= x1 {
-                        for x in x0...x1 {
-                            if roofs[row + x] != 0xFFFF00FF {
-                                roofs[row + x] = 0xFFFF00FF
-                                marks += 1
-                            }
+                let carPt = s1.point(for: worldCoord(forward: 0, lateral: 0))
+                let rightPt = s1.point(for: worldCoord(forward: 0, lateral: 50))
+                let leftPt = s1.point(for: worldCoord(forward: 0, lateral: -50))
+                let fwdPt = s1.point(for: worldCoord(forward: 25, lateral: 0))
+                let backPt = s1.point(for: worldCoord(forward: -25, lateral: 0))
+                let dxPx = max(1.0, hypot(Double(rightPt.x - leftPt.x), Double(rightPt.y - leftPt.y)))
+                let dyPx = max(1.0, hypot(Double(fwdPt.x - backPt.x), Double(fwdPt.y - backPt.y)))
+                let mmX = max(250, min(4000, Int((100_000.0 / dxPx).rounded())))
+                let mmY = max(250, min(4000, Int((50_000.0 / dyPx).rounded())))
+                let au = max(16, min(side - 16, Int(carPt.x.rounded())))
+                let av = max(16, min(side - 16, Int(carPt.y.rounded())))
+
+                let snapBld = MKMapSnapshotter(options: makeOpts(buildings: true))
+                snapBld.start { s2, e2 in
+                    if let e2 { DispatchQueue.main.async { completion(.failure(e2)) }; return }
+                    guard let s2, let cg2 = s2.image.cgImage else {
+                        DispatchQueue.main.async { completion(.failure(Fail("海外 M04 无建筑快照"))) }; return
+                    }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            let p1 = try decodePixelsExact(cg1, width: side, height: side)
+                            let p2 = try decodePixelsExact(cg2, width: side, height: side)
+                            let zoomApprox = log2(156543.03392 * cos(centerCoord.latitude * .pi / 180.0) / max(0.2, Double(mmX) / 1000.0))
+                            let shot = AmapCaptureHost.M04Shot(
+                                plain: p1, withBuildings: p2, width: side, height: side,
+                                au: au, av: av, mmX: mmX, mmY: mmY,
+                                bearing: bearing, zoom: zoomApprox, pitch: tilt
+                            )
+                            DispatchQueue.main.async { completion(.success(shot)) }
+                        } catch {
+                            DispatchQueue.main.async { completion(.failure(error)) }
                         }
                     }
-                    k += 2
                 }
             }
         }
-        return (roofs, marks)
+    }
+
+    private static func decodePixelsExact(_ cg: CGImage, width: Int, height: Int) throws -> [UInt32] {
+        var pixels = [UInt32](repeating: 0, count: width * height)
+        let ok = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard ok else { throw Fail("海外 M04 像素解码失败") }
+        return pixels
     }
 
     /// 0.16.2.198：以 zoom=17 并发抓取中心 2×2 块 Google Static Maps 洋红建筑图（每块 ~600m 见方，合计 ~1200m×1200m），
