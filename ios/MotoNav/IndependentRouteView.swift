@@ -246,6 +246,9 @@ struct IndependentNavigationView: View {
                     VStack(alignment:.leading,spacing:6){
                         Text(NaviBridge.distText(guide.turnMetres)).font(.system(size:30,weight:.heavy))
                         Text(guide.instruction).font(.headline).lineLimit(2)
+                        if settings.overseasNav, !guide.currentRoad.isEmpty, !guide.instruction.contains(guide.currentRoad) {
+                            Text(guide.currentRoad).font(.subheadline.weight(.semibold)).foregroundColor(ContentView.cyan).lineLimit(1)
+                        }
                         Text(guide.status).font(.caption).foregroundColor(ContentView.sub)
                     };Spacer(minLength:0)
                 }.padding(18).liquidGlass(RoundedRectangle(cornerRadius: 24))

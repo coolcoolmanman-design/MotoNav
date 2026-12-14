@@ -38,23 +38,89 @@ enum OverseasRouteQuery {
 
     private static func loadApple(_ request: MotorRequest) async throws -> [MotorRoute] {
         guard !request.bicycle else { throw Fail("国外导航暂不支持非机动车，请选机动车") }
-        let routes = try await withCheckedThrowingContinuation { (c: CheckedContinuation<[MKRoute], Error>) in
-            DispatchQueue.main.async {
-                let directions = MKDirections(request: mkRequest(request))
-                directions.calculate { response, error in
-                    if let error = error { c.resume(throwing: error); return }
-                    let rs = response?.routes ?? []
-                    guard !rs.isEmpty else { c.resume(throwing: Fail("Apple 地图未找到路线")); return }
-                    c.resume(returning: Array(rs.prefix(5)))
+        do {
+            let routes = try await withCheckedThrowingContinuation { (c: CheckedContinuation<[MKRoute], Error>) in
+                DispatchQueue.main.async {
+                    let directions = MKDirections(request: mkRequest(request))
+                    directions.calculate { response, error in
+                        if let error = error { c.resume(throwing: error); return }
+                        let rs = response?.routes ?? []
+                        guard !rs.isEmpty else { c.resume(throwing: Fail("Apple 地图未找到路线")); return }
+                        c.resume(returning: Array(rs.prefix(5)))
+                    }
                 }
             }
+            return routes.map { route in
+                let pts = polylineCoords(route.polyline).map { MotorPoint(lat: $0.latitude, lng: $0.longitude) }
+                return buildRoute(request: request, points: pts,
+                                  seconds: Int(route.expectedTravelTime.rounded()),
+                                  meters: Int(route.distance.rounded()),
+                                  turnStops: appleTurnStops(route))
+            }
+        } catch {
+            // 0.16.2.198：在国内网络/定位下 Apple MapKit 走高德后端，海外 MKDirections 会固定报「路线不可用」；
+            // 自动走免 Key 的 OSRM 全球路网兜底（WGS-84，含完整路名与多路线），身处海外时仍优先原生 Apple。
+            if let osrmRoutes = try? await loadOsrmFallback(request), !osrmRoutes.isEmpty {
+                return osrmRoutes
+            }
+            throw error
         }
-        return routes.map { route in
-            let pts = polylineCoords(route.polyline).map { MotorPoint(lat: $0.latitude, lng: $0.longitude) }
-            return buildRoute(request: request, points: pts,
-                              seconds: Int(route.expectedTravelTime.rounded()),
-                              meters: Int(route.distance.rounded()),
-                              turnStops: appleTurnStops(route))
+    }
+
+    /// 0.16.2.198：免 Key 全球 OSRM 驾车算路兜底（供 Apple 源在国内测海外路线或 MKDirections 不可用时使用）。
+    private static func loadOsrmFallback(_ request: MotorRequest) async throws -> [MotorRoute] {
+        var coords: [MotorPoint] = [request.start]
+        coords.append(contentsOf: request.vias)
+        coords.append(request.end)
+        let coordStr = coords.map { String(format: "%.6f,%.6f", $0.lng, $0.lat) }.joined(separator: ";")
+        guard let url = URL(string: "https://router.project-osrm.org/route/v1/driving/\(coordStr)?overview=full&geometries=polyline&steps=true&alternatives=true") else {
+            throw Fail("OSRM 地址无效")
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 20
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        let (bytes, response) = try await URLSession.shared.data(for: req)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              (json["code"] as? String) == "Ok",
+              let routes = json["routes"] as? [[String: Any]], !routes.isEmpty else {
+            throw Fail("OSRM 未找到路线")
+        }
+        return routes.prefix(5).compactMap { r -> MotorRoute? in
+            guard let poly = r["geometry"] as? String else { return nil }
+            let pts = decodePolyline(poly).map { MotorPoint(lat: $0.latitude, lng: $0.longitude) }
+            guard pts.count >= 2 else { return nil }
+            let seconds = Int((r["duration"] as? NSNumber)?.doubleValue.rounded() ?? 0)
+            let meters = Int((r["distance"] as? NSNumber)?.doubleValue.rounded() ?? 0)
+            var stops: [TurnStop] = []
+            var searchFrom = 0
+            if let legs = r["legs"] as? [[String: Any]] {
+                for leg in legs {
+                    guard let steps = leg["steps"] as? [[String: Any]] else { continue }
+                    for step in steps {
+                        let name = (step["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let ref = (step["ref"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let road = !name.isEmpty ? name : ref
+                        guard let maneuver = step["maneuver"] as? [String: Any],
+                              let loc = maneuver["location"] as? [Double], loc.count >= 2 else { continue }
+                        let mLng = loc[0], mLat = loc[1]
+                        var best = searchFrom, bestD = Double.greatestFiniteMagnitude
+                        for i in searchFrom..<pts.count {
+                            let p = pts[i]
+                            let d = (p.lat - mLat) * (p.lat - mLat) + (p.lng - mLng) * (p.lng - mLng)
+                            if d < bestD { bestD = d; best = i }
+                        }
+                        if best > 0 {
+                            stops.append(TurnStop(index: best, road: road))
+                            searchFrom = best
+                        } else if !road.isEmpty && stops.isEmpty {
+                            // 起点所在道路名：稍后补给第一段
+                            stops.append(TurnStop(index: min(1, pts.count - 1), road: road))
+                        }
+                    }
+                }
+            }
+            return buildRoute(request: request, points: pts, seconds: seconds, meters: meters, turnStops: stops)
         }
     }
 
@@ -221,12 +287,31 @@ enum OverseasRouteQuery {
             let end = stop.index
             guard end > prev else { continue }
             let dir = geometryDir(points, from: prev, to: end)
-            steps.append(MotorStep(instruction: dir, road: stop.road, action: dir, end: end, start: prev,
+            // 0.16.2.198：action 用中文动作词以便 MotorStep.dir 正确识别箭头；instruction 拼接动作与路名，
+            // 彻底解决海外导航 App 端顶部卡片/横幅/播报只显示「R/L/S」不显示路名的问题。
+            let actionCn: String
+            switch dir {
+            case "U": actionCn = "掉头"
+            case "SL": actionCn = "向左前方"
+            case "SR": actionCn = "向右前方"
+            case "L": actionCn = "左转"
+            case "R": actionCn = "右转"
+            default: actionCn = "直行"
+            }
+            let instr: String
+            if stop.road.isEmpty {
+                instr = actionCn
+            } else if dir == "S" {
+                instr = "沿 \(stop.road) 直行"
+            } else {
+                instr = "\(actionCn)进入 \(stop.road)"
+            }
+            steps.append(MotorStep(instruction: instr, road: stop.road, action: actionCn, end: end, start: prev,
                                    distance: Int(shape.cum[end] - shape.cum[prev])))
             prev = end
         }
         if steps.isEmpty && n >= 2 {
-            steps.append(MotorStep(instruction: "S", road: "", action: "S", end: n - 1, start: 0, distance: Int(total)))
+            steps.append(MotorStep(instruction: "直行", road: "", action: "直行", end: n - 1, start: 0, distance: Int(total)))
         }
         let secs = seconds > 0 ? seconds : Int(total / 12.0)
         return MotorRoute(request: request, points: points, steps: steps, seconds: secs)

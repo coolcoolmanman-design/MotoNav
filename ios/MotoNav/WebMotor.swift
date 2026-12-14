@@ -190,6 +190,7 @@ final class WebMotorSession: ObservableObject {
     @Published var remainingSeconds = 0
     /// 0.16.2.186：下一个转向预告（Apple Maps 风格「之后」条）
     @Published var nextInstruction = ""
+    @Published var currentRoad = ""
     @Published var nextTurnMetres = 0
     /// 地图车头向上用的航向（度，正北为 0，顺时针）
     @Published private(set) var headingDegrees: Double = 0
@@ -351,6 +352,7 @@ final class WebMotorSession: ObservableObject {
         turnMetres=distance;turnDirection=step.dir
         if simulation { tripMeters = progress; tripMax = max(tripMax,speed) }
         instruction = step.instruction.isEmpty ? step.road : step.instruction
+        currentRoad = step.road
         // 0.16.2.186：下一个转向预告（海外 Apple Maps 风格「之后」条）
         if stepIndex + 1 < route.steps.count {
             let nextStep = route.steps[stepIndex + 1]

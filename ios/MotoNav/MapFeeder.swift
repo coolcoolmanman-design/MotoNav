@@ -238,14 +238,17 @@ final class MapFeeder: ObservableObject {
                 workToken.cancel(); requestSerial += 1; fetching = false
             }
             offlineMaps?.suspendCapture()
-            // 0.16.2.195：国内样式 16/17 切后台优先使用沿线预缓存的 3D 建筑栅格包（固件 Tilt3D 继续画 3D 楼），无缓存再走高德 HTTP 2D 兜底
-            if !Settings.shared.overseasNav, Self.THEME_M04.contains(Settings.shared.theme), lockscreenHttpFallback, let f = frame, let p = pose, !fetching {
-                lastFetchFail = .distantPast
-                if let nearby = RouteMapCache.shared.covering(frame: f, source: Settings.shared.mapSource, style: Settings.shared.theme, x: p.x, y: p.y, kmh: p.kmh),
-                   RasterPacket.isBuilding(nearby.bytes) {
-                    acceptChunk(nearby.bytes, cx: nearby.node.x, cy: nearby.node.y, sat: false, type: Self.TYPE_RASTER, info: "锁屏 3D 建筑缓存包", src: Settings.shared.mapSource)
-                } else {
-                    fetchChunk(f, p.x, p.y)
+            // 0.16.2.198：国内样式 16/17/18 切后台先发 #mfc,0 瞬切后台态；16/17 优先用沿线预缓存 3D 建筑栅格包，无缓存再走高德 HTTP 2D 兜底
+            if !Settings.shared.overseasNav, Self.THEME_M04.contains(Settings.shared.theme) {
+                BleLink.shared.send("#mfc,0")
+                if lockscreenHttpFallback, let f = frame, let p = pose, !fetching {
+                    lastFetchFail = .distantPast
+                    if let nearby = RouteMapCache.shared.covering(frame: f, source: Settings.shared.mapSource, style: Settings.shared.theme, x: p.x, y: p.y, kmh: p.kmh),
+                       RasterPacket.isBuilding(nearby.bytes) {
+                        acceptChunk(nearby.bytes, cx: nearby.node.x, cy: nearby.node.y, sat: false, type: Self.TYPE_RASTER, info: "锁屏 3D 建筑缓存包", src: Settings.shared.mapSource)
+                    } else {
+                        fetchChunk(f, p.x, p.y)
+                    }
                 }
             }
             MapPipelineTrace.event("rendering-paused",["satMode":satMode,"tdt":Settings.shared.mapSource==Self.SRC_TDT,"buildings":buildingMode])
@@ -348,7 +351,15 @@ final class MapFeeder: ObservableObject {
         do {
             let plan = try RouteMapPlan(coords.map { (x: f.x($0.lng), y: f.y($0.lat)) })
             let maps = RouteOfflineMaps(frame: f, plan: plan, source: cacheSrc, buildings: buildingMode,
-                foregroundBusy: { [weak self] in (self?.fetching ?? true) || (self?.mfcBusy ?? false) },
+                foregroundBusy: { [weak self] in
+                    guard let self else { return true }
+                    if self.fetching || self.mfcBusy { return true }
+                    // 0.16.2.198：国内样式 16/17/18 前台优先保证 M04 3D 帧发出并确认，避免与 RouteOfflineMaps 争抢同一个 AmapCaptureHost 导致双方互相打断
+                    if !Settings.shared.overseasNav && Self.THEME_M04.contains(Settings.shared.theme) {
+                        if !self.mfcAcked || Date().timeIntervalSince(self.mfcLastTry) < 6.0 { return true }
+                    }
+                    return false
+                },
                 currentSpeed: { [weak self] in self?.pose?.kmh ?? 0 },
                 onReady: { [weak self] node in
                     guard let self = self, self.offlineKey == identity, self.enabled else { return }
@@ -1170,12 +1181,15 @@ final class MapFeeder: ObservableObject {
         }
         if Self.THEME_M04.contains(Settings.shared.theme) {
             if !appActive {
-                return chunkAcked ? "后台 2D 地图兜底中（回前台恢复 3D）" : "后台正在传输 2D 地图…"
+                if chunkAcked {
+                    return chunkBuildingsComplete ? "后台 3D 建筑缓存中（回前台切实时 3D）" : "后台 2D 地图兜底中（回前台恢复 3D）"
+                }
+                return "后台正在传输缓存地图…"
             }
-            if mfcAcked && mfcBytes != nil { return "圆屏已收到 3D 地图" }
-            if mfcBusy { return "正在生成 3D 地图" }
-            if mfcBytes != nil { return "正在传输 3D 地图" }
-            return "导航时自动生成 3D 地图"
+            if mfcAcked && mfcBytes != nil { return "圆屏已收到实时 3D 地图" }
+            if mfcBusy { return "正在生成实时 3D 地图" }
+            if mfcBytes != nil { return "正在传输实时 3D 地图" }
+            return "导航时自动生成实时 3D 地图"
         }
         if chunkAcked { return "圆屏已收到地图" }
         if status.hasPrefix("地图下载失败") { return "下载失败，稍后自动重试" }

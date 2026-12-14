@@ -460,7 +460,7 @@ final class AmapCaptureHost: NSObject {
     static let m04GlassTargetMpp = 0.9       // 0.16.2.179：样式16/17 路网锐度折中 0.9 m/px（约 477m×477m，较 1.45 路网显著变清晰）
     static let m04Tilt = 18.0                // 0.16.2.177：18° 微倾立体视角（保留清晰 3D 屋顶与侧墙，远近透视比压至 1.06×，基本消除换帧放大跳变）
     private static var m04CachedZoomNarrow = 17.9
-    private static var m04CachedZoomWide = 16.75
+    private static var m04CachedZoomWide = 17.40
     private var m04Job: M04Job?
     private var m04Pending: ((Result<M04Shot, Error>) -> Void)?
 
@@ -484,7 +484,7 @@ final class AmapCaptureHost: NSObject {
             m.showsUserLocation = false
             m.isShowTraffic = false
             serial += 1
-            let initZoom = targetMpp > 1.0 ? Self.m04CachedZoomWide : Self.m04CachedZoomNarrow
+            let initZoom = targetMpp > 0.75 ? Self.m04CachedZoomWide : Self.m04CachedZoomNarrow
             let job = M04Job(id: serial, frame: f, ax: ax.rounded(), ay: ay.rounded(),
                              bearing: bearing, targetMpp: targetMpp, centerForward: centerForward,
                              zoom: initZoom, flipped: false,

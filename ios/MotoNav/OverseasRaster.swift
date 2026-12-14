@@ -85,14 +85,12 @@ enum OverseasRaster {
                                             lat: Double, lng: Double, meters: Double,
                                             minimal: Bool, isGlass: Bool, wantBuildings: Bool,
                                             shouldCancel: @escaping () -> Bool) throws -> Data {
-        let mode: GoogleMode = wantBuildings ? .semanticWithBuildings : .semantic
-        let raw = try googleStatic(lat: lat, lng: lng, meters: meters, mode: mode, shouldCancel: shouldCancel)
+        // 1) 全域 2400m×2400m 语义底图（zoom=15，道路/绿地/水系一次取齐）
+        let raw = try googleStatic(lat: lat, lng: lng, meters: meters, mode: .semantic, shouldCancel: shouldCancel)
         guard !shouldCancel() else { throw MapProcessingError.cancelled }
 
         let n = tilePx
         var roads = [UInt8](repeating: 0, count: n * n)
-        var roofs = wantBuildings ? [UInt32](repeating: 0xFFF8F9FA, count: n * n) : []
-        var bldMarks = 0
 
         // 最近邻采样到 1200×1200，避免抗锯齿混色破坏纯色语义边界
         for y in 0..<n {
@@ -102,12 +100,7 @@ enum OverseasRaster {
                 let sx = min(raw.w - 1, x * raw.w / n)
                 let p = raw.pixels[sy + sx]
                 let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
-                if wantBuildings && r >= 180 && b >= 180 && g <= 95 {
-                    // 纯洋红建筑轮廓：底图标记为地面(0)，同时写入 roofs 掩膜
-                    roads[dstRow + x] = 0
-                    roofs[dstRow + x] = 0xFFFF00FF
-                    bldMarks += 1
-                } else if r >= 242 && g >= 242 && b >= 242 {
+                if r >= 240 && g >= 240 && b >= 240 {
                     // 白色道路
                     roads[dstRow + x] = 1
                 } else if !minimal && b >= 170 && b > r + 60 && b > g + 35 {
@@ -122,8 +115,12 @@ enum OverseasRaster {
             }
         }
 
-        if wantBuildings && bldMarks >= 24 {
-            if let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass),
+        // 2) 0.16.2.198：Google Static Maps 在 zoom=15 不渲染 landscape.man_made 建筑轮廓，仅在 zoom>=17 才出楼块！
+        //    并发拉取中心 2×2 格 zoom=17 建筑洋红图（覆盖核心 ~1200m×1200m，恰好覆盖圆屏全部可见视野），精准投影到 roofs。
+        if wantBuildings && !shouldCancel() {
+            let (roofs, bldMarks) = fetchGoogleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
+            if bldMarks >= 24,
+               let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass),
                AmapCapturePolicy.completed(bld) {
                 let finalIdx = isGlass ? AmapBuildings.enhanceDayNightGlass(bld.pixels, w: n, h: n) : bld.pixels
                 let bldPkt = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n,
@@ -132,6 +129,76 @@ enum OverseasRaster {
             }
         }
         return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
+    }
+
+    /// 0.16.2.198：以 zoom=17 并发抓取中心 2×2 块 Google Static Maps 洋红建筑图（每块 ~600m 见方，合计 ~1200m×1200m），
+    /// 映射到 1200×1200（2400m×2400m）全局 roofs 缓冲中，解决 zoom=15 无建筑轮廓导致 3D 建筑一直报错的问题。
+    private static func fetchGoogleBuildingsGrid(lat: Double, lng: Double, meters: Double, n: Int,
+                                                 shouldCancel: @escaping () -> Bool) -> (roofs: [UInt32], marks: Int) {
+        var roofs = [UInt32](repeating: 0xFFF8F9FA, count: n * n)
+        let cosLat = max(0.2, cos(lat * .pi / 180.0))
+        let z = 17
+        // zoom=17 时 640pt 的地面边长（米）
+        let tileMeters = (156543.03392 * cosLat / Double(1 << z)) * 640.0
+        let halfTile = tileMeters * 0.5
+        let mPerPxGlobal = meters / Double(n) // 2.0 m/px
+        let offsets: [(dx: Double, dy: Double)] = [
+            (-halfTile,  halfTile),
+            ( halfTile,  halfTile),
+            (-halfTile, -halfTile),
+            ( halfTile, -halfTile),
+        ]
+        var results: [(pixels: [UInt32], w: Int, h: Int)?] = [nil, nil, nil, nil]
+        let lock = NSLock()
+        let group = DispatchGroup()
+        for (i, off) in offsets.enumerated() {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                if shouldCancel() { return }
+                let tLat = lat + off.dy / 111_320.0
+                let tLng = lng + off.dx / (111_320.0 * cosLat)
+                if let shot = try? googleStaticZoom(lat: tLat, lng: tLng, zoom: z, mode: .semanticWithBuildings, shouldCancel: shouldCancel) {
+                    lock.lock(); results[i] = shot; lock.unlock()
+                }
+            }
+        }
+        group.wait()
+        if shouldCancel() { return (roofs, 0) }
+
+        var marks = 0
+        for (i, shotOpt) in results.enumerated() {
+            guard let shot = shotOpt, shot.w > 0, shot.h > 0 else { continue }
+            let off = offsets[i]
+            // 本块中心在全局像素坐标系中的位置（全局中心为 n/2, n/2；北为 -y）
+            let tileLeftM = off.dx - halfTile
+            let tileTopM = off.dy + halfTile
+            let gx0 = max(0, Int(floor((tileLeftM + meters * 0.5) / mPerPxGlobal)))
+            let gx1 = min(n - 1, Int(ceil((tileLeftM + tileMeters + meters * 0.5) / mPerPxGlobal)))
+            let gy0 = max(0, Int(floor((meters * 0.5 - tileTopM) / mPerPxGlobal)))
+            let gy1 = min(n - 1, Int(ceil((meters * 0.5 - (tileTopM - tileMeters)) / mPerPxGlobal)))
+            guard gx0 <= gx1, gy0 <= gy1 else { continue }
+            for gy in gy0...gy1 {
+                let worldNorthM = meters * 0.5 - (Double(gy) + 0.5) * mPerPxGlobal
+                let fracY = (tileTopM - worldNorthM) / tileMeters
+                if fracY < 0 || fracY >= 1 { continue }
+                let sy = min(shot.h - 1, max(0, Int(fracY * Double(shot.h)))) * shot.w
+                let dstRow = gy * n
+                for gx in gx0...gx1 {
+                    let worldEastM = (Double(gx) + 0.5) * mPerPxGlobal - meters * 0.5
+                    let fracX = (worldEastM - tileLeftM) / tileMeters
+                    if fracX < 0 || fracX >= 1 { continue }
+                    let sx = min(shot.w - 1, max(0, Int(fracX * Double(shot.w))))
+                    let p = shot.pixels[sy + sx]
+                    let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
+                    if r >= 155 && b >= 155 && g <= 125 && (r - g) >= 40 && (b - g) >= 40 {
+                        roofs[dstRow + gx] = 0xFFFF00FF
+                        marks += 1
+                    }
+                }
+            }
+        }
+        return (roofs, marks)
     }
 
     // MARK: - Apple 语义底图 + 双快照差分 3D 建筑提取
@@ -425,9 +492,14 @@ enum OverseasRaster {
 
     private static func googleStatic(lat: Double, lng: Double, meters: Double, mode: GoogleMode,
                                      shouldCancel: @escaping () -> Bool) throws -> (pixels: [UInt32], w: Int, h: Int) {
+        let zoom = googleZoom(for: meters, lat: lat)
+        return try googleStaticZoom(lat: lat, lng: lng, zoom: zoom, mode: mode, shouldCancel: shouldCancel)
+    }
+
+    private static func googleStaticZoom(lat: Double, lng: Double, zoom: Int, mode: GoogleMode,
+                                         shouldCancel: @escaping () -> Bool) throws -> (pixels: [UInt32], w: Int, h: Int) {
         let key = Settings.shared.googleKeyInUse
         guard !key.isEmpty else { throw Fail("请先填写 Google Maps API Key") }
-        let zoom = googleZoom(for: meters, lat: lat)
         var comp = URLComponents(string: "https://maps.googleapis.com/maps/api/staticmap")!
         var items: [URLQueryItem] = [
             .init(name: "center", value: "\(lat),\(lng)"),

@@ -109,24 +109,67 @@ final class SearchService: NSObject, ObservableObject {
                     self.status = ""
                     return
                 }
-                // 0.16.2.189：MKLocalSearch 空手而归（含 MKErrorDomain 4 placemarkNotFound =
-                // 「零匹配」不是故障，Apple 习惯用报错表示没找到）也走 CLGeocoder 全球地理编码兜底。
-                // 0.16.2.187 把报错当硬失败提前 return，兜底没机会跑。兜底仍空才报错/提示。
+                // 0.16.2.198：MKLocalSearch 空手而归 → CLGeocoder → OSM Nominatim 全球免 Key 兜底（解决国内 IP 下 Apple MapKit 无法搜海外地址）
                 self.geocodeApple(text) { geo in
-                    self.results = geo
-                    self.cache[text] = geo
                     if !geo.isEmpty {
+                        self.results = geo
+                        self.cache[text] = geo
                         self.status = ""
-                    } else if let e = error {
-                        self.status = ((e as? MKError)?.code == .placemarkNotFound)
-                            ? "没找到。海外搜索建议带城市名，如「东京 银座」"
-                            : "Apple 搜索失败：\(e.localizedDescription)"
-                    } else {
-                        self.status = "没找到。海外搜索建议带城市名，如「东京 银座」"
+                        return
+                    }
+                    self.searchNominatim(text) { osm in
+                        self.results = osm
+                        self.cache[text] = osm
+                        if !osm.isEmpty {
+                            self.status = ""
+                        } else if let e = error {
+                            self.status = ((e as? MKError)?.code == .placemarkNotFound)
+                                ? "没找到。海外搜索建议带城市名，如「东京 银座」"
+                                : "Apple 搜索失败：\(e.localizedDescription)"
+                        } else {
+                            self.status = "没找到。海外搜索建议带城市名，如「东京 银座」"
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// 0.16.2.198：免 Key OpenStreetMap Nominatim 全球搜索兜底（WGS-84），解决国内网络下 Apple MKLocalSearch/CLGeocoder 搜不到海外地点的问题。
+    private var nominatimTask: URLSessionDataTask?
+    private func searchNominatim(_ text: String, done: @escaping ([Place]) -> Void) {
+        nominatimTask?.cancel()
+        var comp = URLComponents(string: "https://nominatim.openstreetmap.org/search")!
+        comp.queryItems = [
+            .init(name: "q", value: text),
+            .init(name: "format", value: "json"),
+            .init(name: "limit", value: "12"),
+            .init(name: "addressdetails", value: "1"),
+            .init(name: "accept-language", value: "zh-CN,en"),
+        ]
+        guard let url = comp.url else { done([]); return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.setValue("MotoNav/0.16.2 (iOS)", forHTTPHeaderField: "User-Agent")
+        let task = URLSession.shared.dataTask(with: req) { data, response, _ in
+            var items: [Place] = []
+            if (response as? HTTPURLResponse)?.statusCode == 200,
+               let data,
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                for obj in arr {
+                    guard let latStr = obj["lat"] as? String, let lngStr = obj["lon"] as? String,
+                          let lat = Double(latStr), let lng = Double(lngStr),
+                          !Self.inChina(lat, lng) else { continue }
+                    let display = obj["display_name"] as? String ?? ""
+                    let rawName = (obj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let name = rawName.isEmpty ? (display.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? text) : rawName
+                    items.append(Place(name: name, address: display, lat: lat, lng: lng))
+                }
+            }
+            DispatchQueue.main.async { done(items) }
+        }
+        nominatimTask = task
+        task.resume()
     }
 
     /// 0.16.2.187：海外搜索的 region 偏置锚点（WGS-84）。
