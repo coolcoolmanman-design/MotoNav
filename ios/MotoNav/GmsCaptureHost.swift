@@ -11,8 +11,8 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     static let shared = GmsCaptureHost()
 
     static let m04Side = AmapCaptureHost.m04Side          // 530
-    static let m04Tilt: Double = 22.0                     // 22° 微倾立体视角：三面墙层次清晰且远近畸变小
-    private static var cachedZoom: Float = 17.5
+    static let m04Tilt: Double = 32.0                     // 32° 立体视角：清晰拉出 Google 3D 屋顶与三面侧墙层次
+    private static var cachedZoom: Float = 17.7
 
     private struct Job {
         let id: Int
@@ -48,20 +48,42 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     private var settleWork: DispatchWorkItem?
     private var observer: NSObjectProtocol?
 
-    private static let semanticStyleJSON = """
+    /// 无楼底图样式：彻底隐藏 landscape.man_made（否则 Google 在 isBuildingsEnabled=false 时仍画 2D 建筑投影，
+    /// 导致 plain 与 withBuildings 屋顶重叠区差分为 0，只剩空心细线轮廓）。
+    private static let plainStyleJSON = """
     [
       {"elementType":"labels","stylers":[{"visibility":"off"}]},
       {"featureType":"poi","stylers":[{"visibility":"off"}]},
       {"featureType":"transit","stylers":[{"visibility":"off"}]},
-      {"featureType":"landscape","elementType":"geometry","stylers":[{"color":"#e0e0e0"}]},
-      {"featureType":"landscape.man_made","elementType":"geometry","stylers":[{"color":"#e0e0e0"}]},
-      {"featureType":"landscape.natural","elementType":"geometry","stylers":[{"color":"#a0dc98"}]},
-      {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"#90dc90"}]},
-      {"featureType":"water","elementType":"geometry","stylers":[{"color":"#68b8f4"}]},
+      {"featureType":"landscape","elementType":"geometry","stylers":[{"color":"#d4d8dc"}]},
+      {"featureType":"landscape.man_made","stylers":[{"visibility":"off"}]},
+      {"featureType":"landscape.natural","elementType":"geometry","stylers":[{"color":"#98dc90"}]},
+      {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"#88d888"}]},
+      {"featureType":"water","elementType":"geometry","stylers":[{"color":"#5cb4f2"}]},
       {"featureType":"road","elementType":"geometry.fill","stylers":[{"color":"#ffffff"}]},
-      {"featureType":"road","elementType":"geometry.stroke","stylers":[{"color":"#e4e4e4"}]}
+      {"featureType":"road","elementType":"geometry.stroke","stylers":[{"color":"#dce0e4"}]}
     ]
     """
+
+    /// 开楼 3D 样式：恢复 landscape.man_made 为高亮暖象牙白（#faf6ea，与 #d4d8dc 地面差值 > 34 RGB），
+    /// 配合 isBuildingsEnabled=true 的原生立体阴影侧墙，一次差分 100% 实心抠出屋顶 + 受光墙 + 背光墙。
+    private static let buildingsStyleJSON = """
+    [
+      {"elementType":"labels","stylers":[{"visibility":"off"}]},
+      {"featureType":"poi","stylers":[{"visibility":"off"}]},
+      {"featureType":"transit","stylers":[{"visibility":"off"}]},
+      {"featureType":"landscape","elementType":"geometry","stylers":[{"color":"#d4d8dc"}]},
+      {"featureType":"landscape.man_made","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"#faf6ea"}]},
+      {"featureType":"landscape.natural","elementType":"geometry","stylers":[{"color":"#98dc90"}]},
+      {"featureType":"poi.park","elementType":"geometry","stylers":[{"visibility":"on"},{"color":"#88d888"}]},
+      {"featureType":"water","elementType":"geometry","stylers":[{"color":"#5cb4f2"}]},
+      {"featureType":"road","elementType":"geometry.fill","stylers":[{"color":"#ffffff"}]},
+      {"featureType":"road","elementType":"geometry.stroke","stylers":[{"color":"#dce0e4"}]}
+    ]
+    """
+
+    private lazy var plainStyle: GMSMapStyle? = try? GMSMapStyle(jsonString: Self.plainStyleJSON)
+    private lazy var buildingsStyle: GMSMapStyle? = try? GMSMapStyle(jsonString: Self.buildingsStyleJSON)
 
     func attach(_ view: UIView) {
         container = view
@@ -114,6 +136,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
             m.layer.contentsScale = 1.0
             m.mapType = .normal
             m.isBuildingsEnabled = false
+        m.mapStyle = plainStyle
             m.isIndoorEnabled = false
             m.isTrafficEnabled = false
             m.isMyLocationEnabled = false
@@ -123,7 +146,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
             m.isUserInteractionEnabled = false
             m.isAccessibilityElement = false
             m.accessibilityElementsHidden = true
-            m.mapStyle = try? GMSMapStyle(jsonString: Self.semanticStyleJSON)
+            m.mapStyle = plainStyle
             m.delegate = self
             view.addSubview(m)
             map = m
@@ -176,6 +199,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         let cy = j.ay + cos(rad) * j.centerForward
         let center = CLLocationCoordinate2D(latitude: j.frame.lat(cy), longitude: j.frame.lng(cx))
         m.isBuildingsEnabled = false
+        m.mapStyle = plainStyle
         let cam = GMSCameraPosition(
             target: center,
             zoom: j.zoom,
@@ -265,6 +289,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
             cur.plainPixels = pixels
             cur.stage = .waitBuildings
             job = cur
+            m.mapStyle = buildingsStyle
             m.isBuildingsEnabled = true
             scheduleCapture(jobId: jobId, delay: 0.45)
             return
