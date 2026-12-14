@@ -718,8 +718,13 @@ struct AmapCaptureSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         view.isUserInteractionEnabled = false; view.accessibilityElementsHidden = true
-        AmapCaptureHost.shared.attach(view); return view
+        AmapCaptureHost.shared.attach(view)
+        GmsCaptureHost.shared.attach(view)
+        return view
     }
     func updateUIView(_ uiView: UIView, context: Context) {}
-    static func dismantleUIView(_ uiView: UIView, coordinator: ()) { AmapCaptureHost.shared.detach(uiView) }
+    static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
+        AmapCaptureHost.shared.detach(uiView)
+        GmsCaptureHost.shared.detach(uiView)
+    }
 }

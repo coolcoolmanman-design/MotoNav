@@ -232,6 +232,7 @@ final class MapFeeder: ObservableObject {
             // 锁屏：立刻停高德截图。若可能在叠建筑，取消在途 worker（避免锁后继续双截图）；
             // 纯 HTTP 底图（无建筑模式）可保留在途取图。
             AmapCaptureHost.shared.cancel()
+            GmsCaptureHost.shared.cancel()
             // 0.16.2.136：HTTP 底图（天地图源 / 高德锁屏回退）锁屏时仍有在途下载，
             // 不能因 buildingMode 无条件 cancel，否则瓦片被丢弃且回前台未必补发。
             let pureHttp = httpBasemap && (Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback)
@@ -1078,19 +1079,19 @@ final class MapFeeder: ObservableObject {
             case .success(let shot):
                 self.worker.async { [weak self] in
                     guard let self else { return }
+                    let isOverseas = Settings.shared.overseasNav
                     let meta = MapfcEncoder.Meta(
-                        tok: 1, frame: f.id,
+                        tok: isOverseas ? 2 : 1, frame: f.id,
                         xDm: Int32((ax * 10).rounded()), yDm: Int32((ay * 10).rounded()),
                         lat: lat, lon: lon, bearing: shot.bearing,
                         mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                         route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av
                     )
-                    let isOverseas = Settings.shared.overseasNav
-                    let hardTh = isOverseas ? 3 : MapfcEncoder.bldHard
                     let encoded = MapfcEncoder.encodeM04(
                         plain: shot.plain, withBuildings: shot.withBuildings,
                         w: shot.width, h: shot.height, meta: meta,
-                        hardThreshold: hardTh, appleBase: isOverseas
+                        hardThreshold: MapfcEncoder.bldHard,
+                        baseKind: isOverseas ? .googleSemantic : .amap
                     )
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
@@ -1104,8 +1105,9 @@ final class MapFeeder: ObservableObject {
             }
         }
         if Settings.shared.overseasNav {
-            OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: t.brg,
-                                      targetMpp: targetMpp, centerForward: centerFwd, completion: handleShot)
+            guard !Settings.shared.googleKeyInUse.isEmpty else { mfcBusy = false; return }
+            GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: t.brg,
+                                             targetMpp: 0.75, centerForward: 80.0, completion: handleShot)
         } else {
             AmapCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: t.brg,
                                               targetMpp: targetMpp, centerForward: centerFwd, completion: handleShot)
@@ -1114,7 +1116,11 @@ final class MapFeeder: ObservableObject {
 
     private func mfcGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
         guard Self.THEME_M04.contains(Settings.shared.theme) else { return "非 M04 样式" }
-        if !Settings.shared.overseasNav {
+        if Settings.shared.overseasNav {
+            // 方案 A：海外只要填了 Google Key（无论选 Google 源还是 Apple 源），统一走离屏 GMSMapView M04 3D；
+            // 未填 Google Key 时退回清爽 2D 鸟瞰，不再出 Apple 白块。
+            guard !Settings.shared.googleKeyInUse.isEmpty else { return "未填 Google Key（海外退回清爽 2D）" }
+        } else {
             guard !Settings.shared.amapKeyInUse.isEmpty else { return "未填高德 Key" }
         }
         guard BleLink.shared.isReady else { return "BLE 未就绪" }
@@ -1158,19 +1164,19 @@ final class MapFeeder: ObservableObject {
             case .success(let shot):
                 self.worker.async { [weak self] in
                     guard let self else { return }
+                    let isOverseas = Settings.shared.overseasNav
                     let meta = MapfcEncoder.Meta(
-                        tok: 1, frame: f.id,
+                        tok: isOverseas ? 2 : 1, frame: f.id,
                         xDm: Int32((axLead * 10).rounded()), yDm: Int32((ayLead * 10).rounded()),
                         lat: lat, lon: lon, bearing: shot.bearing,
                         mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                         route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av
                     )
-                    let isOverseas = Settings.shared.overseasNav
-                    let hardTh = isOverseas ? 3 : MapfcEncoder.bldHard
                     let encoded = MapfcEncoder.encodeM04(
                         plain: shot.plain, withBuildings: shot.withBuildings,
                         w: shot.width, h: shot.height, meta: meta,
-                        hardThreshold: hardTh, appleBase: isOverseas
+                        hardThreshold: MapfcEncoder.bldHard,
+                        baseKind: isOverseas ? .googleSemantic : .amap
                     )
                     let detail = "\(shot.width)×\(shot.height) \(shot.mmX)mm/px z\(String(format: "%.1f", shot.zoom))"
                     DispatchQueue.main.async { [weak self] in
@@ -1193,8 +1199,8 @@ final class MapFeeder: ObservableObject {
             }
         }
         if Settings.shared.overseasNav {
-            OverseasRaster.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
-                                      targetMpp: targetMpp, centerForward: centerFwd, completion: onShot)
+            GmsCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
+                                             targetMpp: 0.75, centerForward: 80.0, completion: onShot)
         } else {
             AmapCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
                                               targetMpp: targetMpp, centerForward: centerFwd, completion: onShot)

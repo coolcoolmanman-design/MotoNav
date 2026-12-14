@@ -302,24 +302,33 @@ enum MapfcEncoder {
 
     // MARK: - 完整 S3-Gate M04 编码入口（fmt 3：FMT_MIX8_DEFLATE）
 
+    enum BaseKind {
+        case amap
+        case googleSemantic
+        case apple
+    }
+
     static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta,
                           hardThreshold: Int = bldHard,
-                          appleBase: Bool = false) -> (data: Data, bldCount: Int, ncol: Int)? {
+                          baseKind: BaseKind = .amap) -> (data: Data, bldCount: Int, ncol: Int)? {
         guard w > 0, h > 0, w <= 640, h <= 640, w * h <= 640 * 512 else { return nil }
         let n = w * h
         guard plain.count == n, withBuildings.count == n else { return nil }
 
-        // 1) S3-Gate A7 双截图楼块掩膜（纯亮度差分；海外 Apple Maps 启用柔和侧墙增强）
+        // 1) S3-Gate A7 双截图楼块掩膜（纯亮度差分；Google 原生 3D 与高德同构，仅 Apple 需柔和侧墙增强）
         let mask = buildingMask(plain: plain, with: withBuildings, w: w, h: h,
-                                hardThreshold: hardThreshold, appleShading: appleBase)
+                                hardThreshold: hardThreshold, appleShading: baseKind == .apple)
         let basePixels = mask != nil ? plain : withBuildings
 
-        // 2) 底图语义分类：国内走高德分类器；海外走 Apple 浅色专用分类器（避免把商业街区/广场误判成大片白路）
+        // 2) 底图语义分类
         let baseRaw: [UInt8]
-        if appleBase {
-            baseRaw = OverseasRaster.classifyAppleForM04(basePixels, w: w, h: h)
-        } else {
+        switch baseKind {
+        case .amap:
             baseRaw = MapGeo.classifyAmapBase(basePixels, w: w, h: h)
+        case .googleSemantic:
+            baseRaw = GmsCaptureHost.classifyGoogleSemanticBase(basePixels, w: w, h: h)
+        case .apple:
+            baseRaw = OverseasRaster.classifyAppleForM04(basePixels, w: w, h: h)
         }
         var baseCls = [Int](repeating: Int(Cls.ground.rawValue), count: n)
         for i in 0..<n {
