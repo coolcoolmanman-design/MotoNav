@@ -1085,10 +1085,12 @@ final class MapFeeder: ObservableObject {
                         mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                         route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av
                     )
-                    let hardTh = Settings.shared.overseasNav ? 4 : MapfcEncoder.bldHard
+                    let isOverseas = Settings.shared.overseasNav
+                    let hardTh = isOverseas ? 3 : MapfcEncoder.bldHard
                     let encoded = MapfcEncoder.encodeM04(
                         plain: shot.plain, withBuildings: shot.withBuildings,
-                        w: shot.width, h: shot.height, meta: meta, hardThreshold: hardTh
+                        w: shot.width, h: shot.height, meta: meta,
+                        hardThreshold: hardTh, appleBase: isOverseas
                     )
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
@@ -1163,10 +1165,12 @@ final class MapFeeder: ObservableObject {
                         mmX: shot.mmX, mmY: shot.mmY, zoom: Float(shot.zoom), tilt: Int(shot.pitch.rounded()),
                         route: false, w: shot.width, h: shot.height, au: shot.au, av: shot.av
                     )
-                    let hardTh = Settings.shared.overseasNav ? 4 : MapfcEncoder.bldHard
+                    let isOverseas = Settings.shared.overseasNav
+                    let hardTh = isOverseas ? 3 : MapfcEncoder.bldHard
                     let encoded = MapfcEncoder.encodeM04(
                         plain: shot.plain, withBuildings: shot.withBuildings,
-                        w: shot.width, h: shot.height, meta: meta, hardThreshold: hardTh
+                        w: shot.width, h: shot.height, meta: meta,
+                        hardThreshold: hardTh, appleBase: isOverseas
                     )
                     let detail = "\(shot.width)×\(shot.height) \(shot.mmX)mm/px z\(String(format: "%.1f", shot.zoom))"
                     DispatchQueue.main.async { [weak self] in

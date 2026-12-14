@@ -79,10 +79,14 @@ enum MapfcEncoder {
         Int((c >> 16) & 0xFF) > Int(c & 0xFF) + 4
     }
 
-    static func buildingMask(plain: [UInt32], with: [UInt32], w: Int, h: Int, hardThreshold: Int = bldHard) -> BuildingMask? {
+    static func buildingMask(plain: [UInt32], with: [UInt32], w: Int, h: Int,
+                             hardThreshold: Int = bldHard,
+                             appleShading: Bool = false) -> BuildingMask? {
         let n = w * h
         guard plain.count == n, with.count == n else { return nil }
         let hardTh = max(2, hardThreshold)
+        let roofTol: Float = appleShading ? 0.015 : bldRoofTol
+        let sideFull: Float = appleShading ? 0.065 : bldSideFull
         var d = [Int](repeating: 0, count: n)
         var hard = [Bool](repeating: false, count: n)
         var hardCount = 0
@@ -124,14 +128,40 @@ enum MapfcEncoder {
                 let p = q[k]
                 let r = 1.0 - Float(lum(with[p])) / Float(roof)
                 alpha[p] = 255
-                if r < bldRoofTol {
+                if r < roofTol {
                     dark[p] = 0
                 } else {
-                    let frac = max(0.35, min(1.0, r / bldSideFull))
+                    let frac = max(0.35, min(1.0, r / sideFull))
                     dark[p] = UInt8((frac * 255.0).rounded())
                 }
             }
             count += 1; pixels += tail
+        }
+
+        // Apple Maps 浅色 3D 建筑本身侧墙反差较柔：对楼块底边/右侧边缘补齐立体倒角，
+        // 让每栋海外楼在样式 16/17/18 下都呈现与国内高德 M04 一致的「冰蓝屋顶 + 深海蓝立体侧墙」层次。
+        if appleShading && count > 0 {
+            for y in 0..<h {
+                let row = y * w
+                for x in 0..<w {
+                    let p = row + x
+                    guard alpha[p] == 255, dark[p] == 0 else { continue }
+                    let below1 = (y + 1 < h) ? alpha[p + w] : 0
+                    let below2 = (y + 2 < h) ? alpha[p + 2 * w] : 0
+                    let below3 = (y + 3 < h) ? alpha[p + 3 * w] : 0
+                    if below1 == 0 || below2 == 0 {
+                        dark[p] = 220   // 前侧阴影墙（sideDark）
+                    } else if below3 == 0 {
+                        dark[p] = 155   // 过渡侧墙（sideMid）
+                    } else {
+                        let right1 = (x + 1 < w) ? alpha[p + 1] : 0
+                        let right2 = (x + 2 < w) ? alpha[p + 2] : 0
+                        if right1 == 0 || right2 == 0 {
+                            dark[p] = 105 // 右侧受光墙（sideLit）
+                        }
+                    }
+                }
+            }
         }
 
         // 软边缘过渡像素：挨着楼且差值 ≥ SOFT，按差值半透明混
@@ -272,18 +302,25 @@ enum MapfcEncoder {
 
     // MARK: - 完整 S3-Gate M04 编码入口（fmt 3：FMT_MIX8_DEFLATE）
 
-    static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta, hardThreshold: Int = bldHard) -> (data: Data, bldCount: Int, ncol: Int)? {
+    static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta,
+                          hardThreshold: Int = bldHard,
+                          appleBase: Bool = false) -> (data: Data, bldCount: Int, ncol: Int)? {
         guard w > 0, h > 0, w <= 640, h <= 640, w * h <= 640 * 512 else { return nil }
         let n = w * h
         guard plain.count == n, withBuildings.count == n else { return nil }
 
-        // 1) S3-Gate A7 双截图楼块掩膜（纯亮度差分，与高德底图配色无关）
-        let mask = buildingMask(plain: plain, with: withBuildings, w: w, h: h, hardThreshold: hardThreshold)
+        // 1) S3-Gate A7 双截图楼块掩膜（纯亮度差分；海外 Apple Maps 启用柔和侧墙增强）
+        let mask = buildingMask(plain: plain, with: withBuildings, w: w, h: h,
+                                hardThreshold: hardThreshold, appleShading: appleBase)
         let basePixels = mask != nil ? plain : withBuildings
 
-        // 2) 底图语义分类：复用 iOS 高德标准底图实测分类器（白路/黄橙主干道/灰高架/绿地/水面），
-        //    再按 4 邻域边缘软混色生成 fmt 3 抗锯齿过渡，彻底避免标准底图与自定义样式色表错配
-        let baseRaw = MapGeo.classifyAmapBase(basePixels, w: w, h: h)
+        // 2) 底图语义分类：国内走高德分类器；海外走 Apple 浅色专用分类器（避免把商业街区/广场误判成大片白路）
+        let baseRaw: [UInt8]
+        if appleBase {
+            baseRaw = OverseasRaster.classifyAppleForM04(basePixels, w: w, h: h)
+        } else {
+            baseRaw = MapGeo.classifyAmapBase(basePixels, w: w, h: h)
+        }
         var baseCls = [Int](repeating: Int(Cls.ground.rawValue), count: n)
         for i in 0..<n {
             if (basePixels[i] >> 24) < 200 {

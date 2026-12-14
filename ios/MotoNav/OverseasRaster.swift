@@ -213,8 +213,8 @@ enum OverseasRaster {
                         do {
                             let p1 = try decodePixelsExact(cg1, width: side, height: side)
                             let p2 = try decodePixelsExact(cg2, width: side, height: side)
-                            let m1 = MapfcEncoder.buildingMask(plain: p1, with: p2, w: side, h: side, hardThreshold: 4)
-                            if let m1, m1.count > 0 {
+                            let m1 = MapfcEncoder.buildingMask(plain: p1, with: p2, w: side, h: side, hardThreshold: 3, appleShading: true)
+                            if let m1, m1.count >= 3 {
                                 let shot = AmapCaptureHost.M04Shot(
                                     plain: p1, withBuildings: p2, width: side, height: side,
                                     au: au, av: av, mmX: mmX, mmY: mmY,
@@ -223,7 +223,7 @@ enum OverseasRaster {
                                 DispatchQueue.main.async { completion(.success(shot)) }
                                 return
                             }
-                            // 兜底：若 realistic 因地形起伏导致差分超阈或未出楼，改用 flat+showsBuildings=true 重拍一次
+                            // 兜底：若 realistic 因地形/护城河高差导致差分超阈或出楼过少，改用 flat+showsBuildings=true 重拍一次
                             DispatchQueue.main.async {
                                 let snapLegacy = MKMapSnapshotter(options: makeOpts(buildings: true, realistic: false))
                                 snapLegacy.start { s3, _ in
@@ -231,7 +231,7 @@ enum OverseasRaster {
                                         var bestP2 = p2
                                         if let cg3 = s3?.image.cgImage,
                                            let p3 = try? decodePixelsExact(cg3, width: side, height: side),
-                                           let m3 = MapfcEncoder.buildingMask(plain: p1, with: p3, w: side, h: side, hardThreshold: 4),
+                                           let m3 = MapfcEncoder.buildingMask(plain: p1, with: p3, w: side, h: side, hardThreshold: 3, appleShading: true),
                                            m3.count > (m1?.count ?? 0) {
                                             bestP2 = p3
                                         }
@@ -370,6 +370,28 @@ enum OverseasRaster {
             }
         }
         return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
+    }
+
+    /// 海外 M04 专用 Apple 浅色底图 4 类语义分类（先擦文字再分类，不把浅米色街区/球场误判为纯白道路）
+    static func classifyAppleForM04(_ pixels: [UInt32], w: Int, h: Int) -> [UInt8] {
+        let cleaned = eraseTextInpaint(pixels, w: w, h: h)
+        var out = [UInt8](repeating: MapGeo.PX_BLOCK, count: w * h)
+        for i in 0..<(w * h) {
+            let p = cleaned[i]
+            let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
+            let maxC = max(r, max(g, b)), minC = min(r, min(g, b)), sat = maxC - minC
+            if b >= 175 && b - r >= 22 && b >= g {
+                out[i] = MapGeo.PX_WATER
+            } else if g >= 175 && g - r >= 12 && g - b >= 14 {
+                out[i] = MapGeo.PX_PARK
+            } else if (r >= 249 && g >= 249 && b >= 249)
+                || (r >= 240 && g >= 185 && r - b >= 38 && sat >= 35) {
+                out[i] = MapGeo.PX_ROAD
+            } else {
+                out[i] = MapGeo.PX_BLOCK
+            }
+        }
+        return out
     }
 
     /// Apple 浅色标准底图 4 类语义分类（0 街区 / 1 道路 / 2 绿地 / 3 水系）
