@@ -158,7 +158,7 @@ enum OverseasRaster {
             opts.size = CGSize(width: side, height: side)
             opts.scale = 1.0
             opts.traitCollection = UITraitCollection(userInterfaceStyle: .light)
-            if buildings, realistic, #available(iOS 16.0, *) {
+            if buildings, realistic, #available(iOS 17.0, *) {
                 let cfg = MKStandardMapConfiguration(elevationStyle: .realistic)
                 cfg.pointOfInterestFilter = .excludingAll
                 cfg.showsTraffic = false
