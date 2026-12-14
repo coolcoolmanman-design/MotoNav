@@ -99,6 +99,8 @@ jobs:
           done
           exit 1
       - name: Build unsigned watchOS app and stage for companion embed
+        # Draft 版本默认剥离 Watch（仅占 1 个 App ID），需要整合 Watch 时删除此行 if: false 即可恢复
+        if: false
         run: |
           set -o pipefail
           xcodebuild -project ios/MotoNavWatch.xcodeproj -scheme MotoNavWatch \
@@ -114,10 +116,15 @@ jobs:
       - name: Build unsigned iPhone IPA
         run: |
           set -o pipefail
+          rm -rf ios/PrebuiltWatch/MotoNavWatch.app
           if ! ./scripts/build-ios-ipa.sh 2>&1 | tee /tmp/xcbuild.log; then
             grep -E "error:" /tmp/xcbuild.log | sort -u | head -15 | while IFS= read -r l; do echo "::error::${l:0:380}"; done
             exit 1
           fi
+          # 兜底确保 IPA 内不含 Watch bundle（仅占 1 个 App ID）
+          for ipa in output/ios/*.ipa; do
+            zip -d "$ipa" "Payload/MotoNav.app/Watch/*" >/dev/null 2>&1 || true
+          done
       - name: Verify iOS data and BLE behavior
         run: |
           swiftc -O ios/MotoNav/MapGeo.swift ios/MotoNav/RasterProcessing.swift ios/MotoNav/RouteMapPlan.swift ios/tests/maps/main.swift -o /tmp/maps
