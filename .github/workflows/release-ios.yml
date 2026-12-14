@@ -66,11 +66,20 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     permissions:
       contents: write
     steps:
+      - name: Select Xcode 26 if installed
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          X26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$X26" ]; then
+            echo "Selecting $X26"
+            sudo xcode-select -s "$X26/Contents/Developer"
+          fi
+          xcodebuild -version
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
