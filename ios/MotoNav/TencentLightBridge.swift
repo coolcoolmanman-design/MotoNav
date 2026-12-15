@@ -97,9 +97,16 @@ final class TencentLightBridge: NSObject, ObservableObject {
             NaviDiag.log("tnav: 未填腾讯 key，读秒不可用")
             return
         }
-        // 0.16.2.207：TencentNavKit 依赖 TencentNavLocationKit (TencentLBS) 与 TencentNavMapKit (QMapServices)，
-        // 未调 TencentLBSLocationManager.setUserAgreePrivacy(true) 会导致 searchRoutes 成功但 startNav(with: 0) 直接返回 false！
-        TencentLBSLocationManager.setUserAgreePrivacy(true)
+        // 0.16.2.207：动态补齐 TencentLBSLocationManager 与 QMapServices 隐私合规/Key（若存在该选择器则调用）
+        if let lbsCls = NSClassFromString("TencentLBSLocationManager") as? NSObject.Type {
+            let sel = NSSelectorFromString("setUserAgreePrivacy:")
+            if lbsCls.responds(to: sel),
+               let meta = object_getClass(lbsCls),
+               let imp = class_getMethodImplementation(meta, sel) {
+                typealias SetBoolClsIMP = @convention(c) (AnyClass, Selector, Bool) -> Void
+                unsafeBitCast(imp, to: SetBoolClsIMP.self)(lbsCls, sel, true)
+            }
+        }
         if let qmapCls = NSClassFromString("QMapServices") as? NSObject.Type,
            qmapCls.responds(to: NSSelectorFromString("sharedServices")),
            let qmap = qmapCls.perform(NSSelectorFromString("sharedServices"))?.takeUnretainedValue() as? NSObject {
