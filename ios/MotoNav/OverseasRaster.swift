@@ -35,34 +35,55 @@ enum OverseasRaster {
         let x0 = Int((cx - half).rounded()), y0 = Int((cy + half).rounded())
         if shouldCancel() { throw MapProcessingError.cancelled }
 
-        // 1) 卫星图（样式 10）或原版（样式 0）：走 16 色自携带调色板通道
-        if style == 0 || style == 10 {
-            let satellite = (style == 10)
+        // 1) 卫星图（样式 10）：与国内 TdtRaster.buildSat 同款卫星专用管线（840m 半边长 / 3.5 m/px / 480×480 / 3×3 平滑 + 16 色 K-Means），
+        //    Google 源（maptype=satellite，锁屏可取）与 Apple 源（.satellite，免 Key）双支持。
+        if style == 10 {
+            let satHalf = 840.0
+            let satMmPerPx = 3500
+            let satN = 480
+            let sx0 = Int((cx - satHalf).rounded()), sy0 = Int((cy + satHalf).rounded())
+            let raw: (pixels: [UInt32], w: Int, h: Int)
+            switch provider {
+            case .apple:
+                raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: satHalf * 2,
+                                        satellite: true, showsBuildings: false, forceLight: false,
+                                        sizePx: 640, scale: 1.0, shouldCancel: shouldCancel)
+            case .google:
+                raw = try googleStatic(lat: centerLat, lng: centerLng, meters: satHalf * 2,
+                                       mode: .satellite, shouldCancel: shouldCancel)
+            }
+            guard !shouldCancel() else { throw MapProcessingError.cancelled }
+            let packet = encodeSatellite(raw: raw, n: satN, frameId: f.id, x0: sx0, y0: sy0, mmPerPx: satMmPerPx)
+            guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)卫星图编码失败") }
+            return (packet, provider)
+        }
+
+        // 2) 原版（样式 0）：走 16 色自携带调色板通道
+        if style == 0 {
             let raw: (pixels: [UInt32], w: Int, h: Int)
             switch provider {
             case .apple:
                 raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: half * 2,
-                                        satellite: satellite, showsBuildings: false, forceLight: false,
+                                        satellite: false, showsBuildings: false, forceLight: false,
                                         sizePx: 1024, scale: 2.0, shouldCancel: shouldCancel)
             case .google:
                 raw = try googleStatic(lat: centerLat, lng: centerLng, meters: half * 2,
-                                       mode: satellite ? .satellite : .roadmapClean,
-                                       shouldCancel: shouldCancel)
+                                       mode: .roadmapClean, shouldCancel: shouldCancel)
             }
             guard !shouldCancel() else { throw MapProcessingError.cancelled }
-            let packet = try encodePaletteAdaptive(raw: raw, stripAppleText: provider == .apple && !satellite,
+            let packet = try encodePaletteAdaptive(raw: raw, stripAppleText: provider == .apple,
                                                    frameId: f.id, x0: x0, y0: y0, mmPerPx: mmPerPx,
                                                    shouldCancel: shouldCancel)
             guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)底图编码失败") }
             return (packet, provider)
         }
 
-        // 2) 语义样式（1/5/14/15/16/17）：4 类语义底图；
-        //    0.16.2.200：样式 16/17 改由手机端统一渲染清爽 M04 3D 建筑（图2风格），底图保持干净 2D 鸟瞰不再叠密麻白块；
-        //    样式 15 保留原有 3D 轮廓，1/14 跟随建筑开关。
+        // 3) 语义样式（1 罪恶都市 / 5 极简黑白 / 14 GTA6 / 15 矢量3D鸟瞰 / 16 昼夜通透 / 17 GTA通透）：
+        //    0.16.2.208：全部走单次高速语义底图（不再因 4 块 zoom=17 建筑 HTTP 请求超时被移动取消导致地图丢失）；
+        //    样式 16/17/18 的 3D 建筑由 GmsCaptureHost M04 独立提供。
         let isMinimal = (style == 5)
         let isGlass = (style == 16 || style == 17)
-        let wantBuildings = !isMinimal && !isGlass && (style == 15 || includeBuildings)
+        let wantBuildings = false
 
         let packet: Data
         switch provider {
@@ -648,10 +669,108 @@ enum OverseasRaster {
         case semanticWithBuildings
     }
 
+    /// 0.16.2.208：海外卫星图专用编码器（对齐国内 TdtRaster.buildSat：3×3 平滑 + 16 色加权 K-Means，体积 ~45-70KB 清晰不糊）
+    private static func encodeSatellite(raw: (pixels: [UInt32], w: Int, h: Int), n: Int,
+                                        frameId: Int, x0: Int, y0: Int, mmPerPx: Int) -> Data {
+        var R = [Int](repeating: 0, count: n * n), G = R, B = R
+        let rw = raw.w, rh = raw.h
+        for j in 0..<n {
+            let y0s = min(rh - 1, j * rh / n)
+            let y1s = min(rh - 1, max(y0s, ((j + 1) * rh / n) - 1))
+            for i in 0..<n {
+                let x0s = min(rw - 1, i * rw / n)
+                let x1s = min(rw - 1, max(x0s, ((i + 1) * rw / n) - 1))
+                let p0 = raw.pixels[y0s * rw + x0s]
+                let p1 = raw.pixels[y0s * rw + x1s]
+                let p2 = raw.pixels[y1s * rw + x0s]
+                let p3 = raw.pixels[y1s * rw + x1s]
+                let r = Int((p0 >> 16) & 255) + Int((p1 >> 16) & 255) + Int((p2 >> 16) & 255) + Int((p3 >> 16) & 255)
+                let g = Int((p0 >> 8) & 255) + Int((p1 >> 8) & 255) + Int((p2 >> 8) & 255) + Int((p3 >> 8) & 255)
+                let b = Int(p0 & 255) + Int(p1 & 255) + Int(p2 & 255) + Int(p3 & 255)
+                R[j * n + i] = r / 4; G[j * n + i] = g / 4; B[j * n + i] = b / 4
+            }
+        }
+        func blur(_ a: [Int]) -> [Int] {
+            var o = [Int](repeating: 0, count: n * n)
+            for j in 0..<n {
+                for i in 0..<n {
+                    var sum = 0, cnt = 0
+                    for dj in -1...1 {
+                        let jj = j + dj; if jj < 0 || jj >= n { continue }
+                        for di in -1...1 {
+                            let ii = i + di; if ii < 0 || ii >= n { continue }
+                            sum += a[jj * n + ii]; cnt += 1
+                        }
+                    }
+                    o[j * n + i] = sum / max(1, cnt)
+                }
+            }
+            return o
+        }
+        let r1 = blur(R), g1 = blur(G), b1 = blur(B)
+        let total = n * n
+        let stride = max(1, total / 6000)
+        var sIdx: [Int] = []
+        sIdx.reserveCapacity(6000)
+        var idxCur = 0
+        while idxCur < total { sIdx.append(idxCur); idxCur += stride }
+        let sorted = sIdx.sorted { r1[$0] * 3 + g1[$0] * 6 + b1[$0] < r1[$1] * 3 + g1[$1] * 6 + b1[$1] }
+        let K = 16
+        let S = sorted.count
+        var cr = (0..<K).map { Double(r1[sorted[min(S - 1, ($0 * 2 + 1) * S / (2 * K))]]) }
+        var cg = (0..<K).map { Double(g1[sorted[min(S - 1, ($0 * 2 + 1) * S / (2 * K))]]) }
+        var cb = (0..<K).map { Double(b1[sorted[min(S - 1, ($0 * 2 + 1) * S / (2 * K))]]) }
+        func nearest(_ r: Int, _ g: Int, _ b: Int) -> Int {
+            var best = 0, bd = Double.greatestFiniteMagnitude
+            for k in 0..<K {
+                let dr = Double(r) - cr[k], dg = Double(g) - cg[k], db = Double(b) - cb[k]
+                let d = dr * dr * 2 + dg * dg * 4 + db * db * 3
+                if d < bd { bd = d; best = k }
+            }
+            return best
+        }
+        for _ in 0..<10 {
+            var sr = [Double](repeating: 0, count: K), sg = sr, sb = sr
+            var sc = [Int](repeating: 0, count: K)
+            for p in sIdx {
+                let k = nearest(r1[p], g1[p], b1[p])
+                sr[k] += Double(r1[p]); sg[k] += Double(g1[p]); sb[k] += Double(b1[p]); sc[k] += 1
+            }
+            for k in 0..<K where sc[k] > 0 { cr[k] = sr[k] / Double(sc[k]); cg[k] = sg[k] / Double(sc[k]); cb[k] = sb[k] / Double(sc[k]) }
+        }
+        let outIdx = (0..<total).map { p in UInt8(nearest(r1[p], g1[p], b1[p])) }
+        let pal = (0..<K).map { k -> Int in
+            let r = min(255, max(0, Int(cr[k].rounded())))
+            let g = min(255, max(0, Int(cg[k].rounded())))
+            let b = min(255, max(0, Int(cb[k].rounded())))
+            return (r << 16) | (g << 8) | b
+        }
+        return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: outIdx, palette: pal)
+    }
+
     private static func googleStatic(lat: Double, lng: Double, meters: Double, mode: GoogleMode,
                                      shouldCancel: @escaping () -> Bool) throws -> (pixels: [UInt32], w: Int, h: Int) {
-        let zoom = googleZoom(for: meters, lat: lat)
-        return try googleStaticZoom(lat: lat, lng: lng, zoom: zoom, mode: mode, shouldCancel: shouldCancel)
+        // 0.16.2.208：取 floor(z) 保证静态图实际覆盖 >= meters，再精确居中裁出 meters×meters 窗口，
+        // 彻底消除不同纬度整数 zoom 偏差导致的罪恶都市/GTA6/卫星图比例错位与路线偏移。
+        let cosLat = max(0.2, cos(lat * .pi / 180.0))
+        let target = meters / 640.0
+        let zExact = log2(156543.03392 * cosLat / max(0.001, target))
+        let zoom = Int(max(1, min(20, floor(zExact))))
+        let raw = try googleStaticZoom(lat: lat, lng: lng, zoom: zoom, mode: mode, shouldCancel: shouldCancel)
+        let actualMeters = (156543.03392 * cosLat / Double(1 << zoom)) * 640.0
+        let frac = min(1.0, max(0.25, meters / max(1.0, actualMeters)))
+        if frac >= 0.985 { return raw }
+        let cw = max(32, Int((Double(raw.w) * frac).rounded()))
+        let ch = max(32, Int((Double(raw.h) * frac).rounded()))
+        let ox = (raw.w - cw) / 2
+        let oy = (raw.h - ch) / 2
+        var cropped = [UInt32](repeating: 0, count: cw * ch)
+        for y in 0..<ch {
+            let srcOff = (oy + y) * raw.w + ox
+            let dstOff = y * cw
+            for x in 0..<cw { cropped[dstOff + x] = raw.pixels[srcOff + x] }
+        }
+        return (cropped, cw, ch)
     }
 
     private static func googleStaticZoom(lat: Double, lng: Double, zoom: Int, mode: GoogleMode,

@@ -184,6 +184,7 @@ final class MapFeeder: ObservableObject {
         return buildingMode && appActive
     }
     private var coverageSource: Bool {
+        if Settings.shared.overseasNav { return true }
         let src = Settings.shared.mapSource
         return src == Self.SRC_AMAP || src == Self.SRC_TDT
     }
@@ -337,7 +338,7 @@ final class MapFeeder: ObservableObject {
         // 0.16.2.195：国内样式 16/17 也开启沿线 3D 建筑栅格预缓存（锁屏无缝保 3D 楼），仅跳过样式 18；海外支持全样式预取。
         let overseas = Settings.shared.overseasNav
         let style = Settings.shared.theme
-        guard enabled, (overseas || !satMode), (overseas || style != 18),
+        guard enabled, !satMode, (overseas || style != 18),
               !Self.THEME_NO_BASEMAP.contains(style) else { return }
         var hasher = Hasher()
         for c in coords { hasher.combine(c.lat); hasher.combine(c.lng) }
@@ -680,7 +681,7 @@ final class MapFeeder: ObservableObject {
         workToken.cancel(); let token = MapWorkToken(); workToken = token
         let overseas = Settings.shared.overseasNav
         let src = overseas ? (100 + Settings.shared.overseasProviderRaw) : Settings.shared.mapSource
-        let sat = !overseas && satMode, style = Settings.shared.theme
+        let sat = satMode, style = Settings.shared.theme
         // 建筑双截图仅前台（海外 Google HTTP 除外）；锁屏只走缓存/HTTP 底图，绝不新开高德/Apple 双截图。
         let buildings = (overseas || node == nil) && canCaptureBuildings && (overseas || MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0))
         let half = HALF, satHalf = SAT_HALF
@@ -723,13 +724,14 @@ final class MapFeeder: ObservableObject {
             do {
                 if token.isCancelled { throw MapProcessingError.cancelled }
                 if overseas {
-                    // 0.16.2.195：国外多样式底图 + 15/16/17 自动 3D 建筑（Google HTTP 锁屏也可取，Apple 前台拍+缓存）
+                    // 0.16.2.208：国外全样式底图 + 卫星图（Google/Apple 双源，精确纬度裁剪，gotSat 正确同步）
                     let r = try OverseasRaster.build(f, cx: cx, cy: cy,
                         provider: Settings.shared.overseasProvider,
                         style: style,
                         includeBuildings: buildings,
                         shouldCancel: { token.isCancelled })
                     bytes = r.packet
+                    gotSat = sat
                     info = "\(r.used.label)·\(Settings.themeName(style))\(RasterPacket.isBuilding(r.packet) ? "·3D建筑" : "")"
                 } else if sat {
                     bytes = try TdtRaster.buildSat(f, cx: cx, cy: cy, half: satHalf, key: tdtKey).bytes
