@@ -242,8 +242,8 @@ void drawMapFrame() {
     addHudObstacles(); hasCam = hudCam;
   } else addHudObstacles();
   if (!dragon && !cleanOn && !cruiseOn) drawMapLights(cx, cy, sc, cs, sn);   // v3.2 路线上的红绿灯（v4.9 清爽模式不画；v7.6 巡航不画）
-  // musicA.151 样式16 屏蔽电子眼图标（实机中央一堆散乱图标），只保留红绿灯
-  if (!dragon && !dnGlass) drawMapCams(cx, cy, sc, cs, sn);
+  // musicA.208：全样式（含样式16 昼夜通透 / 样式17 GTA通透）均开启地图电子眼与海外 OSM 交通图标
+  if (!dragon) drawMapCams(cx, cy, sc, cs, sn);
   if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
   if (isGlassStyle()) dnGlassPlayer(CX, MAP_CAR_Y);
   else drawPlayer(CX, MAP_CAR_Y);
@@ -256,8 +256,8 @@ void drawMapFrame() {
   profMark(4);
   if (styleIdx() == ST_COMPASS) drawCompassRose(viewHdg);   // v6.1 罗盘刻度
   else if (!dragon && !dnGlass) drawNorth(viewHdg);                   // v2.9 北向标记（样式16 改画左下指南针徽，见 HUD）
-  // musicA.151 样式16 同时屏蔽电子眼类型图标
-  if (!dragon && !cleanOn && !dnGlass) drawCamIcons(cx, cy, sc, cs, sn);       // v3.8 电子眼图标（v4.9 清爽模式不画）
+  // musicA.208：全样式（含样式16/17）均绘制电子眼/OSM 类型图标（清爽模式除外）
+  if (!dragon && !cleanOn) drawCamIcons(cx, cy, sc, cs, sn);       // v3.8 电子眼图标（v4.9 清爽模式不画）
   profMark(5);
   unsigned long tMapDone = millis();                   // v2.6 统计：画地图用时
   mapMsAcc += tMapDone - t;
