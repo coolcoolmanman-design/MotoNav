@@ -743,9 +743,9 @@ enum OverseasRaster {
             let r = min(255, max(0, Int(cr[k].rounded())))
             let g = min(255, max(0, Int(cg[k].rounded())))
             let b = min(255, max(0, Int(cb[k].rounded())))
-            return (r << 16) | (g << 8) | b
+            return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
         }
-        return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: outIdx, palette: pal)
+        return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: outIdx, pal: pal)
     }
 
     private static func googleStatic(lat: Double, lng: Double, meters: Double, mode: GoogleMode,
