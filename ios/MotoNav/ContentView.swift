@@ -21,6 +21,7 @@ struct ContentView: View {
     @ObservedObject var weather = Weather.shared
     @ObservedObject var map = MapFeeder.shared
     @ObservedObject var tlight = TencentLightBridge.shared
+    @ObservedObject var extLight = ExternalLightReceiver.shared
     @ObservedObject var history = History.shared
     @ObservedObject var favorites = Favorites.shared
     @ObservedObject private var connectAnim = ConnectAnimationCoordinator.shared
@@ -40,6 +41,7 @@ struct ContentView: View {
     @State private var dest: SearchService.Place?
     @State private var showNavi = false
     @State private var showDebug = false
+    @State private var debugCopied = false
     @State private var showKeys = false                 // iOS v0.7 填写地图 Key 页面
     private static var keyPrompted = false              // 这次打开 App 已经提醒过填 key 了
     @State private var shareBusy = false
@@ -463,6 +465,7 @@ struct ContentView: View {
                             }
                             .buttonStyle(.plain)
                             keyCard
+                            extLightCard
                         case .voice:
                             voiceCard
                             Text(weather.detail).foregroundColor(Self.sub)
@@ -1741,30 +1744,76 @@ struct ContentView: View {
         return false
     }
 
+    // MARK: 外部红绿灯读秒（0.16.2.209：局域网 UDP 19876 + 可选 HTTP JSON）
+    private var extLightCard: some View {
+        CardView {
+            Text("外部信号灯读秒").foregroundColor(AppTheme.text).bold()
+            Toggle("接收外部读秒（UDP 19876）", isOn: $settings.extLightEnabled)
+                .foregroundColor(AppTheme.text).tint(Self.cyan)
+            if settings.extLightEnabled {
+                TextField("可选 HTTP JSON 地址（留空仅用 UDP 广播）", text: $settings.extLightUrl)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .keyboardType(.URL)
+                    .font(.footnote)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(AppTheme.bg.opacity(0.6)))
+                Text("状态：\(extLight.diagSummary)")
+                    .font(.caption.monospaced())
+                    .foregroundColor(ContentView.sub)
+                Text("iPhone 开热点给安卓副机/车机时，向局域网 UDP 19876 发送高德 60073 JSON 即可零配置显示单/多向读秒。")
+                    .font(.caption2)
+                    .foregroundColor(ContentView.sub)
+            }
+        }
+    }
+
     // MARK: 调试信息
+    private var debugReportText: String {
+        """
+        版本：\(APP_VERSION)
+        圆屏：\(ble.status)
+        已发送 \(ble.sentCountUI) 条，最近：\(ble.lastSent)
+        \(ble.screenStats)
+        导航：\(navi.info)
+        路名：\(navi.uiRoad)
+        \(navi.laneRaw)
+        电子眼：\(navi.camRaw)
+        路口图：\(navi.crossDebug)
+        GPS诊断：\(navi.gpsDebug)
+        LiveActivity：\(NavLiveActivityBridge.diagText)
+        灯态API：\(navi.apiProbe)
+        腾讯读秒：\(tlight.diagSummary)
+        外部读秒：\(extLight.diagSummary)
+        巡航：\(navi.cruiseRaw)
+        \(navi.extraInfo)
+        小地图：\(map.infoText)
+        地图数据累计发送 \(ble.bulkKB) KB
+        天气：\(weather.info)
+        """
+    }
+
     private var debugCard: some View {
         CardView {
-            GlassChip(title: showDebug ? "收起调试信息" : "调试信息", icon: "ladybug", tint: ContentView.cyan) { showDebug.toggle() }
+            HStack(spacing: 10) {
+                GlassChip(title: showDebug ? "收起调试信息" : "调试信息", icon: "ladybug", tint: ContentView.cyan) { showDebug.toggle() }
+                if showDebug {
+                    GlassChip(
+                        title: debugCopied ? "已复制 ✓" : "复制调试信息",
+                        icon: debugCopied ? "checkmark" : "doc.on.doc",
+                        tint: debugCopied ? Color.green : Self.pink
+                    ) {
+                        UIPasteboard.general.string = debugReportText
+                        debugCopied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                            debugCopied = false
+                        }
+                    }
+                }
+            }
             if showDebug {
-                Text("""
-                圆屏：\(ble.status)
-                已发送 \(ble.sentCountUI) 条，最近：\(ble.lastSent)
-                \(ble.screenStats)
-                导航：\(navi.info)
-                路名：\(navi.uiRoad)
-                \(navi.laneRaw)
-                电子眼：\(navi.camRaw)
-                路口图：\(navi.crossDebug)
-                GPS诊断：\(navi.gpsDebug)
-                LiveActivity：\(NavLiveActivityBridge.diagText)
-                灯态API：\(navi.apiProbe)
-                腾讯读秒：\(tlight.diagSummary)
-                巡航：\(navi.cruiseRaw)
-                \(navi.extraInfo)
-                小地图：\(map.infoText)
-                地图数据累计发送 \(ble.bulkKB) KB
-                天气：\(weather.info)
-                """)
+                Text(debugReportText)
                 .font(.caption.monospaced())
                 .foregroundColor(ContentView.sub)
                 .textSelection(.enabled)

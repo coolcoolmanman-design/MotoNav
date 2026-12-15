@@ -84,6 +84,7 @@ struct MotoNavApp: App {
         // 之前只在第一次导航帧（push）时懒启动 → 待机看表盘胎压时 timer 根本不存在。
         WatchNavBridge.shared.start()
         Settings.shared.startDayNight()                 // 夜间配色、亮度按日出日落自动切换（每分钟检查）
+        ExternalLightReceiver.shared.applySettings()    // 0.16.2.209：外部读秒 UDP 19876 / HTTP 轮询
         NaviBridge.shared.attach()
     }
 

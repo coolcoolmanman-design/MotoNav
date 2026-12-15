@@ -72,12 +72,19 @@ final class TencentLightBridge: NSObject, ObservableObject {
     private var rawNavDataCount = 0
     private var rawBriefCount = 0
     private var rawLightCount = 0
+    private var rawRerouteCount = 0
     private var diagStage = "未启动"
+    private var diagGps = "无回调"
+    private var diagLocErr = ""
     private var diagLastLight = "尚无读秒回调"
+    /// 0.16.2.209（方向 B）：外部读秒活跃时间戳（5s 内优先于腾讯原生回调，避免互相覆盖）
+    private var externalAt = Date.distantPast
 
     private func refreshDiag() {
         let keyTag = Settings.shared.tnavKeyInUse.isEmpty ? "未填Key" : "已填Key"
-        diagSummary = "\(keyTag) | \(diagStage) | 进度\(rawNavDataCount)条 读秒回调\(rawLightCount)次 | \(diagLastLight)"
+        let errTag = diagLocErr.isEmpty ? "" : " | 定位错:\(diagLocErr)"
+        let rrTag = rawRerouteCount > 0 ? " 偏航\(rawRerouteCount)" : ""
+        diagSummary = "\(keyTag) | \(diagStage) | 进度\(rawNavDataCount)/简报\(rawBriefCount)\(rrTag) 读秒\(rawLightCount)次 | GPS:\(diagGps)\(errTag) | \(diagLastLight)"
     }
 
     private static let stateNames = ["红", "绿", "黄", "无数据权限", "无权限"]
@@ -143,7 +150,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
 
         let seq = { self.activeSeq += 1; return self.activeSeq }()   // 新会话，作废旧回调（不因上次算路未回而丢弃新路线）
         routeSearching = true
-        rawNavDataCount = 0; rawBriefCount = 0; rawLightCount = 0
+        rawNavDataCount = 0; rawBriefCount = 0; rawLightCount = 0; rawRerouteCount = 0
+        diagGps = "等待"; diagLocErr = ""
         junctionLights = []; light = Light(); lightCoord = nil
         diagStage = "算路中(点串还原)"
         diagLastLight = "等待读秒回调"
@@ -293,6 +301,65 @@ final class TencentLightBridge: NSObject, ObservableObject {
         sim.simulationSpeed = Int32(kmh)
     }
 
+    /// 0.16.2.209（方向 B）：接入外部红绿灯读秒（UDP 19876 / HTTP JSON，兼容高德车机版 60073 多向读秒）
+    /// items 中 state: 0红 1绿 2黄；dir: 1左 2直 3右 0未知
+    func applyExternalLights(_ items: [(state: Int, sec: Int, dir: Int)], clear: Bool) {
+        let now = Date()
+        if clear || items.isEmpty {
+            externalAt = .distantPast
+            light = Light()
+            junctionLights = []
+            lightCoord = nil
+            BleLink.shared.send("#TL,0")
+            onLightChange?()
+            return
+        }
+        externalAt = now
+        let zeroCoord = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+        junctionLights = items.prefix(2).enumerated().map { idx, item in
+            JunctionLight(id: "ext-\(idx)-\(item.dir)", state: item.state, countdown: item.sec, distance: 0, coord: zeroCoord, at: now)
+        }
+        if let first = items.first {
+            light = Light(state: first.state, countdown: first.sec, distance: 0, at: now)
+        }
+        lightCoord = nil
+        pushMultiToRoundScreen(items)
+        onLightChange?()
+    }
+
+    /// 推送多向/单向外部读秒到圆屏（#TLS,1,<n>,<dir>,<st>,<ms>,0,1,3000,...；单灯走 #TL,1,...）
+    private func pushMultiToRoundScreen(_ items: [(state: Int, sec: Int, dir: Int)]) {
+        var rows: [(fwDir: Int, fwStatus: Int, ms: Int)] = []
+        var usedDirs = Set<Int>()
+        for item in items {
+            guard item.state >= 0, item.state <= 2, item.sec > 0 else { continue }
+            let fwStatus: Int = (item.state == 0) ? 1 : (item.state == 1 ? 4 : -1)
+            let fwDir: Int
+            switch item.dir {
+            case 1: fwDir = 1       // 左
+            case 2: fwDir = 4       // 直
+            case 3: fwDir = 2       // 右
+            default:
+                let d = NaviBridge.shared.uiDir
+                fwDir = (d == "L" || d == "SL") ? 1 : ((d == "R" || d == "SR") ? 2 : 4)
+            }
+            if usedDirs.contains(fwDir) { continue }
+            usedDirs.insert(fwDir)
+            rows.append((fwDir, fwStatus, min(item.sec, 999) * 1000))
+            if rows.count >= 4 { break }
+        }
+        if rows.isEmpty {
+            BleLink.shared.send("#TL,0")
+            return
+        }
+        if rows.count == 1, let r = rows.first {
+            BleLink.shared.send("#TL,1,\(r.fwStatus),\(r.ms),\(r.fwDir),0,1,3000")
+            return
+        }
+        let body = rows.map { "\($0.fwDir),\($0.fwStatus),\($0.ms),0,1,3000" }.joined(separator: ",")
+        BleLink.shared.send("#TLS,1,\(rows.count),\(body)")
+    }
+
     /// 同步推送读秒到 ESP32-S3 圆屏（固件 TrafficLightLab 协议：#TL,1,<status>,<ms>,<dir>,0,1,3000）
     private func pushToRoundScreen(state: Int, countdown: Int, clear: Bool = false) {
         if clear || state < 0 || state > 2 || countdown <= 0 {
@@ -394,6 +461,14 @@ extension TencentLightBridge: TNKRideNavDelegate {
                 }
             }
 
+            if Date().timeIntervalSince(self.externalAt) < 5.0 {
+                // 外部读秒正在活跃，不覆盖 UI 与圆屏，仅记录腾讯诊断
+                let rawState = info.state.rawValue
+                self.diagLastLight = "state=\(rawState)(\(Self.stateText(rawState))) sec=\(info.countdown) dist=\(info.distance)m(外部优先)"
+                self.refreshDiag()
+                return
+            }
+
             if let first = self.junctionLights.first {
                 self.light = Light(state: first.state, countdown: first.countdown, distance: first.distance, at: first.at)
                 let fc = first.coord
@@ -455,24 +530,41 @@ extension TencentLightBridge: TNKRideNavDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.rawBriefCount += 1
+            if self.rawBriefCount <= 3 || self.rawBriefCount % 5 == 0 {
+                self.refreshDiag()
+            }
             if self.rawBriefCount <= 3 {
                 NaviDiag.log("tnav: brief#\(self.rawBriefCount) 路口=\(briefInfoData.navigation.distanceToTurn)m 路=\(briefInfoData.navigation.roadName)")
             }
         }
     }
 
-    /// GPS 状态变化（确认定位源是否活跃）
+    /// GPS 状态变化（确认定位源是否活跃，同步写进调试信息）
     func rideNavManager(_ manager: TNKRideNavManager!, gpsStatusDidChange gpsStatus: TNKGpsStatus!) {
-        NaviDiag.log("tnav: gps状态=\(gpsStatus?.description ?? "?")")
+        let desc = gpsStatus?.description ?? "?"
+        DispatchQueue.main.async { [weak self] in
+            self?.diagGps = desc
+            self?.refreshDiag()
+        }
+        NaviDiag.log("tnav: gps状态=\(desc)")
     }
 
     /// 重新算路（模拟车偏航会触发，能反映定位在动）
     func rideNavManager(_ manager: TNKRideNavManager!, didStartRerouting rerouteReason: TNKRerouteReason) {
+        DispatchQueue.main.async { [weak self] in
+            self?.rawRerouteCount += 1
+            self?.refreshDiag()
+        }
         NaviDiag.log("tnav: 偏航重算 reason=\(rerouteReason.rawValue)")
     }
 
     func rideNavManager(_ manager: TNKRideNavManager!, updateLocationFailedWithError error: Error!) {
-        NaviDiag.log("tnav: 定位失败 \(error.localizedDescription)")
+        let msg = error?.localizedDescription ?? "unknown"
+        DispatchQueue.main.async { [weak self] in
+            self?.diagLocErr = msg
+            self?.refreshDiag()
+        }
+        NaviDiag.log("tnav: 定位失败 \(msg)")
     }
 }
 

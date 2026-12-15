@@ -578,6 +578,21 @@ final class Settings: ObservableObject {
     @Published var tnavKey: String { didSet { ud.set(tnavKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_tnav") } }
     var tnavKeyInUse: String { tnavKey.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    /// 0.16.2.209（方向 B）：外部红绿灯读秒接收（局域网 UDP 19876 广播 + 可选 HTTP JSON 轮询）
+    @Published var extLightEnabled: Bool {
+        didSet {
+            ud.set(extLightEnabled, forKey: "ext_light_on")
+            ExternalLightReceiver.shared.applySettings()
+        }
+    }
+    @Published var extLightUrl: String {
+        didSet {
+            ud.set(extLightUrl.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "ext_light_url")
+            ExternalLightReceiver.shared.applySettings()
+        }
+    }
+    var extLightUrlInUse: String { extLightUrl.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     // MARK: - 国外导航（0.16.2.182 新增；国内高德/天地图链路完全不动）
     /// 导航区域：false = 国内（高德/天地图，原逻辑），true = 国外（Apple/Google 成对切换）。
     @Published var overseasNav: Bool {
@@ -622,6 +637,8 @@ final class Settings: ObservableObject {
         amapKey = ud.string(forKey: "key_amap") ?? ""
         tdtKey = ud.string(forKey: "key_tdt") ?? ""
         tnavKey = ud.string(forKey: "key_tnav") ?? ""
+        extLightEnabled = ud.bool(forKey: "ext_light_on")
+        extLightUrl = ud.string(forKey: "ext_light_url") ?? ""
         overseasNav = ud.bool(forKey: "overseas_nav")
         overseasProviderRaw = OverseasProvider(rawValue: ud.integer(forKey: "overseas_provider"))?.rawValue ?? OverseasProvider.apple.rawValue
         googleKey = ud.string(forKey: "key_google") ?? ""

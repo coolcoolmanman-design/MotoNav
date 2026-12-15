@@ -1,0 +1,401 @@
+// ExternalLightReceiver.swift
+// MotoNav
+//
+// 0.16.2.209（方向 B）：外部红绿灯读秒接收器
+//  - 局域网 UDP 广播监听（端口 19876，iPhone 开个人热点给安卓副机/车机时零配置直连）
+//  - 可选 HTTP JSON 轮询（1Hz，支持自建局域网/公网中继 URL）
+//  - 兼容高德车机版 KEY_TYPE=60073 JSON（clearLights / lightsData:[{status,countdown,dir}] / 单灯）
+//  - 收到有效读秒后写入 TencentLightBridge.applyExternalLights，同时驱动 iPhone HUD 与圆屏 #TL/#TLS
+
+import Foundation
+import Network
+
+final class ExternalLightReceiver: ObservableObject {
+    static let shared = ExternalLightReceiver()
+    static let udpPort: UInt16 = 19876
+
+    @Published private(set) var diagSummary = "未开启"
+
+    private let queue = DispatchQueue(label: "motonav.extlight", qos: .utility)
+    private var listener: NWListener?
+    private var activeConns: [ObjectIdentifier: NWConnection] = [:]
+    private var pollTimer: DispatchSourceTimer?
+    private var expireTimer: DispatchSourceTimer?
+    private var pollingInFlight = false
+
+    private var rxCount = 0
+    private var lastRxAt = Date.distantPast
+    private var lastValidLightAt = Date.distantPast
+    private var udpState = "未监听"
+    private var lastSource = ""
+    private var lastDetail = "等待数据"
+    private var currentEnabled = false
+    private var currentUrl = ""
+
+    private lazy var urlSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 2.0
+        cfg.timeoutIntervalForResource = 2.5
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+
+    private init() {}
+
+    /// 按当前 Settings 启停 UDP 监听与 HTTP 轮询（可在主线程随时调用）
+    func applySettings() {
+        let enabled = Settings.shared.extLightEnabled
+        let url = Settings.shared.extLightUrlInUse
+        queue.async { [weak self] in
+            guard let self else { return }
+            let changed = (enabled != self.currentEnabled) || (url != self.currentUrl)
+            self.currentEnabled = enabled
+            self.currentUrl = url
+            if !enabled {
+                self.stopAllLocked()
+                self.publishDiagLocked()
+                return
+            }
+            if changed || self.listener == nil {
+                self.startUdpLocked()
+                self.startHttpPollLocked(urlString: url)
+                self.startExpireTimerLocked()
+            }
+            self.publishDiagLocked()
+        }
+    }
+
+    private func stopAllLocked() {
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel()
+        listener = nil
+        for (_, c) in activeConns { c.cancel() }
+        activeConns.removeAll()
+        pollTimer?.cancel()
+        pollTimer = nil
+        expireTimer?.cancel()
+        expireTimer = nil
+        pollingInFlight = false
+        udpState = "未监听"
+        lastDetail = "已关闭"
+        if lastValidLightAt != .distantPast {
+            lastValidLightAt = .distantPast
+            DispatchQueue.main.async {
+                TencentLightBridge.shared.applyExternalLights([], clear: true)
+            }
+        }
+    }
+
+    // MARK: - UDP 19876 广播监听
+
+    private func startUdpLocked() {
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
+        listener?.cancel()
+        listener = nil
+        for (_, c) in activeConns { c.cancel() }
+        activeConns.removeAll()
+
+        guard let port = NWEndpoint.Port(rawValue: Self.udpPort) else {
+            udpState = "端口无效"
+            return
+        }
+        let params = NWParameters.udp
+        params.allowLocalEndpointReuse = true
+        do {
+            let l = try NWListener(using: params, on: port)
+            l.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    self.udpState = "UDP:\(Self.udpPort)监听中"
+                case .failed(let err):
+                    self.udpState = "UDP失败(\(err.localizedDescription))"
+                case .waiting(let err):
+                    self.udpState = "UDP等待(\(err.localizedDescription))"
+                case .cancelled:
+                    self.udpState = "UDP已停"
+                default:
+                    self.udpState = "UDP启动中"
+                }
+                self.publishDiagLocked()
+            }
+            l.newConnectionHandler = { [weak self] conn in
+                self?.acceptUdpConnectionLocked(conn)
+            }
+            l.start(queue: queue)
+            listener = l
+            udpState = "UDP启动中"
+        } catch {
+            udpState = "UDP创建失败(\(error.localizedDescription))"
+        }
+    }
+
+    private func acceptUdpConnectionLocked(_ conn: NWConnection) {
+        let key = ObjectIdentifier(conn)
+        // 控制并发对端数量，避免旧连接堆积
+        if activeConns.count >= 16, let firstKey = activeConns.keys.first, let old = activeConns.removeValue(forKey: firstKey) {
+            old.cancel()
+        }
+        activeConns[key] = conn
+        conn.stateUpdateHandler = { [weak self] state in
+            if case .failed = state {
+                self?.activeConns.removeValue(forKey: key)
+                conn.cancel()
+            } else if case .cancelled = state {
+                self?.activeConns.removeValue(forKey: key)
+            }
+        }
+        conn.start(queue: queue)
+        receiveNextUdpLocked(conn: conn, key: key)
+    }
+
+    private func receiveNextUdpLocked(conn: NWConnection, key: ObjectIdentifier) {
+        conn.receiveMessage { [weak self] data, _, _, error in
+            guard let self else { return }
+            if let data, !data.isEmpty {
+                self.handlePayloadLocked(data, source: "UDP")
+            }
+            if error != nil || !self.currentEnabled {
+                self.activeConns.removeValue(forKey: key)
+                conn.cancel()
+                return
+            }
+            self.receiveNextUdpLocked(conn: conn, key: key)
+        }
+    }
+
+    // MARK: - 可选 HTTP JSON 1Hz 轮询
+
+    private func startHttpPollLocked(urlString: String) {
+        pollTimer?.cancel()
+        pollTimer = nil
+        pollingInFlight = false
+        guard !urlString.isEmpty, let url = URL(string: urlString) else { return }
+
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 0.5, repeating: 1.0)
+        t.setEventHandler { [weak self] in
+            guard let self, self.currentEnabled, !self.pollingInFlight else { return }
+            self.pollingInFlight = true
+            let task = self.urlSession.dataTask(with: url) { [weak self] data, _, _ in
+                guard let self else { return }
+                self.queue.async {
+                    self.pollingInFlight = false
+                    guard self.currentEnabled else { return }
+                    if let data, !data.isEmpty {
+                        self.handlePayloadLocked(data, source: "HTTP")
+                    }
+                }
+            }
+            task.resume()
+        }
+        t.resume()
+        pollTimer = t
+    }
+
+    /// 超过 5 秒未收到外部读秒时自动清空，避免过时读秒滞留屏幕
+    private func startExpireTimerLocked() {
+        expireTimer?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 2.0, repeating: 1.0)
+        t.setEventHandler { [weak self] in
+            guard let self, self.currentEnabled else { return }
+            if self.lastValidLightAt != .distantPast, Date().timeIntervalSince(self.lastValidLightAt) >= 5.0 {
+                self.lastValidLightAt = .distantPast
+                self.lastDetail = "读秒超时已清"
+                self.publishDiagLocked()
+                DispatchQueue.main.async {
+                    TencentLightBridge.shared.applyExternalLights([], clear: true)
+                }
+            }
+        }
+        t.resume()
+        expireTimer = t
+    }
+
+    // MARK: - 协议解析（兼容高德车机版 60073 JSON / 单灯 JSON）
+
+    private func handlePayloadLocked(_ data: Data, source: String) {
+        guard let rawText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawText.isEmpty else { return }
+
+        rxCount += 1
+        lastRxAt = Date()
+        lastSource = source
+
+        if rawText == "#TL,0" {
+            lastValidLightAt = .distantPast
+            lastDetail = "已清空(#TL,0)"
+            publishDiagLocked()
+            DispatchQueue.main.async {
+                TencentLightBridge.shared.applyExternalLights([], clear: true)
+            }
+            return
+        }
+
+        guard let jsonData = rawText.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: jsonData) else {
+            lastDetail = "非JSON(\(rawText.prefix(24)))"
+            publishDiagLocked()
+            return
+        }
+
+        if let dict = obj as? [String: Any] {
+            let clearFlag = Self.boolVal(dict["clearLights"]) || Self.boolVal(dict["EXTRA_CLEAR_LIGHTS"])
+            if clearFlag {
+                lastValidLightAt = .distantPast
+                lastDetail = "已过路口(clear)"
+                publishDiagLocked()
+                DispatchQueue.main.async {
+                    TencentLightBridge.shared.applyExternalLights([], clear: true)
+                }
+                return
+            }
+
+            var items: [(state: Int, sec: Int, dir: Int)] = []
+            if let arr = Self.extractArray(dict["lightsData"]) ?? Self.extractArray(dict["lights"]) {
+                for el in arr {
+                    if let m = el as? [String: Any], let parsed = Self.parseSingle(m) {
+                        items.append(parsed)
+                    }
+                }
+            } else if let single = Self.parseSingle(dict) {
+                items.append(single)
+            }
+
+            if items.isEmpty {
+                // lightsCount == 0 且无有效项 → 清空
+                if let cnt = Self.intVal(dict["lightsCount"]), cnt == 0 {
+                    lastValidLightAt = .distantPast
+                    lastDetail = "无灯(count=0)"
+                    publishDiagLocked()
+                    DispatchQueue.main.async {
+                        TencentLightBridge.shared.applyExternalLights([], clear: true)
+                    }
+                } else {
+                    lastDetail = "无有效读秒字段"
+                    publishDiagLocked()
+                }
+                return
+            }
+
+            lastValidLightAt = Date()
+            lastDetail = items.map { "\(Self.dirLabel($0.dir)):\(Self.stateLabel($0.state))\($0.sec)s" }.joined(separator: " ")
+            publishDiagLocked()
+            DispatchQueue.main.async {
+                TencentLightBridge.shared.applyExternalLights(items, clear: false)
+            }
+        } else if let arr = obj as? [[String: Any]] {
+            let items = arr.compactMap { Self.parseSingle($0) }
+            if items.isEmpty {
+                lastValidLightAt = .distantPast
+                lastDetail = "空列表"
+                publishDiagLocked()
+                DispatchQueue.main.async {
+                    TencentLightBridge.shared.applyExternalLights([], clear: true)
+                }
+            } else {
+                lastValidLightAt = Date()
+                lastDetail = items.map { "\(Self.dirLabel($0.dir)):\(Self.stateLabel($0.state))\($0.sec)s" }.joined(separator: " ")
+                publishDiagLocked()
+                DispatchQueue.main.async {
+                    TencentLightBridge.shared.applyExternalLights(items, clear: false)
+                }
+            }
+        }
+    }
+
+    private static func extractArray(_ value: Any?) -> [Any]? {
+        if let arr = value as? [Any] { return arr }
+        if let s = value as? String,
+           let d = s.data(using: .utf8),
+           let arr = try? JSONSerialization.jsonObject(with: d) as? [Any] {
+            return arr
+        }
+        return nil
+    }
+
+    private static func parseSingle(_ dict: [String: Any]) -> (state: Int, sec: Int, dir: Int)? {
+        let rawSec = intVal(dict["countdown"]) ?? intVal(dict["sec"]) ?? intVal(dict["redLightCountDownSeconds"])
+        guard let sec = rawSec, sec > 0, sec <= 999 else { return nil }
+        let rawSt = intVal(dict["status"]) ?? intVal(dict["state"]) ?? intVal(dict["trafficLightStatus"]) ?? 0
+        let state: Int
+        switch rawSt {
+        case 0: state = 0       // 红
+        case 1: state = 1       // 绿
+        case 2: state = 2       // 黄
+        case 4: state = 1       // 兼容固件绿灯码
+        case -1: state = 2      // 兼容固件黄灯码
+        default: return nil
+        }
+        let dir = parseDir(dict["dir"] ?? dict["direction"])
+        return (state, sec, dir)
+    }
+
+    /// 归一化方向：1=左 2=直 3=右 0=未知（与高德车机版 60073 对齐）
+    private static func parseDir(_ val: Any?) -> Int {
+        if let n = intVal(val) {
+            switch n {
+            case 1: return 1    // 左转
+            case 2: return 2    // 直行
+            case 3: return 3    // 右转
+            case 4: return 2    // 掉头/直行兜底
+            default: return 0
+            }
+        }
+        if let s = (val as? String)?.uppercased() {
+            if s.hasPrefix("L") || s == "左" { return 1 }
+            if s.hasPrefix("S") || s == "直" { return 2 }
+            if s.hasPrefix("R") || s == "右" { return 3 }
+        }
+        return 0
+    }
+
+    private static func intVal(_ v: Any?) -> Int? {
+        if let i = v as? Int { return i }
+        if let n = v as? NSNumber { return n.intValue }
+        if let s = v as? String { return Int(s) }
+        return nil
+    }
+
+    private static func boolVal(_ v: Any?) -> Bool {
+        if let b = v as? Bool { return b }
+        if let n = v as? NSNumber { return n.boolValue }
+        if let s = (v as? String)?.lowercased() { return s == "true" || s == "1" }
+        return false
+    }
+
+    private static func dirLabel(_ d: Int) -> String {
+        switch d {
+        case 1: return "左"
+        case 2: return "直"
+        case 3: return "右"
+        default: return "灯"
+        }
+    }
+
+    private static func stateLabel(_ s: Int) -> String {
+        switch s {
+        case 0: return "红"
+        case 1: return "绿"
+        case 2: return "黄"
+        default: return "?"
+        }
+    }
+
+    private func publishDiagLocked() {
+        let text: String
+        if !currentEnabled {
+            text = "未开启"
+        } else {
+            let httpTag = currentUrl.isEmpty ? "" : " + HTTP轮询"
+            let srcTag = lastSource.isEmpty ? "" : "(\(lastSource))"
+            text = "\(udpState)\(httpTag) | 收\(rxCount)包\(srcTag) | \(lastDetail)"
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.diagSummary = text
+        }
+    }
+}
