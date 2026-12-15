@@ -234,8 +234,10 @@ object AmapAutoTrafficReceiver {
             singleClock.update(col, sec, now)
             last60073Valid = "星月轨多灯 $summary"
             Wifi3DDebug.logEvent("LIGHT", "houge $summary")
+            relayActiveMultiLights(now)
         } else if (rawStatus == 0 && sec <= 0) {
             cruiseClocks[slot].clear()
+            relayActiveMultiLights(now)
         }
     }
 
@@ -249,6 +251,7 @@ object AmapAutoTrafficReceiver {
 
         if (clearFlag || lightsJson == "[]") {
             clearAllLights()
+            IphoneLightRelay.sendClear()
             last60073Valid = "路口已通过/清空信号灯"
             Wifi3DDebug.logEvent("LIGHT", "60073 clear")
             return
@@ -260,6 +263,7 @@ object AmapAutoTrafficReceiver {
                 val arr = JSONArray(lightsJson)
                 if (arr.length() == 0) {
                     clearAllLights()
+                    IphoneLightRelay.sendClear()
                     return
                 }
                 // 自动探测灯色编码：含 4 或 -1 为 9.5 补丁编码(1红/4绿/-1黄)；含 0 或 2 为社区巡航编码(0红/1绿/2黄)
@@ -311,6 +315,7 @@ object AmapAutoTrafficReceiver {
                     singleClock.update(pc.color, pc.remainingSec(now, true), now)
                     last60073Valid = "多灯(方案$activeScheme) " + logParts.joinToString(" ")
                     Wifi3DDebug.logEvent("LIGHT", "60073 $last60073Valid")
+                    relayActiveMultiLights(now)
                 }
                 return
             } catch (e: Exception) {
@@ -333,6 +338,7 @@ object AmapAutoTrafficReceiver {
             if (rawState == -1 || rawState == 0) {
                 singleClock.clear()
                 navDirClocks.forEach { it.clear() }
+                IphoneLightRelay.sendClear()
             }
             return
         }
@@ -362,6 +368,17 @@ object AmapAutoTrafficReceiver {
         }
         last60073Valid = "单灯 dir=$rawDir status=$rawState -> ${colorTag(resolvedColor)}${sec}s wait=$waitRound"
         Wifi3DDebug.logEvent("LIGHT", "60073 $last60073Valid")
+        IphoneLightRelay.sendSingle(resolvedColor, sec, mappedDir)
+    }
+
+    private fun relayActiveMultiLights(now: Long) {
+        if (!IphoneLightRelay.enabled) return
+        val list = listOf(DIR_LEFT, DIR_STRAIGHT, DIR_RIGHT).mapNotNull { slot ->
+            val c = cruiseClocks[slot]
+            val rem = c.remainingSec(now, true)
+            if (rem > 0 && c.color in 1..3) DirLight(slot, c.color, rem) else null
+        }
+        IphoneLightRelay.sendMulti(list)
     }
 
     private fun mapJsonLightColor(rawStatus: Int, scheme: Int): Int = when (scheme) {
@@ -669,6 +686,7 @@ object AmapAutoTrafficReceiver {
         }
         linkMode = prefs.getInt(KEY_LINK_MODE, LINK_SYNC_NAVI).coerceIn(0, 2)
         colorScheme = prefs.getInt(KEY_COLOR_SCHEME, SCHEME_AUTO).coerceIn(0, 2)
+        IphoneLightRelay.load(appCtx)
         if (registered) return
         registered = true
         val filter = IntentFilter(ACTION_SEND).apply {

@@ -1,3 +1,14 @@
+# MotoNav Android Wi-Fi 3D v36（新增 iPhone UDP 19876 信号灯读秒转发）
+
+## v36 新增功能
+- **转发高德车机版信号灯读秒到 iPhone（UDP 19876）**：
+  - 在「地图 Key → 高德车机版信号灯联动」新增 **「转发读秒到 iPhone（UDP 19876）」** 开关、可选 **iPhone 目标 IP**（留空自动发往 iPhone 热点网关 `172.20.10.1` + 子网广播 + `255.255.255.255`）以及 **「发送一包测试读秒到 iPhone」** 按钮；
+  - 收到高德车机版 `KEY_TYPE=60073`（单灯 / 多向 `lightsData`）、星月轨 `hougeLight` 或过路口清空 `clearLights` 时，自动统一规范化为 iOS `0.16.2.209+` `ExternalLightReceiver` 协议并异步 UDP 转发，驱动 iPhone HUD 与圆屏单/多向并排读秒；
+  - 调试信息面板同步显示 `iPhone读秒转发` 发送计数与最近状态；
+  - **包名（`ANDROID_APP_ID`）与签名证书（`SHA1`）与 v35 完全一致，可直接覆盖安装、高德 Key 无需重新绑定**。
+
+---
+
 # MotoNav Android Wi-Fi 3D v35（修复白天矢量 3D 楼块不显示）
 
 ## v35 修复

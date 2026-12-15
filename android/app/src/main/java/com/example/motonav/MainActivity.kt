@@ -1357,6 +1357,53 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        // v35：将高德车机版读秒实时经 UDP 19876 转发给 iPhone MotoNav（0.16.2.209+）
+        card.addView(divider(top = 10))
+        val relaySub = label("", 12f, SUB)
+        card.addView(settingRow(
+            "转发读秒到 iPhone（UDP 19876）",
+            null,
+            toggle({ IphoneLightRelay.enabled }) { on ->
+                IphoneLightRelay.setEnabled(this, on)
+                relaySub.text = IphoneLightRelay.diagSummary()
+            },
+            relaySub
+        ))
+        val relayIpSub = label("", 12f, SUB)
+        card.addView(settingRow("iPhone 目标 IP（可选）", null, textLink("设置") {
+            val input = android.widget.EditText(this).apply {
+                setText(IphoneLightRelay.targetIp)
+                hint = "留空自动（热点 172.20.10.1 + 局域网广播）"
+                setSingleLine(true)
+                setTextColor(Color.WHITE)
+                setHintTextColor(SUB)
+            }
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("iPhone 局域网 IP（留空则自动）")
+                .setView(input)
+                .setPositiveButton("保存") { _, _ ->
+                    IphoneLightRelay.setTargetIp(this, input.text.toString())
+                    relayIpSub.text = if (IphoneLightRelay.targetIp.isEmpty()) "自动（iPhone 热点 172.20.10.1 + 局域网广播）" else IphoneLightRelay.targetIp
+                    relaySub.text = IphoneLightRelay.diagSummary()
+                }
+                .setNeutralButton("恢复自动") { _, _ ->
+                    IphoneLightRelay.setTargetIp(this, "")
+                    relayIpSub.text = "自动（iPhone 热点 172.20.10.1 + 局域网广播）"
+                    relaySub.text = IphoneLightRelay.diagSummary()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }, relayIpSub))
+        card.addView(textLink("发送一包测试读秒到 iPhone（左红35s · 直绿22s）") {
+            IphoneLightRelay.sendTestPacket()
+            toast("已发送 UDP 19876 测试包，请查看 iPhone 调试信息")
+            card.postDelayed({ relaySub.text = IphoneLightRelay.diagSummary() }, 300)
+        })
+        refreshers += {
+            relaySub.text = IphoneLightRelay.diagSummary()
+            relayIpSub.text = if (IphoneLightRelay.targetIp.isEmpty()) "自动（iPhone 热点 172.20.10.1 + 局域网广播）" else IphoneLightRelay.targetIp
+        }
+
         // v8：直接在「地图 Key」页面展示 3D 投屏 / 路口图 / 高德车机广播调试信息（可一键复制）
         card.addView(divider(top = 12))
         card.addView(subhead("3D 投屏与高德联动调试信息", top = 10))

@@ -87,7 +87,7 @@ object Wifi3DDebug {
         val curMulti = AmapAutoTrafficReceiver.currentMultiLights()
 
         val sb = StringBuilder()
-        sb.append("=== MotoNav 3D v34 调试信息 (${ts()}) ===\n")
+        sb.append("=== MotoNav 3D v36 调试信息 (${ts()}) ===\n")
         sb.append("[Wi-Fi 推流 / 断连]\n")
         sb.append("  BLE：${BleLink.status}\n")
         sb.append("  Wi-Fi：${WifiStreamLink.status} | 已连=${WifiStreamLink.connected} | ${WifiStreamLink.panelSide}px | ${WifiStreamLink.sentFps}fps ${WifiStreamLink.sentKbps}KB/s\n")
@@ -113,6 +113,7 @@ object Wifi3DDebug {
         }
         sb.append("  当前倒计时(${pvLabel})：单灯=${curLight?.let { "色${it.color}/${it.seconds}s" } ?: "无"} | 多灯=${curMulti.size}路\n")
         sb.append("  最近有效60073读秒：${AmapAutoTrafficReceiver.last60073Valid}\n")
+        sb.append("  iPhone读秒转发：${IphoneLightRelay.diagSummary()}\n")
         sb.append("  收到车机广播总数：${amapBroadcastTotal} 条（${keyTypeSamples.size} 种 KEY_TYPE）\n")
         if (keyTypeSamples.isEmpty()) {
             sb.append("  广播类型汇总：（尚未收到任何 AUTONAVI_STANDARD_BROADCAST_SEND）\n")
