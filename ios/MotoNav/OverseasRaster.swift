@@ -54,7 +54,11 @@ enum OverseasRaster {
             }
             guard !shouldCancel() else { throw MapProcessingError.cancelled }
             let packet = encodeSatellite(raw: raw, n: satN, frameId: f.id, x0: sx0, y0: sy0, mmPerPx: satMmPerPx)
-            guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)卫星图编码失败") }
+            // 0.16.2.210：卫星图与国内 SatelliteRaster/TdtRaster.buildSat 一致为 480×480 @ 3500mm/px，
+            // 不能走仅校验 1200×1200 @ 2000/4000mm/px 的 RasterPacket.valid（否则 Google/Apple 必误报失败）
+            guard packet.count >= 49, packet.count <= 480_000 else {
+                throw Fail("\(provider.label)卫星图体积异常（\(packet.count / 1024) KB）")
+            }
             return (packet, provider)
         }
 
