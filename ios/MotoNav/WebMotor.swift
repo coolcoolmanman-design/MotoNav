@@ -403,7 +403,7 @@ final class WebMotorSession: ObservableObject {
         if spdMsg != lastBleSpeed { lastBleSpeed = spdMsg; BleLink.shared.send(spdMsg) }
         if lastBleWeak != "#x,0" { lastBleWeak = "#x,0"; BleLink.shared.send("#x,0") }
         if overseas {
-            osm.push(route: route, progress: progress, fresh: off <= routeTolerance && !rerouting, speed: speed, turnDir: step.dir)
+            osm.push(route: route, progress: progress, fresh: off <= routeTolerance && !rerouting, speed: speed, turnDir: step.dir, turnDist: distance)
         } else {
             WebRouteMetadata.shared.push(route:route,progress:progress,fresh:off<=routeTolerance && !rerouting,speed:speed)
         }

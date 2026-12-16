@@ -2228,55 +2228,134 @@ func hideKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
 
-/// 0.16.2.214：海外目的地 Apple Look Around 实景街景免费预览（iOS 16+，无覆盖自动隐藏，零 Key）
+/// 0.16.2.215：海外目的地实景街景预览（Apple Look Around 优先 + Google Street View Static API 自动兜底）
+/// - 出国插当地卡时优先显示 Apple Look Around 360° 实景（免费免 Key）；
+/// - 国内卡/地区受限或 Apple 无覆盖时，若已填 Google Key，自动走 HTTPS 请求 Google Street View（免费 /metadata 预检 → 拉高清实景图，点击可全屏放大）。
 struct OverseasLookAroundCard: View {
     let lat: Double
     let lng: Double
     let name: String
 
-    var body: some View {
-        if #available(iOS 16.0, *) {
-            OverseasLookAroundCard16(lat: lat, lng: lng, name: name)
-        } else {
-            EmptyView()
-        }
-    }
-}
-
-@available(iOS 16.0, *)
-private struct OverseasLookAroundCard16: View {
-    let lat: Double
-    let lng: Double
-    let name: String
-    @State private var scene: MKLookAroundScene?
+    @State private var appleSceneObj: Any? = nil
+    @State private var googleImage: UIImage? = nil
+    @State private var googleDate: String = ""
+    @State private var statusNote: String = ""
+    @State private var showFullGoogle = false
 
     var body: some View {
-        Group {
-            if let scene {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "binoculars.fill")
-                            .font(.caption2)
-                            .foregroundColor(ContentView.cyan)
-                        Text("目的地实景街景（Apple Look Around）")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(ContentView.sub)
-                        Spacer()
-                    }
-                    LookAroundSceneView(scene: scene)
-                        .frame(height: 118)
+        VStack(alignment: .leading, spacing: 4) {
+            if #available(iOS 16.0, *), let scene = appleSceneObj as? MKLookAroundScene {
+                HStack(spacing: 5) {
+                    Image(systemName: "binoculars.fill").font(.caption2).foregroundColor(ContentView.cyan)
+                    Text("目的地实景街景（Apple Look Around）")
+                        .font(.caption2.weight(.semibold)).foregroundColor(ContentView.sub)
+                    Spacer()
+                }
+                LookAroundSceneView(scene: scene)
+                    .frame(height: 126)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(ContentView.stroke, lineWidth: 1))
+            } else if let img = googleImage {
+                HStack(spacing: 5) {
+                    Image(systemName: "binoculars.fill").font(.caption2).foregroundColor(ContentView.cyan)
+                    Text(googleDate.isEmpty ? "目的地实景街景（Google Street View）" : "目的地实景街景（Google · \(googleDate)）")
+                        .font(.caption2.weight(.semibold)).foregroundColor(ContentView.sub)
+                    Spacer()
+                    Text("点击放大").font(.caption2).foregroundColor(ContentView.cyan)
+                }
+                Button { showFullGoogle = true } label: {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(height: 126)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .stroke(ContentView.stroke, lineWidth: 1))
                 }
+                .buttonStyle(.plain)
+                .sheet(isPresented: $showFullGoogle) {
+                    NavigationView {
+                        ZStack {
+                            Color.black.ignoresSafeArea()
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFit()
+                        }
+                        .navigationTitle(name.isEmpty ? "目的地街景" : name)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("关闭") { showFullGoogle = false }
+                            }
+                        }
+                    }
+                }
+            } else if !statusNote.isEmpty {
+                Text(statusNote)
+                    .font(.caption2)
+                    .foregroundColor(ContentView.sub)
             }
         }
-        .task(id: "\(lat),\(lng)") {
-            scene = nil
-            let coord = CLLocationCoordinate2D(latitude: lat, longitude: lng)
-            let req = MKLookAroundSceneRequest(coordinate: coord)
-            if let s = try? await req.scene {
-                scene = s
+        .task(id: "\(lat),\(lng),\(Settings.shared.googleKeyInUse.prefix(6))") {
+            appleSceneObj = nil
+            googleImage = nil
+            googleDate = ""
+            statusNote = ""
+
+            // 1) 优先尝试 Apple Look Around（iOS 16+）
+            if #available(iOS 16.0, *) {
+                let req = MKLookAroundSceneRequest(coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lng))
+                if let s = try? await req.scene {
+                    appleSceneObj = s
+                    return
+                }
+            }
+
+            // 2) 自动兜底 Google Street View Static API（不受国内 SIM 卡 MapKit 限制）
+            let key = Settings.shared.googleKeyInUse
+            guard !key.isEmpty else {
+                statusNote = "实景街景：Apple 暂无覆盖（填写 Google Key 可启用 Google 街景兜底）"
+                return
+            }
+            let locStr = String(format: "%.6f,%.6f", lat, lng)
+            guard let metaURL = URL(string: "https://maps.googleapis.com/maps/api/streetview/metadata?location=\(locStr)&radius=80&source=outdoor&key=\(key)") else { return }
+            do {
+                var metaReq = URLRequest(url: metaURL)
+                metaReq.timeoutInterval = 10
+                let (metaData, metaResp) = try await URLSession.shared.data(for: metaReq)
+                let metaCode = (metaResp as? HTTPURLResponse)?.statusCode ?? 0
+                guard metaCode == 200,
+                      let j = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any] else {
+                    statusNote = "实景街景：Google 街景请求失败(\(metaCode))"
+                    return
+                }
+                let st = (j["status"] as? String) ?? ""
+                if st == "REQUEST_DENIED" {
+                    statusNote = "实景街景：请在 Google 控制台启用 Street View Static API"
+                    return
+                }
+                guard st == "OK" else {
+                    statusNote = "实景街景：该目的地附近暂无街景覆盖"
+                    return
+                }
+                let dateStr = (j["date"] as? String) ?? ""
+                guard let imgURL = URL(string: "https://maps.googleapis.com/maps/api/streetview?size=640x320&scale=2&fov=95&location=\(locStr)&radius=80&source=outdoor&return_error_code=true&key=\(key)") else { return }
+                var imgReq = URLRequest(url: imgURL)
+                imgReq.timeoutInterval = 12
+                let (imgData, imgResp) = try await URLSession.shared.data(for: imgReq)
+                if (imgResp as? HTTPURLResponse)?.statusCode == 200, let ui = UIImage(data: imgData) {
+                    googleDate = dateStr
+                    googleImage = ui
+                } else {
+                    statusNote = "实景街景：Google 街景图拉取失败"
+                }
+            } catch {
+                if !Task.isCancelled {
+                    statusNote = "实景街景：网络请求超时"
+                }
             }
         }
     }

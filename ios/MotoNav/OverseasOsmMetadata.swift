@@ -103,7 +103,7 @@ final class OverseasOsmMetadata: ObservableObject {
         }
     }
 
-    func push(route: MotorRoute, progress: Double, fresh: Bool, speed: Int, turnDir: String = "S") {
+    func push(route: MotorRoute, progress: Double, fresh: Bool, speed: Int, turnDir: String = "S", turnDist: Int = 9999) {
         guard Settings.shared.overseasNav, routeID == route.id else { return }
         let ok = fresh
 
@@ -145,10 +145,13 @@ final class OverseasOsmMetadata: ObservableObject {
         }
         if limitMsg != lastLimit { lastLimit = limitMsg; BleLink.shared.send(limitMsg) }
 
-        // 4) 0.16.2.214：OSM turn:lanes 映射圆屏 #j 车道条（前方/当前 180m 内有效）
+        // 4) 0.16.2.215：OSM turn:lanes 优先映射圆屏 #j 车道条（前后 240m 内有效）；
+        //    若该路口 OSM 未标 turn:lanes，临近转向 ≤350m 时按转向方向自动合成标准车道引导兜底
         let laneMsg: String
         if ok, let lz = currentLaneZone(at: progress), !lz.lanes.isEmpty {
             laneMsg = Self.encodeLanePacket(lz.lanes, turnDir: turnDir)
+        } else if ok, turnDist > 0, turnDist <= 350, let synth = Self.syntheticLanes(for: turnDir) {
+            laneMsg = synth
         } else {
             laneMsg = "#j"
         }
@@ -169,12 +172,24 @@ final class OverseasOsmMetadata: ObservableObject {
     private func currentLaneZone(at progress: Double) -> LaneZone? {
         guard !laneZones.isEmpty else { return nil }
         var best: LaneZone?
-        var bestDist = 180.0
+        var bestDist = 240.0
         for z in laneZones {
             let d = abs(z.along - progress)
             if d < bestDist { bestDist = d; best = z }
         }
         return best
+    }
+
+    /// 0.16.2.215：OSM 缺失 turn:lanes 标注时，临近路口 ≤350m 按下一转向合成标准车道指引（#j）
+    private static func syntheticLanes(for dir: String) -> String? {
+        switch dir {
+        case "L": return encodeLanePacket([1, 0], turnDir: "L")          // [左(推荐), 直]
+        case "SL": return encodeLanePacket([2, 0], turnDir: "SL")        // [直左(推荐), 直]
+        case "R": return encodeLanePacket([0, 3], turnDir: "R")          // [直, 右(推荐)]
+        case "SR": return encodeLanePacket([0, 4], turnDir: "SR")        // [直, 直右(推荐)]
+        case "U": return encodeLanePacket([5, 0], turnDir: "U")          // [掉头(推荐), 直]
+        default: return nil
+        }
     }
 
     private static func encodeLanePacket(_ lanes: [Int], turnDir: String) -> String {
@@ -258,43 +273,41 @@ final class OverseasOsmMetadata: ObservableObject {
         }
     }
 
-    /// 按路线前 30km 构造紧凑边界框查询（Overpass bbox 速度极快、零节点展开开销）。
+    /// 0.16.2.215：改用 Overpass `around:45,<polyline>` 沿线走廊查询（前 15km 抽样 ~45 点），
+    /// 彻底解决东京/纽约等超高密度城市矩形 bbox 命中数万节点导致 12s 超时、红绿灯与车道数据全空的问题！
     private static func buildOverpassQuery(_ route: MotorRoute) -> String? {
         guard !route.points.isEmpty else { return nil }
         let cum = route.cum
-        var minLat = Double.greatestFiniteMagnitude, maxLat = -Double.greatestFiniteMagnitude
-        var minLng = Double.greatestFiniteMagnitude, maxLng = -Double.greatestFiniteMagnitude
+        var sampled: [MotorPoint] = []
+        var lastAlong = -1000.0
         for (i, p) in route.points.enumerated() {
-            if i > 0 && i < cum.count && cum[i] > 30_000 { break }
-            minLat = min(minLat, p.lat); maxLat = max(maxLat, p.lat)
-            minLng = min(minLng, p.lng); maxLng = max(maxLng, p.lng)
+            let along = (i < cum.count) ? cum[i] : 0
+            if along > 15_000 { break }
+            if sampled.isEmpty || (along - lastAlong) >= 320 || i == route.points.count - 1 {
+                sampled.append(p)
+                lastAlong = along
+                if sampled.count >= 48 { break }
+            }
         }
-        guard minLat.isFinite, maxLat.isFinite else { return nil }
-        // 防止跨城超大框拖慢 Overpass
-        if (maxLat - minLat) > 0.45 || (maxLng - minLng) > 0.45 {
-            let p0 = route.points[0]
-            minLat = p0.lat - 0.12; maxLat = p0.lat + 0.12
-            minLng = p0.lng - 0.12; maxLng = p0.lng + 0.12
-        }
-        let pad = 0.0025
-        let bbox = String(format: "%.5f,%.5f,%.5f,%.5f", minLat - pad, minLng - pad, maxLat + pad, maxLng + pad)
+        guard !sampled.isEmpty else { return nil }
+        let aroundPts = sampled.map { String(format: "%.5f,%.5f", $0.lat, $0.lng) }.joined(separator: ",")
+        let corr = "around:45,\(aroundPts)"
+        let fuelCorr = "around:110,\(aroundPts)"
         return """
-        [out:json][timeout:12];
+        [out:json][timeout:15];
         (
-          node["highway"="traffic_signals"](\(bbox));
-          node["highway"="speed_camera"](\(bbox));
-          node["enforcement"="traffic_signals"](\(bbox));
-          node["barrier"="toll_booth"](\(bbox));
-          node["railway"="level_crossing"](\(bbox));
-          node["hazard"](\(bbox));
-          node["amenity"="fuel"](\(bbox));
-          way["amenity"="fuel"](\(bbox));
-          node["amenity"="school"](\(bbox));
-          way["amenity"="school"](\(bbox));
-          way["maxspeed"](\(bbox));
-          way["turn:lanes"](\(bbox));
-          way["turn:lanes:forward"](\(bbox));
-          way["surface"~"^(gravel|dirt|unpaved|sand|mud|compacted)$"](\(bbox));
+          node["highway"="traffic_signals"](\(corr));
+          node["highway"="speed_camera"](\(corr));
+          node["enforcement"="traffic_signals"](\(corr));
+          node["barrier"="toll_booth"](\(corr));
+          node["railway"="level_crossing"](\(corr));
+          node["hazard"](\(corr));
+          node["amenity"="fuel"](\(fuelCorr));
+          node["amenity"="school"](\(corr));
+          way["maxspeed"](\(corr));
+          way["turn:lanes"](\(corr));
+          way["turn:lanes:forward"](\(corr));
+          way["surface"~"^(gravel|dirt|unpaved|sand|mud|compacted)$"](\(corr));
         );
         out body center;
         """

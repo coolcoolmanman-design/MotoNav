@@ -220,6 +220,7 @@ enum OverseasRouteQuery {
             "destination": wp(request.end),
             "travelMode": travelMode,
             "routingPreference": "TRAFFIC_AWARE",
+            "extraComputations": ["TRAFFIC_ON_POLYLINE", "TOLLS"],
             "computeAlternativeRoutes": true,
             "languageCode": "zh-CN",
             "units": "METRIC",
