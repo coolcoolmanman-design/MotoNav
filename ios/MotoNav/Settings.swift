@@ -577,6 +577,18 @@ final class Settings: ObservableObject {
     /// 腾讯位置服务 key（红绿灯读秒用，TencentNavKit 骑行静默导航；Key 设置填写，只存本机）
     @Published var tnavKey: String { didSet { ud.set(tnavKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_tnav") } }
     var tnavKeyInUse: String { tnavKey.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// 0.16.2.211：腾讯红绿灯读秒总开关（关闭后国内导航 100% 纯高德单定位源，零第二定位引擎干扰）
+    @Published var tencentLightEnabled: Bool {
+        didSet {
+            ud.set(tencentLightEnabled, forKey: "tencent_light_on")
+            if !tencentLightEnabled { TencentLightBridge.shared.stopRoute() }
+        }
+    }
+    /// 0.16.2.212：国内导航引擎：0 = 高德驾车（默认，电子眼+车道+路口图全齐），1 = 腾讯电摩全套（单引擎走地面主辅路 + 原生红绿灯读秒）
+    @Published var domesticNavSource: Int {
+        didSet { ud.set(domesticNavSource, forKey: "domestic_nav_src") }
+    }
+    var useTencentDomestic: Bool { !overseasNav && domesticNavSource == 1 }
 
     /// 0.16.2.209（方向 B）：外部红绿灯读秒接收（局域网 UDP 19876 广播 + 可选 HTTP JSON 轮询）
     @Published var extLightEnabled: Bool {
@@ -637,6 +649,14 @@ final class Settings: ObservableObject {
         amapKey = ud.string(forKey: "key_amap") ?? ""
         tdtKey = ud.string(forKey: "key_tdt") ?? ""
         tnavKey = ud.string(forKey: "key_tnav") ?? ""
+        // 0.16.2.213：实测高德驾车与腾讯静默读秒并发会抢占 CoreLocation 导致高德掉回网络定位；
+        // 默认关闭高德模式下的腾讯静默读秒（老版本一次性迁移为关闭，用户仍可在设置里手动重开对照）。
+        if !ud.bool(forKey: "tencent_light_off_v213") {
+            ud.set(false, forKey: "tencent_light_on")
+            ud.set(true, forKey: "tencent_light_off_v213")
+        }
+        tencentLightEnabled = ud.object(forKey: "tencent_light_on") as? Bool ?? false
+        domesticNavSource = ud.integer(forKey: "domestic_nav_src")
         extLightEnabled = ud.bool(forKey: "ext_light_on")
         extLightUrl = ud.string(forKey: "ext_light_url") ?? ""
         overseasNav = ud.bool(forKey: "overseas_nav")

@@ -378,6 +378,30 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     private var lastFixAt = Date.distantPast
     private var preciseRequested = false
     private var bgActivitySession: Any?    // iOS 17+ CLBackgroundActivitySession，防止锁屏/灵动岛期间系统降频 GNSS
+    private var suspendedForAmap = false   // 0.16.2.211：国内高德真实导航期间彻底暂停本机第二个 CLLocationManager，完全交由高德 SDK 独占定位
+
+    /// 0.16.2.211：国内高德真实导航期间挂起 LocationService，避免多 CLLocationManager 争抢 GNSS 硬件；退出导航后恢复。
+    func suspendForAmapNavi(_ suspend: Bool) {
+        suspendedForAmap = suspend
+        if suspend {
+            preciseRequested = false
+            lm.stopUpdatingLocation()
+            lm.allowsBackgroundLocationUpdates = false
+            lm.showsBackgroundLocationIndicator = false
+            if #available(iOS 17.0, *) {
+                (bgActivitySession as? CLBackgroundActivitySession)?.invalidate()
+                bgActivitySession = nil
+            }
+            refreshBackgroundPermissionWarning()
+        } else {
+            lm.desiredAccuracy = kCLLocationAccuracyBest
+            lm.distanceFilter = kCLDistanceFilterNone
+            lm.pausesLocationUpdatesAutomatically = true
+            lm.allowsBackgroundLocationUpdates = false
+            lm.showsBackgroundLocationIndicator = false
+            lm.startUpdatingLocation()
+        }
+    }
 
     /// 硬件多普勒车速可用时才采用；精度过差（>6m/s）时才拒绝，未知(-1)但速度有效仍放行。
     static func hasValidDopplerSpeed(_ c: CLLocation) -> Bool {
@@ -507,15 +531,13 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard !suspendedForAmap else { return }
         location = locations.last
         if let l = locations.last {
             updateDerivedSpeed(l)
-            NaviBridge.shared.feedExternalLocation(l)   // WGS-84 → AMap；仅真实导航、每个定位帧
             RideRecorder.shared.fix(l); WebMotorSession.shared.onFix(l)
             if NaviBridge.shared.cruising {
                 NaviBridge.shared.onCruiseLocation(l)
-            } else if NaviBridge.shared.navigating && !NaviBridge.shared.emulating {
-                NaviBridge.shared.onPhoneNavLocation(l)
             }
         }
     }

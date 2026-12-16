@@ -72,7 +72,10 @@ final class TencentLightBridge: NSObject, ObservableObject {
     private var rawNavDataCount = 0
     private var rawBriefCount = 0
     private var rawLightCount = 0
+    private var rawLocCount = 0
     private var rawRerouteCount = 0
+    private var rawRerouteOk = 0
+    private var rawRerouteFail = 0
     private var diagStage = "未启动"
     private var diagGps = "无回调"
     private var diagLocErr = ""
@@ -83,8 +86,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
     private func refreshDiag() {
         let keyTag = Settings.shared.tnavKeyInUse.isEmpty ? "未填Key" : "已填Key"
         let errTag = diagLocErr.isEmpty ? "" : " | 定位错:\(diagLocErr)"
-        let rrTag = rawRerouteCount > 0 ? " 偏航\(rawRerouteCount)" : ""
-        diagSummary = "\(keyTag) | \(diagStage) | 进度\(rawNavDataCount)/简报\(rawBriefCount)\(rrTag) 读秒\(rawLightCount)次 | GPS:\(diagGps)\(errTag) | \(diagLastLight)"
+        let rrTag = rawRerouteCount > 0 ? " 偏航\(rawRerouteCount)(成\(rawRerouteOk)/败\(rawRerouteFail))" : ""
+        diagSummary = "\(keyTag) | \(diagStage) | 定位\(rawLocCount) 进度\(rawNavDataCount)/简报\(rawBriefCount)\(rrTag) 读秒\(rawLightCount)次 | GPS:\(diagGps)\(errTag) | \(diagLastLight)"
     }
 
     private static let stateNames = ["红", "绿", "黄", "无数据权限", "无权限"]
@@ -133,6 +136,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
         sv.key = key
         let mgr = TNKRideNavManager.sharedInstance()
         mgr.register(self)
+        let uiSel = NSSelectorFromString("registerUIDelegate:")
+        if mgr.responds(to: uiSel) { _ = mgr.perform(uiSel, with: self) }
         mgr.vehicleType = TNKRideVehicleType(rawValue: 2)   // 2 = 电动自行车档（eBike）              // 电动自行车档位，速度画像最接近摩托
         activated = true
         let bid = Bundle.main.bundleIdentifier ?? "?"
@@ -150,7 +155,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
 
         let seq = { self.activeSeq += 1; return self.activeSeq }()   // 新会话，作废旧回调（不因上次算路未回而丢弃新路线）
         routeSearching = true
-        rawNavDataCount = 0; rawBriefCount = 0; rawLightCount = 0; rawRerouteCount = 0
+        rawNavDataCount = 0; rawBriefCount = 0; rawLightCount = 0
+        rawLocCount = 0; rawRerouteCount = 0; rawRerouteOk = 0; rawRerouteFail = 0
         diagGps = "等待"; diagLocErr = ""
         junctionLights = []; light = Light(); lightCoord = nil
         diagStage = "算路中(点串还原)"
@@ -279,7 +285,10 @@ final class TencentLightBridge: NSObject, ObservableObject {
     func resetActivation() {
         stopRoute()
         if activated {
-            TNKRideNavManager.sharedInstance().unregisterAllNavDelegates()
+            let mgr = TNKRideNavManager.sharedInstance()
+            mgr.unregisterAllNavDelegates()
+            let unUiSel = NSSelectorFromString("unregisterAllUIDelegates")
+            if mgr.responds(to: unUiSel) { _ = mgr.perform(unUiSel) }
         }
         activated = false
         NaviDiag.log("tnav: key 已更换，等待重新激活")
@@ -549,6 +558,17 @@ extension TencentLightBridge: TNKRideNavDelegate {
         NaviDiag.log("tnav: gps状态=\(desc)")
     }
 
+    /// 导航定位更新回调（确认腾讯定位引擎是否收到位置更新）
+    func rideNavManager(_ manager: TNKRideNavManager!, didUpdate location: TNKLocation!) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.rawLocCount += 1
+            if self.rawLocCount <= 3 || self.rawLocCount % 10 == 0 {
+                self.refreshDiag()
+            }
+        }
+    }
+
     /// 重新算路（模拟车偏航会触发，能反映定位在动）
     func rideNavManager(_ manager: TNKRideNavManager!, didStartRerouting rerouteReason: TNKRerouteReason) {
         DispatchQueue.main.async { [weak self] in
@@ -556,6 +576,22 @@ extension TencentLightBridge: TNKRideNavDelegate {
             self?.refreshDiag()
         }
         NaviDiag.log("tnav: 偏航重算 reason=\(rerouteReason.rawValue)")
+    }
+
+    func rideNavManager(_ manager: TNKRideNavManager!, rerouteDidSuccess rerouteresult: TNKRideRerouteResult!) {
+        DispatchQueue.main.async { [weak self] in
+            self?.rawRerouteOk += 1
+            self?.refreshDiag()
+        }
+        NaviDiag.log("tnav: 偏航重算成功")
+    }
+
+    func rideNavManager(_ manager: TNKRideNavManager!, rerouteDidFail rerouteresult: TNKRideRerouteResult!) {
+        DispatchQueue.main.async { [weak self] in
+            self?.rawRerouteFail += 1
+            self?.refreshDiag()
+        }
+        NaviDiag.log("tnav: 偏航重算失败")
     }
 
     func rideNavManager(_ manager: TNKRideNavManager!, updateLocationFailedWithError error: Error!) {

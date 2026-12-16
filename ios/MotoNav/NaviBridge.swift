@@ -439,27 +439,29 @@ final class NaviBridge: NSObject, ObservableObject {
         emulating = emulate; emuPaused = false
         // 轨迹 Tab：模拟导航全程禁止写入行程
         RideRecorder.shared.setRecordingEnabled(!emulate)
-        // 0.16.2.206：回归高德 iOS SDK 官方标准模式——关闭外部定位源（enableExternalLocation = false），
-        // 交由 AMapNaviDriveManager 内置 CoreLocation + 陀螺仪惯导 + 道路吸附引擎自主定位，
-        // 避免向高德塞入 course=-1 / speed=0 / 39m 混合点导致「GPS 信号弱」、8s 无 mnLocation 帧与 895m 漂移。
+        // 0.16.2.211：彻底抛弃所有自定义 GPS 接管/外部定位补丁，100% 按高德 iOS SDK 官方标准模式运行：
+        // 1) enableExternalLocation = false，完全使用 AMapNaviDriveManager 内置定位 + 惯导 + 道路吸附；
+        // 2) 真实导航期间挂起 App 自建的 LocationService（第二个 CLLocationManager），避免多实例争抢 GNSS。
         manager.enableExternalLocation = false
+        if !emulate { LocationService.shared.suspendForAmapNavi(true) }
         if emulate { emuSpeed = 60; manager.setEmulatorNaviSpeed(Int32(emuSpeed)) }
         let ok = emulate ? manager.startEmulatorNavi() : manager.startGPSNavi()
         if ok && arrival.acceptsGuidance(token) {
-            if !emulate { RideRecorder.shared.start("导航"); LocationService.shared.setPrecise(true) }
+            if !emulate { RideRecorder.shared.start("导航") }
             info = emulate ? "模拟导航中" : "导航中"
             tick?.invalidate()
             tick = Timer.scheduledTimer(withTimeInterval: NaviBridge.TICK, repeats: true) { [weak self] _ in
                 guard let self = self, self.arrival.acceptsGuidance(token) else { return }
                 self.onTick()
             }
-            // 腾讯红绿灯读秒：拿选中的高德路线坐标串做「点串还原」，静默开一个骑行会话
-            // （模拟导航也跑：腾讯侧用自带的沿路线模拟器对齐，全链路可实测）
-            if let o = routeOptions.first(where: { $0.id == selectedRouteID }) {
+            // 腾讯红绿灯读秒：受设置页「腾讯红绿灯读秒」开关控制（关闭时可彻底隔离为 100% 纯高德单定位源）
+            if Settings.shared.tencentLightEnabled,
+               let o = routeOptions.first(where: { $0.id == selectedRouteID }) {
                 let coords = o.coords.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
                 TencentLightBridge.shared.beginRoute(coords: coords, emulate: emulate)
             }
         } else if !ok && arrival.acceptsGuidance(token) {
+            if !emulate { LocationService.shared.suspendForAmapNavi(false) }
             finish("C", "导航没能开始")
         }
     }
@@ -499,7 +501,7 @@ final class NaviBridge: NSObject, ObservableObject {
         } else { arrival.cancel(token) }
         RideRecorder.shared.finish()
         RideRecorder.shared.setRecordingEnabled(true)
-        LocationService.shared.setPrecise(false)
+        LocationService.shared.suspendForAmapNavi(false)
         MapFeeder.shared.onNaviEnd()
         if wasEmulating {
             // 0.16.2.164：模拟导航结束立即清除模拟坐标与圆屏模拟位姿，恢复手机真实 GPS 定位
@@ -1362,7 +1364,9 @@ extension NaviBridge {
                     if !wasEmpty {
                         // 0.16.2.193：偏航重算换了新路线，同步让腾讯读秒切到新路线
                         let cl = coords.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
-                        TencentLightBridge.shared.beginRoute(coords: cl, emulate: emulating)
+                        if Settings.shared.tencentLightEnabled {
+                            TencentLightBridge.shared.beginRoute(coords: cl, emulate: emulating)
+                        }
                     }
                 }
             }
@@ -1419,76 +1423,42 @@ extension NaviBridge {
     // 位置和车速 → 圆屏车速、小地图位置
     @objc(driveManager:updateNaviLocation:)
     func mnLocation(_ m: AMapNaviDriveManager, location l: AMapNaviLocation?) {
-        // GPS 诊断：守卫挂掉说明回调链死了（定位不动/车速 0 的第一现场），必须留证据。
         guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else {
-            gpsLog("❌丢帧 state=\(arrival.state) gen=\(arrival.generation) cruising=\(cruising) 有帧=\(l != nil) " + LocationService.shared.debugStatus)
+            gpsLog("❌丢帧 state=\(arrival.state) gen=\(arrival.generation) cruising=\(cruising) 有帧=\(l != nil)")
             return
         }
-        // 车速取手机 GPS（含位移推速）；两者皆无效时再用高德坐标位移兜底，确保行驶中不卡 0。
-        // AMap speed < 0 = invalid，不能像 max(0, -1) 那样伪装成真实 0 km/h。
-        let naviKmh = l.speed >= 0 ? max(0, l.speed) : nil
-        var naviDerived: Int? = nil
-        if let c = l.coordinate {
-            let now = Date()
-            if let prev = lastNaviPos {
-                let dt = now.timeIntervalSince(prev.at)
-                if dt >= 0.7 && dt <= 12.0 {
-                    let d = Self.distM(prev.lat, prev.lng, Double(c.latitude), Double(c.longitude))
-                    naviDerived = d >= 1.5 ? min(300, Int((d / dt * 3.6).rounded())) : 0
-                    lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
-                } else if dt > 12.0 {
-                    // 断流太久：重置锚点；dt < 0.7s 时保留旧锚点，避免 2Hz 回调把锚点无限重置成 nil！
-                    lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
-                    naviDerived = nil
-                }
-            } else {
-                lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
-            }
-        }
-        // 0.16.2.206：已回归高德内置导航定位+惯导融合，优先取硬件多普勒或高德有效融合车速（>0），
-        // 其次按剩余里程差分 → 高德位移推速 → 手机位移推速 → 高德原值兜底。
-        let kmh: Int
-        if emulating {
-            kmh = naviKmh ?? 0
-        } else {
-            let a = Self.phoneRawGpsKmh()
-            let naviPos = (naviKmh ?? 0) > 0 ? naviKmh : nil
-            let infoDerived = naviInfoDerivedSpeedKmh()
-            let b = naviDerived
-            let c2 = Self.phoneDerivedGpsKmh()
-            if let v = a ?? naviPos ?? infoDerived ?? b ?? c2 ?? naviKmh {
-                kmh = v
-            } else {
-                kmh = 0                         // protocol has no unknown; fail safe, not speed=-1→0 conversion
-            }
-        }
+        // 0.16.2.211：100% 纯高德 iOS SDK 原生 AMapNaviLocation（速度单位 km/h、道路吸附坐标、融合航向）
+        let kmh = max(0, l.speed)
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
-        // .200：heading 门槛不再和车速绑定。车速为 0（等红灯/多普勒失效）时高德 heading 依然可信，
-        // 旧写法要求 kmh>=3 才采纳，导致低速时朝向僵死在旧值，圆屏地图「定位不准」的观感由此而来。
         let headingUsable = l.heading >= 0
         if headingUsable {
             lastGoodHeading = l.heading
             cruiseHeading = l.heading
         }
-        let effHeading = headingUsable ? l.heading : (lastGoodHeading ?? l.heading)
+        let effHeading = headingUsable ? l.heading : (lastGoodHeading ?? 0)
         let coord = l.coordinate.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "nil"
-        // .160 坐标交叉校验：手机 WGS-84 转 GCJ-02 后与高德导航坐标对比，
-        // 偏差 >200m 说明其中一路定位源在漂（正常应 <50m）。
-        var cross = "高德↔手机=无手机坐标"
-        if let pc = LocationService.shared.location, let nc = l.coordinate {
-            let g = MapGeo.wgsToGcj(pc.coordinate.latitude, pc.coordinate.longitude)
-            let delta = Self.distM(Double(nc.latitude), Double(nc.longitude), g.lat, g.lng)
-            cross = String(format: "高德↔手机=%.0fm", delta)
-        }
-        gpsLog("naviSpd=\(naviKmh ?? -1) phoneSpd=\(kmh) 坐标=\(coord) heading=\(Int(effHeading)) \(cross) | " + LocationService.shared.debugStatus)
+        let matchTag = l.isMatchNaviPath ? "道路" : "偏离"
+        let netTag = l.isNetworkNavi ? "网络" : "卫星"
+        gpsLog("高德原生 spd=\(l.speed)km/h hdg=\(Int(effHeading)) acc=\(Int(l.accuracy))m \(matchTag)/\(netTag) sig=\(m.gpsSignalStrength.rawValue) 坐标=\(coord)")
         lastLocAt = Date()
         if let c = l.coordinate {
             myLat = Double(c.latitude); myLng = Double(c.longitude)
-            phoneTrackPos = (myLat, myLng)
-            if let p = tripPosition { let d = Self.distM(p.lat,p.lng,myLat,myLng); if d < 300 { tripMeters += d } }
-            tripPosition = (myLat,myLng); tripMaxKmh = max(tripMaxKmh,kmh)
+            if let p = tripPosition { let d = Self.distM(p.lat, p.lng, myLat, myLng); if d < 300 { tripMeters += d } }
+            tripPosition = (myLat, myLng); tripMaxKmh = max(tripMaxKmh, kmh)
+            if !emulating {
+                let recLoc = CLLocation(
+                    coordinate: CLLocationCoordinate2D(latitude: myLat, longitude: myLng),
+                    altitude: l.altitude,
+                    horizontalAccuracy: max(1, l.accuracy),
+                    verticalAccuracy: -1,
+                    course: effHeading,
+                    speed: Double(kmh) / 3.6,
+                    timestamp: l.timestamp ?? Date()
+                )
+                RideRecorder.shared.fix(recLoc)
+            }
             ShareGuide.shared.onLocation(myLat, myLng)
             MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: effHeading, kmh: kmh)
         }

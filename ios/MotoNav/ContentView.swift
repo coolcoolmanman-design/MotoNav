@@ -21,6 +21,7 @@ struct ContentView: View {
     @ObservedObject var weather = Weather.shared
     @ObservedObject var map = MapFeeder.shared
     @ObservedObject var tlight = TencentLightBridge.shared
+    @ObservedObject var tencentRide = TencentRideSession.shared
     @ObservedObject var extLight = ExternalLightReceiver.shared
     @ObservedObject var history = History.shared
     @ObservedObject var favorites = Favorites.shared
@@ -40,6 +41,7 @@ struct ContentView: View {
     @State private var query = ""
     @State private var dest: SearchService.Place?
     @State private var showNavi = false
+    @State private var showTencentNavi = false
     @State private var showDebug = false
     @State private var debugCopied = false
     @State private var showKeys = false                 // iOS v0.7 填写地图 Key 页面
@@ -99,6 +101,7 @@ struct ContentView: View {
             .fullScreenCover(isPresented: $showWebMotor) { WebMotorView(mode:independentMode) }
             .sheet(isPresented: $showRides) { NavigationView { RideHistoryView() }.navigationViewStyle(.stack) }
             .fullScreenCover(isPresented: $showNavi) { NaviScreen() }
+            .fullScreenCover(isPresented: $showTencentNavi) { TencentRideNaviScreen { showTencentNavi = false } }
             .sheet(isPresented: $showKeys) { KeySetupView() }
             .overlay(alignment: .top) {
                 LowBatteryBanner()
@@ -647,6 +650,8 @@ struct ContentView: View {
                         .font(.footnote).foregroundColor(AppTheme.text)
                 }
                 GlassChip(title: "回到导航画面", icon: "arrow.triangle.turn.up.right.circle", tint: ContentView.pink, compact: true) { showNavi = true }
+            } else if tencentRide.navigating {
+                GlassChip(title: "回到腾讯电摩导航", icon: "arrow.triangle.turn.up.right.circle", tint: ContentView.pink, compact: true) { showTencentNavi = true }
             }
             Text("小地图：\(map.shortStatus) · 高德 · \(Settings.themeName(settings.theme))")
                 .font(.caption).foregroundColor(ContentView.sub)
@@ -990,36 +995,67 @@ struct ContentView: View {
                             .font(.caption2).foregroundColor(Color.orange)
                     }
                 }
-                Toggle("不走高速", isOn: $settings.avoidHighway)
-                    .foregroundColor(AppTheme.text).tint(ContentView.pink)
-                    .onChange(of: settings.avoidHighway) { _ in navi.replan() }
-                if navi.calculating || navi.routeOptions.isEmpty {
-                    Text(navi.calculating ? "正在规划路线…" : navi.info).font(.footnote).foregroundColor(ContentView.sub)
-                }
-                if navi.planFailed && !navi.calculating {   // iOS v0.6 规划失败 / 超时
-                    GlassChip(title: "重新规划", icon: "arrow.clockwise", tint: ContentView.cyan) { navi.replan() }
-                }
-                if !navi.routeOptions.isEmpty {
-                    RouteMapView(routes: navi.routeOptions, selected: navi.selectedRouteID,
-                                 ghost: navi.shareRoute?.pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) } ?? [],
-                                 dest: navi.destCoord,
-                                 vias: navi.vias.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) },
-                                 night: settings.paletteNight)
-                        .frame(height: 230)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                    HStack(spacing: 8) {
-                        ForEach(navi.routeOptions) { o in
-                            RouteCard(option: o, selected: o.id == navi.selectedRouteID)
-                                .onTapGesture { navi.select(routeID: o.id) }
+                if settings.useTencentDomestic {
+                    if tencentRide.calculating || tencentRide.routeOptions.isEmpty {
+                        Text(tencentRide.calculating ? "腾讯电摩正在规划路线…" : tencentRide.info)
+                            .font(.footnote).foregroundColor(ContentView.sub)
+                    }
+                    if tencentRide.planFailed && !tencentRide.calculating {
+                        GlassChip(title: "重新规划", icon: "arrow.clockwise", tint: ContentView.cyan) { tencentRide.replan() }
+                    }
+                    if !tencentRide.routeOptions.isEmpty {
+                        RouteMapView(routes: tencentRide.routeOptions, selected: tencentRide.selectedRouteID,
+                                     ghost: [], dest: tencentRide.destCoord, vias: [],
+                                     night: settings.paletteNight)
+                            .frame(height: 230)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        HStack(spacing: 8) {
+                            ForEach(tencentRide.routeOptions) { o in
+                                RouteCard(option: o, selected: o.id == tencentRide.selectedRouteID)
+                                    .onTapGesture { tencentRide.select(routeID: o.id) }
+                            }
                         }
                     }
-                }
-                HStack(spacing: 12) {
-                    GlassButton(title: "开始导航", icon: "location.fill", style: .prominent, tint: ContentView.pink, enabled: navi.routeReady) {
-                        navi.start(emulate: false); showNavi = true
+                    HStack(spacing: 12) {
+                        GlassButton(title: "开始导航", icon: "location.fill", style: .prominent, tint: ContentView.pink, enabled: tencentRide.routeReady) {
+                            tencentRide.start(emulate: false); showTencentNavi = true
+                        }
+                        GlassButton(title: "模拟导航", icon: "play.fill", style: .tinted, tint: AppTheme.accent, enabled: tencentRide.routeReady) {
+                            tencentRide.start(emulate: true); showTencentNavi = true
+                        }
                     }
-                    GlassButton(title: "模拟导航", icon: "play.fill", style: .tinted, tint: AppTheme.accent, enabled: navi.routeReady) {
-                        navi.start(emulate: true); showNavi = true
+                } else {
+                    Toggle("不走高速", isOn: $settings.avoidHighway)
+                        .foregroundColor(AppTheme.text).tint(ContentView.pink)
+                        .onChange(of: settings.avoidHighway) { _ in navi.replan() }
+                    if navi.calculating || navi.routeOptions.isEmpty {
+                        Text(navi.calculating ? "正在规划路线…" : navi.info).font(.footnote).foregroundColor(ContentView.sub)
+                    }
+                    if navi.planFailed && !navi.calculating {   // iOS v0.6 规划失败 / 超时
+                        GlassChip(title: "重新规划", icon: "arrow.clockwise", tint: ContentView.cyan) { navi.replan() }
+                    }
+                    if !navi.routeOptions.isEmpty {
+                        RouteMapView(routes: navi.routeOptions, selected: navi.selectedRouteID,
+                                     ghost: navi.shareRoute?.pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) } ?? [],
+                                     dest: navi.destCoord,
+                                     vias: navi.vias.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) },
+                                     night: settings.paletteNight)
+                            .frame(height: 230)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        HStack(spacing: 8) {
+                            ForEach(navi.routeOptions) { o in
+                                RouteCard(option: o, selected: o.id == navi.selectedRouteID)
+                                    .onTapGesture { navi.select(routeID: o.id) }
+                            }
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        GlassButton(title: "开始导航", icon: "location.fill", style: .prominent, tint: ContentView.pink, enabled: navi.routeReady) {
+                            navi.start(emulate: false); showNavi = true
+                        }
+                        GlassButton(title: "模拟导航", icon: "play.fill", style: .tinted, tint: AppTheme.accent, enabled: navi.routeReady) {
+                            navi.start(emulate: true); showNavi = true
+                        }
                     }
                 }
             }
@@ -1094,6 +1130,11 @@ struct ContentView: View {
         query = p.name                                  // 只改文字，不会再触发搜索
         shareStatus = ""
         History.shared.add(p)
+        if settings.useTencentDomestic {
+            if settings.tnavKeyInUse.isEmpty { hideKeyboard(); showKeys = true; return }
+            tencentRide.plan(toLat: p.lat, lng: p.lng)
+            return
+        }
         if needAmapKey() { return }
         navi.plan(toLat: p.lat, lng: p.lng)
     }
@@ -1607,6 +1648,18 @@ struct ContentView: View {
                  ? "国外：Apple 免 Key；Google 需在 Key 设置填 Google Maps API Key。规划路线时前台预取沿线底图，切后台靠缓存继续供图。"
                  : "国内：高德 SDK 导航 + 高德/天地图底图，保持原有行为。")
                 .font(.caption2).foregroundColor(ContentView.sub)
+            if !settings.overseasNav {
+                Text("国内导航引擎").foregroundColor(AppTheme.text)
+                Picker("国内导航引擎", selection: $settings.domesticNavSource) {
+                    Text("高德驾车").tag(0)
+                    Text("腾讯电摩").tag(1)
+                }
+                .pickerStyle(.segmented)
+                Text(settings.domesticNavSource == 1
+                     ? "腾讯电摩全套：单引擎走地面主辅路，原生支持临近 2 路口红绿灯读秒（无电子眼/车道/路口图）；需在 Key 设置填腾讯 Key。"
+                     : "高德驾车：100% 原生高德定位与车速，电子眼、车道线、实景路口图全齐。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
+            }
             if settings.overseasNav {
                 Text("国外数据源").foregroundColor(AppTheme.text)
                 Picker("国外数据源", selection: Binding(
@@ -1747,7 +1800,11 @@ struct ContentView: View {
     // MARK: 外部红绿灯读秒（0.16.2.209：局域网 UDP 19876 + 可选 HTTP JSON）
     private var extLightCard: some View {
         CardView {
-            Text("外部信号灯读秒").foregroundColor(AppTheme.text).bold()
+            Text("信号灯读秒").foregroundColor(AppTheme.text).bold()
+            Toggle("腾讯红绿灯读秒（静默骑行会话）", isOn: $settings.tencentLightEnabled)
+                .foregroundColor(AppTheme.text).tint(Self.pink)
+            Text("关闭后国内导航 100% 仅由高德 SDK 单引擎独占定位（推荐排查定位时先关掉对照）。")
+                .font(.caption2).foregroundColor(ContentView.sub)
             Toggle("接收外部读秒（UDP 19876）", isOn: $settings.extLightEnabled)
                 .foregroundColor(AppTheme.text).tint(Self.cyan)
             if settings.extLightEnabled {
@@ -1785,6 +1842,7 @@ struct ContentView: View {
         LiveActivity：\(NavLiveActivityBridge.diagText)
         灯态API：\(navi.apiProbe)
         腾讯读秒：\(tlight.diagSummary)
+        腾讯电摩：\(tencentRide.diagText)
         外部读秒：\(extLight.diagSummary)
         巡航：\(navi.cruiseRaw)
         \(navi.extraInfo)

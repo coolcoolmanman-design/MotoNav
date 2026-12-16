@@ -480,7 +480,7 @@ struct NaviScreen: View {
 
 /// 读秒圆标：白色描边圆 + 灯色底 + 等宽秒数；下方“前方 N 米”小胶囊
 /// 尺寸随距离缩放（近大远小，高德同款语义）：≤120m 64pt → ≥400m 44pt
-private struct TrafficLightBadge: View {
+struct TrafficLightBadge: View {
     let state: Int
     let sec: Int
     let dist: Int
