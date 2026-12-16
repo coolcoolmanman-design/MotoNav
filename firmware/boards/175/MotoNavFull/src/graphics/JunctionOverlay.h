@@ -99,70 +99,58 @@ void drawTrafficLightLab(uint32_t now) {
       activeSlots[activeCount++] = i;
     }
   }
+  if (!preview && activeCount == 0) return;
+
+  // musicA.209：改为顶部居中横排毛玻璃胶囊（只显示有效方向 1~3 路，左实心箭头 + 右彩色读秒数字），
+  // 彻底避让右侧电子眼距离红徽 (395,228)、右侧限速牌 (380,298)、左侧车速圆 (86,228) 与车道条 (y=168..210)。
+  const int showN = preview ? 3 : min(activeCount, 3);
+  const int slotW = 74;
+  const int padH = 4;
+  const int cardW = showN * slotW + padH * 2;
+  const int cardH = 38;
+  const bool lanesShown = (laneN > 0) && (isGlassStyle() || ringActive);
+  const int x = CX - cardW / 2;
+  const int y = lanesShown ? 215 : 164;
 
   const uint16_t glassBg = nightOn ? 0x10E4 : 0x1966;      // 深海毛玻璃底
   const uint16_t glassEdge = nightOn ? 0x65B9 : 0x9F1E;    // 冰蓝玻璃描边
+  uint16_t borderCol = glassEdge;
+  if (!preview && showN == 1) {
+    borderCol = tlPhaseColor(trafficLightLab.phases[activeSlots[0]].status);
+  }
+
+  tlFillRoundRectAlpha(x, y, cardW, cardH, 16, glassBg, 214);
+  gfx->drawRoundRect(x, y, cardW, cardH, 16, borderCol);
+
   uint32_t signature = preview ? 0xFFFF : 0;
+  const int cy = y + cardH / 2;
 
-  // ---- 模式 A：单灯读秒 → 毛玻璃发光圆环徽章（对齐安卓 Wi-Fi 3D）----
-  if (!preview && activeCount == 1) {
-    const int s = activeSlots[0];
+  for (int idx = 0; idx < showN; ++idx) {
+    const int s = preview ? idx : activeSlots[idx];
     const TrafficLightPhase &p = trafficLightLab.phases[s];
-    const unsigned sec = p.seconds(now);
-    const uint16_t col = tlPhaseColor(p.status);
-    const int bx = 398, by = 238, br = 31;
+    const int previewSt = (idx == 0) ? 1 : (idx == 1 ? 4 : -1);
+    const unsigned previewSec = (idx == 0) ? 24 : (idx == 1 ? 14 : 3);
+    const int effSt = preview ? previewSt : p.status;
+    const unsigned sec = preview ? previewSec : p.seconds(now);
+    const uint16_t col = tlPhaseColor(effSt);
 
-    tlFillCircleAlpha(bx, by, br + 5, col, 64);            // 柔和外光晕
-    tlFillCircleAlpha(bx, by, br, glassBg, 212);           // 半透明毛玻璃内芯
-    tlDrawRingAlpha(bx, by, br + 1, br - 3, col, 245);     // 3px 亮色信号环
-
-    // 顶部迷你方向指示
-    if (s == 0)      gfx->fillTriangle(bx - 7, by - 17, bx + 1, by - 22, bx + 1, by - 12, col);
-    else if (s == 2) gfx->fillTriangle(bx + 7, by - 17, bx - 1, by - 22, bx - 1, by - 12, col);
-    else             gfx->fillTriangle(bx, by - 23, bx - 5, by - 15, bx + 5, by - 15, col);
-
-    String numStr = sec > 0 ? String(sec) : String("--");
-    printCentered(numStr, bx, by - 8, sec >= 100 ? 2 : 3, C_WHITE);
-
-    signature = 100000u + (uint32_t)(s * 10000 + (p.status + 2) * 1000 + sec);
-  } else {
-    // ---- 模式 B：多灯读秒 / 预览 → 一体化毛玻璃竖排圆角卡片（对齐安卓 Wi-Fi 3D）----
-    const bool other = !preview && trafficLightLab.phases[3].valid(now);
-    const int rows = other ? 4 : 3;
-    const int rowH = 36, padV = 8, cardW = 84;
-    const int cardH = rows * rowH + padV * 2;
-    const int x = 426 - cardW;
-    const int y = 242 - cardH / 2;
-
-    tlFillRoundRectAlpha(x, y, cardW, cardH, 16, glassBg, 210);
-    gfx->drawRoundRect(x, y, cardW, cardH, 16, glassEdge);
-
-    for (int i = 0; i < rows; ++i) {
-      const TrafficLightPhase &p = trafficLightLab.phases[i];
-      const bool present = !preview && p.valid(now);
-      const bool known = present && (p.status == 1 || p.status == 4 || p.status == -1);
-      const int previewSt = (i == 0) ? 1 : (i == 1 ? 4 : -1);
-      const unsigned previewSec = (i == 0) ? 24 : (i == 1 ? 14 : 3);
-      const int effSt = preview ? previewSt : (known ? p.status : 0);
-      const unsigned sec = preview ? previewSec : (present ? p.seconds(now) : 0);
-      const uint16_t col = tlPhaseColor(effSt);
-      const int ry = y + padV + i * rowH + rowH / 2;
-
-      tlDrawDirArrow(i, x + 22, ry, col);
-      if ((preview || known) && sec > 0) {
-        printCentered(String(sec), x + 58, ry - 10, sec >= 100 ? 2 : 3, col);
-      } else {
-        gfx->fillCircle(x + 58, ry, 3, 0x6BF1);
-      }
-      signature = signature * 31 + (present ? ((p.status + 2) * 1000 + sec) : 0);
+    const int sx = x + padH + idx * slotW;
+    if (idx > 0) {
+      gfx->drawFastVLine(sx, y + 7, cardH - 14, glassEdge);
     }
+
+    tlDrawDirArrow(s, sx + 19, cy, col);
+    String numStr = sec > 0 ? String(sec) : String("--");
+    const int sz = sec >= 100 ? 2 : 3;
+    printCentered(numStr, sx + 51, cy - 4 * sz, sz, col);
+
+    signature = signature * 31 + (uint32_t)((s + 1) * 10000 + (effSt + 2) * 1000 + sec);
   }
 
   static uint32_t previous = 0;
   if (signature != previous) {
-    Serial.printf("TL GLASS DRAW mode=%s count=%d L=%u S=%u R=%u\n",
-      (!preview && activeCount == 1) ? "single-ring" : "multi-card",
-      activeCount,
+    Serial.printf("TL GLASS DRAW mode=horiz-pill count=%d y=%d L=%u S=%u R=%u\n",
+      showN, y,
       trafficLightLab.phases[0].seconds(now),
       trafficLightLab.phases[1].seconds(now),
       trafficLightLab.phases[2].seconds(now));
