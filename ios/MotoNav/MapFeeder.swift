@@ -659,12 +659,21 @@ final class MapFeeder: ObservableObject {
         guard !satMode,!Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else {return false}
         // 0.16.2.136：未确认的旧包不能挡住缓存刷新（固件丢 K 后靠这里补发）
         if haveChunk,chunkAcked,chunkStyle==Settings.shared.theme,chunkBuildingsComplete,abs(chunkCx-node.x)<1,abs(chunkCy-node.y)<1 {return true}
-        let cache=RouteMapCache.shared,src=Settings.shared.overseasNav ? (100 + Settings.shared.overseasProviderRaw) : Settings.shared.mapSource,style=Settings.shared.theme
-        let roofs=buildingMode ? cache.read(frame:f,source:src,buildings:true,node:node,style:style):nil
-        guard let bytes=roofs ?? cache.read(frame:f,source:src,buildings:false,node:node,style:style) else {return false}
+        let src=Settings.shared.overseasNav ? (100 + Settings.shared.overseasProviderRaw) : Settings.shared.mapSource,style=Settings.shared.theme
+        let roofs=buildingMode ? readMapCache(f,source:src,buildings:true,node:node,style:style):nil
+        guard let bytes=roofs ?? readMapCache(f,source:src,buildings:false,node:node,style:style) else {return false}
         acceptChunk(bytes,cx:node.x,cy:node.y,sat:false,type:Self.TYPE_RASTER,info:"沿线缓存底图",src:src)
         MapPipelineTrace.event("cache-map-selected",["buildings":RasterPacket.isBuilding(bytes),"bytes":bytes.count])
         return true
+    }
+    /// 0.16.2.216：海外底图可能由另一家源兜底生成（缓存按实际出图源写入），读取时两家都查一遍。
+    private func readMapCache(_ f: MapGeo.Frame, source: Int, buildings: Bool,
+                              node: RouteMapPlan.Node, style: Int) -> Data? {
+        let cache = RouteMapCache.shared
+        if let b = cache.read(frame: f, source: source, buildings: buildings, node: node, style: style) { return b }
+        guard source >= 100 else { return nil }
+        let alt = source == 100 ? 101 : 100
+        return cache.read(frame: f, source: alt, buildings: buildings, node: node, style: style)
     }
     private func fetchChunk(_ f: MapGeo.Frame, _ requestedX: Double, _ requestedY: Double, node: RouteMapPlan.Node? = nil) {
         let cacheNode=node ?? RouteMapPlan.Node(x:(requestedX/2).rounded(.toNearestOrEven)*2,y:(requestedY/2).rounded(.toNearestOrEven)*2,distance:0)
@@ -691,9 +700,9 @@ final class MapFeeder: ObservableObject {
         let tdtFallback = lockscreenHttpFallback && !amapHttpFallback
         let baseSrc = tdtFallback ? Self.SRC_TDT : src
         // Cached packets can be read and sent even when iOS has suspended graphics rendering.
-        let cached=buildingMode ? RouteMapCache.shared.read(frame:f,source:src,buildings:true,node:cacheNode,style:style)
-            ?? RouteMapCache.shared.read(frame:f,source:src,buildings:false,node:cacheNode,style:style)
-            : RouteMapCache.shared.read(frame:f,source:src,buildings:false,node:cacheNode,style:style)
+        let cached=buildingMode ? readMapCache(f,source:src,buildings:true,node:cacheNode,style:style)
+            ?? readMapCache(f,source:src,buildings:false,node:cacheNode,style:style)
+            : readMapCache(f,source:src,buildings:false,node:cacheNode,style:style)
         if let cached = cached,!sat {
             acceptChunk(cached, cx: cx, cy: cy, sat: false, type: Self.TYPE_RASTER, info: "沿线离线包", src: src)
             fetchingBaseReady = true
@@ -720,7 +729,7 @@ final class MapFeeder: ObservableObject {
             }
         }
         worker.async {
-            var bytes: Data?, type = Self.TYPE_RASTER, gotSat = false, errorText = "", info = ""
+            var bytes: Data?, type = Self.TYPE_RASTER, gotSat = false, errorText = "", info = "", storeSrc = src
             do {
                 if token.isCancelled { throw MapProcessingError.cancelled }
                 if overseas {
@@ -732,6 +741,7 @@ final class MapFeeder: ObservableObject {
                         shouldCancel: { token.isCancelled })
                     bytes = r.packet
                     gotSat = sat
+                    storeSrc = 100 + r.used.rawValue   // 0.16.2.216：按实际出图源缓存，跨源兜底不混源
                     info = "\(r.used.label)·\(Settings.themeName(style))\(RasterPacket.isBuilding(r.packet) ? "·3D建筑" : "")"
                 } else if sat {
                     bytes = try TdtRaster.buildSat(f, cx: cx, cy: cy, half: satHalf, key: tdtKey).bytes
@@ -792,7 +802,7 @@ final class MapFeeder: ObservableObject {
                     throw TdtRaster.Fail("未知地图来源 \(src)")
                 }
                 if let packet = bytes, !sat, !token.isCancelled {
-                    try? RouteMapCache.shared.store(packet, frame: f, source: src, node: cacheNode, style: style)
+                    try? RouteMapCache.shared.store(packet, frame: f, source: storeSrc, node: cacheNode, style: style)
                 }
             } catch { errorText = error.localizedDescription }
             DispatchQueue.main.async {

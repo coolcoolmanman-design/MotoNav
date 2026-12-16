@@ -21,7 +21,8 @@ enum OverseasRaster {
     static let halfMeters = 1200.0
     private static let lease = NSLock()     // 快照串行，避免资源争用
 
-    /// 生成一块国外底图包。严格按用户所选 provider（Apple / Google）与 style 执行，绝不做跨源回退。
+    /// 生成一块国外底图包：先用户所选源，失败自动换另一家（0.16.2.216 恢复 .184 的双源兜底）。
+    /// 某一块成功后本次运行固定用这个源，避免同一条路线上半 Google 半 Apple。
     static func build(_ f: MapGeo.Frame, cx: Double, cy: Double, provider: OverseasProvider,
                       style: Int = 0, includeBuildings: Bool = false,
                       shouldCancel: @escaping () -> Bool) throws -> (packet: Data, used: OverseasProvider) {
@@ -29,6 +30,33 @@ enum OverseasRaster {
         while !lease.try() { if shouldCancel() { throw MapProcessingError.cancelled }; Thread.sleep(forTimeInterval: 0.05) }
         defer { lease.unlock() }
 
+        // 首选源失败时换另一家：Google Static 可能没启用/被墙，Apple 快照也可能超时。
+        var order: [OverseasProvider] = [provider, provider == .apple ? .google : .apple]
+        if let cached = resolvedProvider[provider.rawValue] {
+            order = [cached, cached == .apple ? .google : .apple]
+        }
+        var failures: [String] = []
+        for candidate in order {
+            if shouldCancel() { throw MapProcessingError.cancelled }
+            do {
+                let packet = try buildOnce(f, cx: cx, cy: cy, provider: candidate, style: style,
+                                           includeBuildings: includeBuildings, shouldCancel: shouldCancel)
+                resolvedProvider[provider.rawValue] = candidate
+                return (packet, candidate)
+            } catch {
+                if let e = error as? MapProcessingError, case .cancelled = e { throw error }
+                failures.append("\(candidate.label)：\(error.localizedDescription)")
+            }
+        }
+        throw Fail("国外底图失败（" + failures.joined(separator: "；") + "）")
+    }
+
+    /// 本次运行里已经确认可用的底图源；key = 用户选择的源，value = 实际出图的源。
+    private static var resolvedProvider: [Int: OverseasProvider] = [:]
+
+    private static func buildOnce(_ f: MapGeo.Frame, cx: Double, cy: Double, provider: OverseasProvider,
+                                  style: Int, includeBuildings: Bool,
+                                  shouldCancel: @escaping () -> Bool) throws -> Data {
         let centerLat = f.lat(cy), centerLng = f.lng(cx)
         let half = halfMeters
         let mmPerPx = 2000
@@ -59,7 +87,7 @@ enum OverseasRaster {
             guard packet.count >= 49, packet.count <= 480_000 else {
                 throw Fail("\(provider.label)卫星图体积异常（\(packet.count / 1024) KB）")
             }
-            return (packet, provider)
+            return packet
         }
 
         // 2) 原版（样式 0）：走 16 色自携带调色板通道
@@ -79,7 +107,7 @@ enum OverseasRaster {
                                                    frameId: f.id, x0: x0, y0: y0, mmPerPx: mmPerPx,
                                                    shouldCancel: shouldCancel)
             guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)底图编码失败") }
-            return (packet, provider)
+            return packet
         }
 
         // 3) 语义样式（1 罪恶都市 / 5 极简黑白 / 14 GTA6 / 15 矢量3D鸟瞰 / 16 昼夜通透 / 17 GTA通透）：
@@ -103,7 +131,7 @@ enum OverseasRaster {
                                             wantBuildings: wantBuildings, shouldCancel: shouldCancel)
         }
         guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)语义底图编码失败") }
-        return (packet, provider)
+        return packet
     }
 
     // MARK: - Google 语义底图 + 单次 HTTP 3D 建筑提取（支持锁屏后台）

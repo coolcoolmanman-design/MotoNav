@@ -238,7 +238,7 @@ final class OverseasOsmMetadata: ObservableObject {
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.timeoutInterval = 15
+        req.timeoutInterval = 45
         req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
         req.setValue("MotoNav/0.16.2 (iOS)", forHTTPHeaderField: "User-Agent")
         let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
@@ -275,6 +275,9 @@ final class OverseasOsmMetadata: ObservableObject {
 
     /// 0.16.2.215：改用 Overpass `around:45,<polyline>` 沿线走廊查询（前 15km 抽样 ~45 点），
     /// 彻底解决东京/纽约等超高密度城市矩形 bbox 命中数万节点导致 12s 超时、红绿灯与车道数据全空的问题！
+    /// 0.16.2.216：走廊延长到 30km（15km 外抽样间距放大到 ≤900m，总点数 ≤190）；
+    /// 超时放宽到 45s，避免长途路线后半程没有红绿灯/限速。
+    /// 注意：输出模式必须保留 `body`——`out tags` 不带节点经纬度，解析会全部丢弃。
     private static func buildOverpassQuery(_ route: MotorRoute) -> String? {
         guard !route.points.isEmpty else { return nil }
         let cum = route.cum
@@ -282,11 +285,13 @@ final class OverseasOsmMetadata: ObservableObject {
         var lastAlong = -1000.0
         for (i, p) in route.points.enumerated() {
             let along = (i < cum.count) ? cum[i] : 0
-            if along > 15_000 { break }
-            if sampled.isEmpty || (along - lastAlong) >= 320 || i == route.points.count - 1 {
+            if along > 30_000 { break }
+            // 近端 320m 一点（路口密度高），15km 外逐级放大到 900m，控制查询体长度。
+            let spacing = along < 15_000 ? 320.0 : min(900.0, 320.0 * (1 + (along - 15_000) / 5_000))
+            if sampled.isEmpty || (along - lastAlong) >= spacing || i == route.points.count - 1 {
                 sampled.append(p)
                 lastAlong = along
-                if sampled.count >= 48 { break }
+                if sampled.count >= 190 { break }
             }
         }
         guard !sampled.isEmpty else { return nil }
@@ -294,7 +299,7 @@ final class OverseasOsmMetadata: ObservableObject {
         let corr = "around:45,\(aroundPts)"
         let fuelCorr = "around:110,\(aroundPts)"
         return """
-        [out:json][timeout:15];
+        [out:json][timeout:45];
         (
           node["highway"="traffic_signals"](\(corr));
           node["highway"="speed_camera"](\(corr));
