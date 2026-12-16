@@ -200,6 +200,7 @@ void parseRasterLegacy(const uint8_t *p, uint32_t len) {
   if (hasPal) memcpy(rasPal, palNew, sizeof(rasPal));
   rasterValid = true;
   rasterAt = millis();
+  rasInstallCnt++;                       // musicA.210：原地解码（无双缓冲）也计数，RAST ins 不再恒为 0
 }
 
 static inline RasterHeader currentRasterHeader() {
@@ -656,6 +657,10 @@ void parseCoverQueue(const uint8_t *p, uint32_t len) {
                     slot, (unsigned)zlen, (unsigned)off, (unsigned)len);
       return;
     }
+    // musicA.210：只有封面流（样式 7）用 slot 0/2 的「上一首/下一张」；其它样式只用 slot 1 的当前封。
+    // 每张 64×64 RGB565 = 8 KB，三张 24 KB；PSRAM 只剩 ~11 KB 时会把 M04 帧解码的余量吃光。
+    // 切回样式 7 时手机端 Settings 会主动重发整包（CoverQueueBridge.resend），不会丢封面。
+    if (musicStyle != 7 && slot != 1) { off += zlen; continue; }
     if (!dstCov[slot]) dstCov[slot] = (uint16_t *)ps_malloc(CFQ_RAW);
     if (!dstCov[slot]) return;
     tinfl_init(cfqInflater);
@@ -690,4 +695,19 @@ void parseCoverQueue(const uint8_t *p, uint32_t len) {
   musicDirty = true;
   Serial.printf("[CFQ] slots=%d ok=%d%d%d shift=0\n", count,
                 (int)cfSlotOk[0], (int)cfSlotOk[1], (int)cfSlotOk[2]);
+}
+
+// musicA.210：离开封面流样式时，把 slot 0/2 的 8 KB 槽（含 pending 备份）还给 PSRAM。
+// slot 1（当前封）保留——音乐页背景（MusicBg）和车机封面都用它。
+void releaseCoverQueueExtras() {
+  bool freed = false;
+  for (int s = 0; s < CFQ_SLOTS; s++) {
+    if (s == 1) continue;
+    if (cfCovers[s]) { free(cfCovers[s]); cfCovers[s] = nullptr; freed = true; }
+    if (cfPending[s]) { free(cfPending[s]); cfPending[s] = nullptr; freed = true; }
+    cfSlotOk[s] = false;
+    cfPendingSlotOk[s] = false;
+  }
+  if (freed) Serial.printf("[CFQ] release extras psram=%u\n",
+                           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }

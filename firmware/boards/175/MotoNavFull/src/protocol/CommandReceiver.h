@@ -521,6 +521,7 @@ void handleText(const String &m) {
         musicStyle = (uint8_t)id;
         musicChromeReady = false;
         musicDirty = true;
+        if (musicStyle != 7) releaseCoverQueueExtras();   // musicA.210：离开封面流释放 slot 0/2
         Serial.printf("[MS] style=%d\n", id);
       }
     }

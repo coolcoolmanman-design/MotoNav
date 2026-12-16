@@ -73,11 +73,19 @@ static bool idx_ok(const mapfc_head_t *h, size_t off, const uint8_t *d, size_t n
 typedef void (*put_fn)(void *ctx, size_t off, const uint8_t *p, size_t n);
 
 #ifdef ESP_PLATFORM
+// musicA.210：共享 tinfl。原来每帧都 heap_caps_malloc(sizeof(tinfl_decompressor) ≈ 11 KB, PSRAM)，
+// PSRAM 余量掉到 11 KB 以下就必然失败（实测 [MFC] store fail 全是这里）。和 RasterDecoder 的
+// 栅格/封面/吧唧/背景/封面流一样改用 motonavSharedInflater()：主循环单线程、每次解压前 tinfl_init 重置。
+static tinfl_decompressor *extInflater = nullptr;
+void mapfc_set_inflater(void *p) { extInflater = (tinfl_decompressor *)p; }
+
 // tinfl：dst 不为 NULL 时直接解进 dst（不回绕）；否则输出进 32 KB 环形缓冲（不占整张图），每段交给 put（可以为 NULL，只校验）
 static bool inflate_run(const mapfc_head_t *h, uint8_t *dst, put_fn put, void *ctx)
 {
     const size_t need = mapfc_bytes(h);
-    tinfl_decompressor *r = (tinfl_decompressor *)heap_caps_malloc(sizeof *r, MALLOC_CAP_SPIRAM);
+    const bool ownInflater = (extInflater == nullptr);
+    tinfl_decompressor *r = extInflater;
+    if (!r) r = (tinfl_decompressor *)heap_caps_malloc(sizeof *r, MALLOC_CAP_SPIRAM);
     uint8_t *ring = dst ? NULL : (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
     bool ok = false;
     do {
@@ -106,10 +114,12 @@ static bool inflate_run(const mapfc_head_t *h, uint8_t *dst, put_fn put, void *c
         if (!bad) ok = got == need && in_left == 0;
     } while (0);
     heap_caps_free(ring);
-    heap_caps_free(r);
+    if (ownInflater) heap_caps_free(r);
     return ok;
 }
 #else
+// 主机（zlib）实现：没有共享 tinfl，接口留空
+void mapfc_set_inflater(void *p) { (void)p; }
 // zlib：dst 不为 NULL 时一次解进 dst；否则分段解进 32 KB 的临时缓冲，每段交给 put（可以为 NULL，只校验）
 static bool inflate_run(const mapfc_head_t *h, uint8_t *dst, put_fn put, void *ctx)
 {

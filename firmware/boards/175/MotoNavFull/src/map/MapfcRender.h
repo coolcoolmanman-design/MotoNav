@@ -19,6 +19,8 @@ static void mfcFree(void *p) { free(p); }
 
 // 开机时预分配双帧 PSRAM 缓冲（与 mapInit 同阶段），运行期原地解压缩+指针交换，彻底杜绝运行期 PSRAM 不足/碎片导致 [MFC] store fail。
 void mfcInitBufs() {
+  // musicA.210：M04 帧解码改用开机常驻的共享 tinfl，不再每帧申请 11 KB PSRAM（[MFC] store fail 根因）
+  mapfc_set_inflater(motonavSharedInflater());
   if (!mfcCur.px) {
     mfcCur.px = (uint8_t *)ps_malloc(MAPFC_MAX_PX);
     mfcCur.cap = mfcCur.px ? MAPFC_MAX_PX : 0;
