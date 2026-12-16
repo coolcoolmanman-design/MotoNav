@@ -32,6 +32,10 @@ enum OverseasRouteQuery {
     private struct TurnStop {
         let index: Int
         let road: String
+        var dirOverride: String? = nil
+        var maneuverHint: String = ""
+        var stepDistM: Int = 0
+        var stepDurS: Int = 0
     }
 
     // MARK: - Apple MKDirections
@@ -52,10 +56,21 @@ enum OverseasRouteQuery {
             }
             return routes.map { route in
                 let pts = polylineCoords(route.polyline).map { MotorPoint(lat: $0.latitude, lng: $0.longitude) }
+                var notices = route.advisoryNotices
+                for step in route.steps {
+                    if let n = step.notice?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty, !notices.contains(n) {
+                        notices.append(n)
+                    }
+                }
+                var tolls = false
+                if #available(iOS 16.0, *) { tolls = route.hasTolls }
                 return buildRoute(request: request, points: pts,
                                   seconds: Int(route.expectedTravelTime.rounded()),
                                   meters: Int(route.distance.rounded()),
-                                  turnStops: appleTurnStops(route))
+                                  turnStops: appleTurnStops(route),
+                                  routeName: route.name,
+                                  advisories: notices,
+                                  hasTolls: tolls)
             }
         } catch {
             // 0.16.2.198：在国内网络/定位下 Apple MapKit 走高德后端，海外 MKDirections 会固定报「路线不可用」；
@@ -137,8 +152,10 @@ enum OverseasRouteQuery {
         req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: request.end.lat, longitude: request.end.lng)))
         req.transportType = .automobile
         req.requestsAlternateRoutes = true
-        if #available(iOS 16.0, *), Settings.shared.avoidHighway {
-            req.highwayPreference = .avoid
+        req.departureDate = Date()  // 0.16.2.214：结合当前实时交通拥堵算路与预估 ETA
+        if #available(iOS 16.0, *) {
+            if Settings.shared.avoidHighway { req.highwayPreference = .avoid }
+            if Settings.shared.avoidTolls { req.tollPreference = .avoid }
         }
         // MKDirections.Request 不支持途经点（Apple 能力限制）：Apple 源忽略 vias，Google 源支持。
         return req
@@ -162,7 +179,8 @@ enum OverseasRouteQuery {
                 if d < bestD { bestD = d; best = i }
             }
             if best > 0 {
-                stops.append(TurnStop(index: best, road: extractRoadLabel(step.instructions)))
+                stops.append(TurnStop(index: best, road: extractRoadLabel(step.instructions),
+                                      stepDistM: Int(step.distance.rounded())))
                 searchFrom = best
             }
         }
@@ -173,13 +191,25 @@ enum OverseasRouteQuery {
 
     private static let ua = "MotoNav/0.16.2 (iOS)"
     private static let routesURL = "https://routes.googleapis.com/directions/v2:computeRoutes"
-    /// 只取需要的字段：时长、距离、概览折线、每步终点（几何转向点）与导航指令（提取路名给圆屏 HUD）。
-    private static let fieldMask = "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.legs.steps.endLocation,routes.legs.steps.navigationInstruction"
+    /// 0.16.2.214：完整利用 Google Routes API v2：实时路况分段(speedReadingIntervals)、原生转向枚举(maneuver)、
+    /// 路线名(description)、警示(warnings)、过路费(tollInfo)、每步精确距离与耗时。
+    private static let fieldMask = "routes.duration,routes.distanceMeters,routes.description,routes.warnings,routes.routeLabels,routes.travelAdvisory.speedReadingIntervals,routes.travelAdvisory.tollInfo,routes.polyline.encodedPolyline,routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration,routes.legs.steps.endLocation,routes.legs.steps.navigationInstruction"
 
     private static func loadGoogle(_ request: MotorRequest) async throws -> [MotorRoute] {
         guard !request.bicycle else { throw Fail("国外导航暂不支持非机动车，请选机动车") }
         let key = Settings.shared.googleKeyInUse
         guard !key.isEmpty else { throw Fail("请先填写 Google Maps API Key（设置 → Key 设置）") }
+
+        // 0.16.2.214：开启摩托车模式时先请求 TWO_WHEELER，若目标国家不支持则自动无感回退 DRIVE
+        if Settings.shared.overseasTwoWheeler {
+            if let twoWheeler = try? await requestGoogle(request, key: key, travelMode: "TWO_WHEELER"), !twoWheeler.isEmpty {
+                return twoWheeler
+            }
+        }
+        return try await requestGoogle(request, key: key, travelMode: "DRIVE")
+    }
+
+    private static func requestGoogle(_ request: MotorRequest, key: String, travelMode: String) async throws -> [MotorRoute] {
         guard let url = URL(string: routesURL) else { throw Fail("Google Routes 地址无效") }
 
         func wp(_ p: MotorPoint) -> [String: Any] {
@@ -188,13 +218,17 @@ enum OverseasRouteQuery {
         var body: [String: Any] = [
             "origin": wp(request.start),
             "destination": wp(request.end),
-            "travelMode": "DRIVE",
+            "travelMode": travelMode,
+            "routingPreference": "TRAFFIC_AWARE",
             "computeAlternativeRoutes": true,
             "languageCode": "zh-CN",
             "units": "METRIC",
         ]
         if !request.vias.isEmpty { body["intermediates"] = request.vias.map(wp) }
-        if Settings.shared.avoidHighway { body["routeModifiers"] = ["avoidHighways": true] }
+        var modifiers: [String: Any] = [:]
+        if Settings.shared.avoidHighway { modifiers["avoidHighways"] = true }
+        if Settings.shared.avoidTolls { modifiers["avoidTolls"] = true }
+        if !modifiers.isEmpty { body["routeModifiers"] = modifiers }
         guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else { throw Fail("Google Routes 请求编码失败") }
 
         var req = URLRequest(url: url)
@@ -211,7 +245,7 @@ enum OverseasRouteQuery {
         if code != 200 { throw Fail(googleRouteError(code, bytes: bytes)) }
         guard let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               let routes = json["routes"] as? [[String: Any]], !routes.isEmpty else { throw Fail("Google Routes 未找到路线") }
-        return routes.prefix(5).compactMap { parseGoogleRoute($0, request: request) }
+        return routes.prefix(5).compactMap { parseGoogleRoute($0, request: request, isTwoWheeler: travelMode == "TWO_WHEELER") }
     }
 
     /// Routes API 用 HTTP 状态码 + error.message 报错，没有旧 Directions 的 status 字段。
@@ -231,12 +265,63 @@ enum OverseasRouteQuery {
         }
     }
 
-    private static func parseGoogleRoute(_ route: [String: Any], request: MotorRequest) -> MotorRoute? {
+    private static func parseGoogleRoute(_ route: [String: Any], request: MotorRequest, isTwoWheeler: Bool = false) -> MotorRoute? {
         guard let poly = (route["polyline"] as? [String: Any])?["encodedPolyline"] as? String else { return nil }
         let pts = decodePolyline(poly).map { MotorPoint(lat: $0.latitude, lng: $0.longitude) }
         guard pts.count >= 2 else { return nil }
         let seconds = parseRoutesDuration(route["duration"] as? String)
         let meters = Int((route["distanceMeters"] as? NSNumber)?.doubleValue ?? 0)
+        var routeName = (route["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if isTwoWheeler { routeName = routeName.isEmpty ? "摩托车路线" : "摩托 · \(routeName)" }
+
+        var advisories: [String] = []
+        if let warns = route["warnings"] as? [String] {
+            for w in warns {
+                let s = w.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty && !advisories.contains(s) { advisories.append(s) }
+            }
+        }
+        var hasTolls = false
+        var trafficSegments: [MotorTrafficSeg] = []
+        let shape = RouteShape(points: pts)
+        let cum = shape.cum
+        if let adv = route["travelAdvisory"] as? [String: Any] {
+            if let tollInfo = adv["tollInfo"] as? [String: Any],
+               let prices = tollInfo["estimatedPrice"] as? [[String: Any]], !prices.isEmpty {
+                hasTolls = true
+                if let p0 = prices.first {
+                    let cur = p0["currencyCode"] as? String ?? ""
+                    let units = p0["units"] as? String ?? "0"
+                    let nanos = (p0["nanos"] as? NSNumber)?.intValue ?? 0
+                    let priceText = nanos > 0 ? String(format: "%@ %@.%02d", cur, units, nanos / 10_000_000) : "\(cur) \(units)"
+                    advisories.insert("预估过路费 \(priceText.trimmingCharacters(in: .whitespaces))", at: 0)
+                }
+            }
+            if let intervals = adv["speedReadingIntervals"] as? [[String: Any]] {
+                for iv in intervals {
+                    let sIdx = max(0, min(cum.count - 1, (iv["startPolylinePointIndex"] as? NSNumber)?.intValue ?? 0))
+                    let eIdx = max(sIdx, min(cum.count - 1, (iv["endPolylinePointIndex"] as? NSNumber)?.intValue ?? sIdx))
+                    let spd = (iv["speed"] as? String)?.uppercased() ?? "NORMAL"
+                    let st: Int
+                    switch spd {
+                    case "SLOW": st = 2
+                    case "TRAFFIC_JAM": st = 3
+                    default: st = 1
+                    }
+                    let startM = Int(cum[sIdx].rounded())
+                    let endM = Int(cum[eIdx].rounded())
+                    guard endM > startM else { continue }
+                    if st >= 2 {
+                        if let last = trafficSegments.last, last.status == st, last.endM >= startM - 10 {
+                            trafficSegments[trafficSegments.count - 1] = MotorTrafficSeg(startM: last.startM, endM: endM, status: st)
+                        } else {
+                            trafficSegments.append(MotorTrafficSeg(startM: startM, endM: endM, status: st))
+                        }
+                    }
+                }
+            }
+        }
+
         var turnStops: [TurnStop] = []
         var searchFrom = 0
         if let legs = route["legs"] as? [[String: Any]] {
@@ -255,14 +340,38 @@ enum OverseasRouteQuery {
                         if d < bestD { bestD = d; best = i }
                     }
                     if best > 0 {
-                        let instr = (step["navigationInstruction"] as? [String: Any])?["instructions"] as? String ?? ""
-                        turnStops.append(TurnStop(index: best, road: extractRoadLabel(instr)))
+                        let nav = step["navigationInstruction"] as? [String: Any]
+                        let instr = nav?["instructions"] as? String ?? ""
+                        let maneuver = (nav?["maneuver"] as? String)?.uppercased() ?? ""
+                        let (dirOv, hint) = mapGoogleManeuver(maneuver)
+                        let stepDist = (step["distanceMeters"] as? NSNumber)?.intValue ?? 0
+                        let stepDur = parseRoutesDuration(step["staticDuration"] as? String)
+                        turnStops.append(TurnStop(index: best, road: extractRoadLabel(instr),
+                                                  dirOverride: dirOv, maneuverHint: hint,
+                                                  stepDistM: stepDist, stepDurS: stepDur))
                         searchFrom = best
                     }
                 }
             }
         }
-        return buildRoute(request: request, points: pts, seconds: seconds, meters: meters, turnStops: turnStops)
+        return buildRoute(request: request, points: pts, seconds: seconds, meters: meters,
+                          turnStops: turnStops, routeName: routeName, advisories: advisories,
+                          hasTolls: hasTolls, trafficSegments: trafficSegments)
+    }
+
+    /// 0.16.2.214：Google Routes API v2 原生 maneuver 枚举 → 圆屏方向代码与中文动作词（精准支持环岛/匝道/掉头）
+    private static func mapGoogleManeuver(_ m: String) -> (dir: String?, hint: String) {
+        switch m {
+        case "TURN_LEFT", "TURN_SHARP_LEFT": return ("L", "左转")
+        case "TURN_SLIGHT_LEFT", "RAMP_LEFT", "FORK_LEFT", "KEEP_LEFT": return ("SL", "向左前方")
+        case "TURN_RIGHT", "TURN_SHARP_RIGHT": return ("R", "右转")
+        case "TURN_SLIGHT_RIGHT", "RAMP_RIGHT", "FORK_RIGHT", "KEEP_RIGHT": return ("SR", "向右前方")
+        case "UTURN_LEFT", "UTURN_RIGHT": return ("U", "掉头")
+        case "ROUNDABOUT_LEFT": return ("L", "环岛左转")
+        case "ROUNDABOUT_RIGHT": return ("R", "环岛右转")
+        case "STRAIGHT", "MERGE", "NAME_CHANGE", "DEPART": return ("S", "直行")
+        default: return (nil, "")
+        }
     }
 
     /// Routes API 的 duration 是 protobuf 时长字符串（如 "165s"、"0.500s"）。
@@ -273,7 +382,9 @@ enum OverseasRouteQuery {
 
     // MARK: - 统一收敛
 
-    private static func buildRoute(request: MotorRequest, points: [MotorPoint], seconds: Int, meters: Int, turnStops: [TurnStop]) -> MotorRoute {
+    private static func buildRoute(request: MotorRequest, points: [MotorPoint], seconds: Int, meters: Int,
+                                   turnStops: [TurnStop], routeName: String = "", advisories: [String] = [],
+                                   hasTolls: Bool = false, trafficSegments: [MotorTrafficSeg] = []) -> MotorRoute {
         let shape = RouteShape(points: points)
         let total = shape.cum.last ?? 0
         let n = points.count
@@ -286,17 +397,20 @@ enum OverseasRouteQuery {
         for stop in stops {
             let end = stop.index
             guard end > prev else { continue }
-            let dir = geometryDir(points, from: prev, to: end)
-            // 0.16.2.198：action 用中文动作词以便 MotorStep.dir 正确识别箭头；instruction 拼接动作与路名，
-            // 彻底解决海外导航 App 端顶部卡片/横幅/播报只显示「R/L/S」不显示路名的问题。
+            let dir = stop.dirOverride ?? geometryDir(points, from: prev, to: end)
+            // 0.16.2.198 / .214：优先使用原生 maneuver 动作词（支持环岛/匝道），否则回退几何动作词
             let actionCn: String
-            switch dir {
-            case "U": actionCn = "掉头"
-            case "SL": actionCn = "向左前方"
-            case "SR": actionCn = "向右前方"
-            case "L": actionCn = "左转"
-            case "R": actionCn = "右转"
-            default: actionCn = "直行"
+            if !stop.maneuverHint.isEmpty {
+                actionCn = stop.maneuverHint
+            } else {
+                switch dir {
+                case "U": actionCn = "掉头"
+                case "SL": actionCn = "向左前方"
+                case "SR": actionCn = "向右前方"
+                case "L": actionCn = "左转"
+                case "R": actionCn = "右转"
+                default: actionCn = "直行"
+                }
             }
             let instr: String
             if stop.road.isEmpty {
@@ -306,15 +420,18 @@ enum OverseasRouteQuery {
             } else {
                 instr = "\(actionCn)进入 \(stop.road)"
             }
+            let dist = stop.stepDistM > 0 ? stop.stepDistM : Int(shape.cum[end] - shape.cum[prev])
+            let dur = stop.stepDurS > 0 ? stop.stepDurS : (total > 1 ? max(1, Int((Double(seconds) * Double(dist) / total).rounded())) : 0)
             steps.append(MotorStep(instruction: instr, road: stop.road, action: actionCn, end: end, start: prev,
-                                   distance: Int(shape.cum[end] - shape.cum[prev])))
+                                   distance: dist, duration: dur))
             prev = end
         }
         if steps.isEmpty && n >= 2 {
             steps.append(MotorStep(instruction: "直行", road: "", action: "直行", end: n - 1, start: 0, distance: Int(total)))
         }
         let secs = seconds > 0 ? seconds : Int(total / 12.0)
-        return MotorRoute(request: request, points: points, steps: steps, seconds: secs)
+        return MotorRoute(request: request, points: points, steps: steps, seconds: secs,
+                          routeName: routeName, advisories: advisories, hasTolls: hasTolls, trafficSegments: trafficSegments)
     }
 
     /// 从 Apple / Google 的导航指令中提取干净路名，供圆屏 HUD 正向文字展示（替代底图旋转糊字）。

@@ -521,6 +521,10 @@ final class Settings: ObservableObject {
     @Published private(set) var paletteNight = false
     /// 规划路线时不走高速（摩托车默认打开）
     @Published var avoidHighway: Bool { didSet { ud.set(avoidHighway, forKey: "avoid_hw") } }
+    /// 0.16.2.214：不走收费路（海外 Apple tollPreference = .avoid / Google avoidTolls）
+    @Published var avoidTolls: Bool { didSet { ud.set(avoidTolls, forKey: "avoid_tolls") } }
+    /// 0.16.2.214：海外 Google 源优先使用摩托车模式（TWO_WHEELER；不支持的国家自动回退 DRIVE）
+    @Published var overseasTwoWheeler: Bool { didSet { ud.set(overseasTwoWheeler, forKey: "overseas_two_wheeler") } }
     @Published var curve: Bool { didSet { ud.set(curve, forKey: "map_curve"); BleLink.shared.send(curve ? "#Q,1" : "#Q,0") } }
     @Published var duck: Bool { didSet { ud.set(duck, forKey: "voice_duck") } }
     /// iOS v0.6 导航播报静音（导航画面上的按钮，下次还记得）
@@ -673,6 +677,8 @@ final class Settings: ObservableObject {
         if let m = ud.object(forKey: "night_mode") as? Int { nightMode = m }
         else { nightMode = ud.bool(forKey: "night") ? 2 : 0 }       // 老版本的“夜间配色”开关：开 = 一直夜间
         avoidHighway = ud.object(forKey: "avoid_hw") as? Bool ?? true
+        avoidTolls = ud.bool(forKey: "avoid_tolls")
+        overseasTwoWheeler = ud.bool(forKey: "overseas_two_wheeler")
         curve = ud.bool(forKey: "map_curve")
         duck = ud.object(forKey: "voice_duck") as? Bool ?? true
         voiceMuted = ud.bool(forKey: "nav_muted")

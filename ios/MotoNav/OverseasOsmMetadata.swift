@@ -26,8 +26,17 @@ final class OverseasOsmMetadata: ObservableObject {
         let along: Double
         let speed: Int
     }
+    struct LaneZone {
+        let along: Double
+        let lanes: [Int]      // 圆屏 #j 背景编码 0..10
+    }
+    struct FuelStop {
+        let along: Double
+        let name: String
+    }
 
     @Published private(set) var status = ""
+    @Published private(set) var nextFuelText = ""
     @Published private(set) var revision = 0
     private(set) var lights: [Light] = []
 
@@ -35,10 +44,13 @@ final class OverseasOsmMetadata: ObservableObject {
     private var generation = UUID()
     private var facilities: [Facility] = []
     private var speedZones: [SpeedZone] = []
+    private var laneZones: [LaneZone] = []
+    private var fuelStops: [FuelStop] = []
     private var task: URLSessionDataTask?
     private var lastMap = ""
     private var lastLimit = ""
     private var lastLightDist = ""
+    private var lastLaneMsg = ""
 
     private let worker = DispatchQueue(label: "motonav.overseas-osm", qos: .utility)
     private static let endpoints = [
@@ -61,11 +73,15 @@ final class OverseasOsmMetadata: ObservableObject {
         lights = []
         facilities = []
         speedZones = []
+        laneZones = []
+        fuelStops = []
         status = ""
-        lastMap = ""; lastLimit = ""; lastLightDist = ""
+        nextFuelText = ""
+        lastMap = ""; lastLimit = ""; lastLightDist = ""; lastLaneMsg = ""
         BleLink.shared.send("#c")
         BleLink.shared.send("#k")
         BleLink.shared.send("#g")
+        BleLink.shared.send("#j")
     }
 
     func load(_ route: MotorRoute) {
@@ -87,7 +103,7 @@ final class OverseasOsmMetadata: ObservableObject {
         }
     }
 
-    func push(route: MotorRoute, progress: Double, fresh: Bool, speed: Int) {
+    func push(route: MotorRoute, progress: Double, fresh: Bool, speed: Int, turnDir: String = "S") {
         guard Settings.shared.overseasNav, routeID == route.id else { return }
         let ok = fresh
 
@@ -128,6 +144,58 @@ final class OverseasOsmMetadata: ObservableObject {
             limitMsg = "#k"
         }
         if limitMsg != lastLimit { lastLimit = limitMsg; BleLink.shared.send(limitMsg) }
+
+        // 4) 0.16.2.214：OSM turn:lanes 映射圆屏 #j 车道条（前方/当前 180m 内有效）
+        let laneMsg: String
+        if ok, let lz = currentLaneZone(at: progress), !lz.lanes.isEmpty {
+            laneMsg = Self.encodeLanePacket(lz.lanes, turnDir: turnDir)
+        } else {
+            laneMsg = "#j"
+        }
+        if laneMsg != lastLaneMsg { lastLaneMsg = laneMsg; BleLink.shared.send(laneMsg) }
+
+        // 5) 0.16.2.214：前方 3km 内最近沿途加油站提示
+        let fuelText: String
+        if ok, let f = fuelStops.first(where: { $0.along >= progress && $0.along - progress <= 3000 }) {
+            let dm = Int((f.along - progress).rounded())
+            let distStr = dm >= 1000 ? String(format: "%.1f km", Double(dm) / 1000.0) : "\(max(50, (dm / 50) * 50)) m"
+            fuelText = f.name.isEmpty ? "前方 \(distStr) 有加油站" : "前方 \(distStr) 加油站 · \(f.name)"
+        } else {
+            fuelText = ""
+        }
+        if fuelText != nextFuelText { nextFuelText = fuelText }
+    }
+
+    private func currentLaneZone(at progress: Double) -> LaneZone? {
+        guard !laneZones.isEmpty else { return nil }
+        var best: LaneZone?
+        var bestDist = 180.0
+        for z in laneZones {
+            let d = abs(z.along - progress)
+            if d < bestDist { bestDist = d; best = z }
+        }
+        return best
+    }
+
+    private static func encodeLanePacket(_ lanes: [Int], turnDir: String) -> String {
+        let cap = min(lanes.count, 8)
+        var sb = ""
+        for i in 0..<cap {
+            let b = lanes[i]
+            let rec = laneMatches(code: b, dir: turnDir) ? b : 255
+            sb += (0...14).contains(b) ? String(b, radix: 16) : "f"
+            sb += (0...14).contains(rec) ? String(rec, radix: 16) : "f"
+        }
+        return sb.isEmpty ? "#j" : "#j,\(sb)"
+    }
+
+    private static func laneMatches(code: Int, dir: String) -> Bool {
+        switch dir {
+        case "L", "SL": return [1, 2, 6, 7, 10].contains(code)
+        case "R", "SR": return [3, 4, 6, 7].contains(code)
+        case "U": return [5, 9, 10, 1].contains(code)
+        default: return [0, 2, 4, 7, 9].contains(code)
+        }
     }
 
     private func currentRoadLimit(at progress: Double) -> Int? {
@@ -177,8 +245,10 @@ final class OverseasOsmMetadata: ObservableObject {
                 self.lights = parsed.lights
                 self.facilities = mergedFacilities
                 self.speedZones = parsed.speedZones
+                self.laneZones = parsed.laneZones
+                self.fuelStops = parsed.fuelStops
                 self.revision += 1
-                self.status = "OSM：\(parsed.lights.count) 红绿灯 · \(parsed.facilities.count) 电子眼/警示 · \(parsed.speedZones.count) 限速段"
+                self.status = "OSM：\(parsed.lights.count) 红绿灯 · \(parsed.facilities.count) 电子眼/警示 · \(parsed.speedZones.count) 限速 · \(parsed.laneZones.count) 车道 · \(parsed.fuelStops.count) 加油站"
             }
         }
         DispatchQueue.main.async { [weak self] in
@@ -217,7 +287,14 @@ final class OverseasOsmMetadata: ObservableObject {
           node["barrier"="toll_booth"](\(bbox));
           node["railway"="level_crossing"](\(bbox));
           node["hazard"](\(bbox));
+          node["amenity"="fuel"](\(bbox));
+          way["amenity"="fuel"](\(bbox));
+          node["amenity"="school"](\(bbox));
+          way["amenity"="school"](\(bbox));
           way["maxspeed"](\(bbox));
+          way["turn:lanes"](\(bbox));
+          way["turn:lanes:forward"](\(bbox));
+          way["surface"~"^(gravel|dirt|unpaved|sand|mud|compacted)$"](\(bbox));
         );
         out body center;
         """
@@ -227,6 +304,8 @@ final class OverseasOsmMetadata: ObservableObject {
         let lights: [Light]
         let facilities: [Facility]
         let speedZones: [SpeedZone]
+        let laneZones: [LaneZone]
+        let fuelStops: [FuelStop]
     }
 
     private static func parseOverpassResponse(_ data: Data, route: MotorRoute) -> Parsed? {
@@ -262,6 +341,8 @@ final class OverseasOsmMetadata: ObservableObject {
         var lights: [Light] = []
         var facilities: [Facility] = []
         var speedZones: [SpeedZone] = []
+        var laneZones: [LaneZone] = []
+        var fuelStops: [FuelStop] = []
 
         for el in elements {
             guard let tags = el["tags"] as? [String: Any] else { continue }
@@ -279,10 +360,38 @@ final class OverseasOsmMetadata: ObservableObject {
             }
             guard let la = lat, let lo = lng else { continue }
 
+            let amenity = tags["amenity"] as? String ?? ""
+            if amenity == "fuel", let along = project(la, lo, maxDist: 120) {
+                let name = (tags["name"] as? String ?? tags["brand"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !fuelStops.contains(where: { abs($0.along - along) < 180 }) {
+                    fuelStops.append(FuelStop(along: along, name: name))
+                }
+                continue
+            }
+            if amenity == "school", let along = project(la, lo, maxDist: 75) {
+                if !facilities.contains(where: { $0.icon == 25 && abs($0.along - along) < 120 }) {
+                    facilities.append(Facility(point: MotorPoint(lat: la, lng: lo), along: along, speed: 0, icon: 25))
+                }
+                continue
+            }
+
             if type == "way" {
                 if let rawMax = tags["maxspeed"] as? String, let kmh = parseMaxSpeed(rawMax),
                    let along = project(la, lo, maxDist: 65) {
                     speedZones.append(SpeedZone(along: along, speed: kmh))
+                }
+                if let rawLanes = (tags["turn:lanes:forward"] as? String) ?? (tags["turn:lanes"] as? String),
+                   let along = project(la, lo, maxDist: 55) {
+                    let parsedLanes = parseTurnLanes(rawLanes)
+                    if !parsedLanes.isEmpty {
+                        laneZones.append(LaneZone(along: along, lanes: parsedLanes))
+                    }
+                }
+                if let surf = tags["surface"] as? String, !surf.isEmpty,
+                   let along = project(la, lo, maxDist: 50) {
+                    if !facilities.contains(where: { $0.icon == 25 && abs($0.along - along) < 200 }) {
+                        facilities.append(Facility(point: MotorPoint(lat: la, lng: lo), along: along, speed: 0, icon: 25))
+                    }
                 }
                 continue
             }
@@ -321,8 +430,37 @@ final class OverseasOsmMetadata: ObservableObject {
         return Parsed(
             lights: lights.sorted { $0.along < $1.along },
             facilities: facilities.sorted { $0.along < $1.along },
-            speedZones: speedZones.sorted { $0.along < $1.along }
+            speedZones: speedZones.sorted { $0.along < $1.along },
+            laneZones: laneZones.sorted { $0.along < $1.along },
+            fuelStops: fuelStops.sorted { $0.along < $1.along }
         )
+    }
+
+    /// 0.16.2.214：把 OSM turn:lanes 字符串（如 "left|through|through;right"）解析为圆屏 #j 车道编码（0..10）
+    static func parseTurnLanes(_ raw: String) -> [Int] {
+        let parts = raw.lowercased().split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count >= 2, parts.count <= 8 else { return [] }
+        var out: [Int] = []
+        for p in parts {
+            let tokens = Set(p.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) })
+            let hasS = tokens.contains("through") || tokens.contains("none") || tokens.contains("")
+            let hasL = tokens.contains("left") || tokens.contains("slight_left") || tokens.contains("sharp_left")
+            let hasR = tokens.contains("right") || tokens.contains("slight_right") || tokens.contains("sharp_right")
+            let hasU = tokens.contains("reverse")
+            let code: Int
+            if hasS && hasL && hasR { code = 7 }
+            else if hasL && hasR { code = 6 }
+            else if hasS && hasL { code = 2 }
+            else if hasS && hasR { code = 4 }
+            else if hasS && hasU { code = 9 }
+            else if hasL && hasU { code = 10 }
+            else if hasU { code = 5 }
+            else if hasL { code = 1 }
+            else if hasR { code = 3 }
+            else { code = 0 }
+            out.append(code)
+        }
+        return out
     }
 
     /// 解析 OSM maxspeed（支持 "50"、"60 km/h"、"30 mph"、"50;60" 等格式），返回 km/h。

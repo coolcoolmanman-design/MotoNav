@@ -2,6 +2,7 @@ import SwiftUI
 import CoreLocation
 import AVFoundation
 import UIKit
+import MapKit
 
 /// 版本：跟随 App 版本（见 Config.swift）
 ///
@@ -783,6 +784,23 @@ struct ContentView: View {
                 GlassChip(title: "清除记录", foreground: ContentView.sub, compact: true) { history.clear() }
             }
 
+            // 0.16.2.214：海外算路偏好（不走高速 / 不走收费路 / Google 摩托车模式）
+            HStack(spacing: 12) {
+                Toggle("不走高速", isOn: $settings.avoidHighway)
+                    .font(.caption).foregroundColor(AppTheme.text).tint(Self.pink)
+                Toggle("不走收费路", isOn: $settings.avoidTolls)
+                    .font(.caption).foregroundColor(AppTheme.text).tint(Self.cyan)
+            }
+            if settings.overseasProvider == .google {
+                Toggle("摩托车模式（TWO_WHEELER，不支持地区自动回退驾车）", isOn: $settings.overseasTwoWheeler)
+                    .font(.caption).foregroundColor(AppTheme.text).tint(Self.pink)
+            }
+
+            // 0.16.2.214：选定海外目的地后，支持 Apple Look Around 实景街景免费预览（iOS 16+，无覆盖自动隐藏）
+            if let end = ovEnd {
+                OverseasLookAroundCard(lat: end.lat, lng: end.lng, name: end.name)
+            }
+
             // 规划按钮
             GlassButton(title: ovBusy ? "规划中…" : "规划海外路线", icon: "map", style: .prominent, tint: Self.pink, enabled: !ovBusy && ovEnd != nil) {
                 planOverseas()
@@ -807,10 +825,33 @@ struct ContentView: View {
                             Image(systemName: i == ovSelected ? "checkmark.circle.fill" : "circle")
                                 .foregroundColor(i == ovSelected ? ContentView.cyan : ContentView.sub)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("方案 \(i + 1) · \(Int(ovRoutes[i].seconds / 60)) 分钟")
-                                    .foregroundColor(AppTheme.text)
-                                Text(String(format: "%.1f 公里", (ovRoutes[i].cum.last ?? 0) / 1000))
+                                HStack(spacing: 6) {
+                                    Text("方案 \(i + 1) · \(Int(ovRoutes[i].seconds / 60)) 分钟")
+                                        .foregroundColor(AppTheme.text)
+                                    if ovRoutes[i].hasTolls {
+                                        Text("含收费")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(.orange)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Capsule().fill(Color.orange.opacity(0.16)))
+                                    }
+                                    if !ovRoutes[i].trafficSegments.isEmpty {
+                                        Text("实时路况")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(ContentView.cyan)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(Capsule().fill(ContentView.cyan.opacity(0.16)))
+                                    }
+                                }
+                                let kmText = String(format: "%.1f 公里", (ovRoutes[i].cum.last ?? 0) / 1000)
+                                Text(ovRoutes[i].routeName.isEmpty ? kmText : "\(kmText) · \(ovRoutes[i].routeName)")
                                     .font(.caption).foregroundColor(ContentView.sub)
+                                    .lineLimit(1)
+                                if let adv = ovRoutes[i].advisories.first, !adv.isEmpty {
+                                    Text(adv)
+                                        .font(.caption2).foregroundColor(.orange.opacity(0.9))
+                                        .lineLimit(2)
+                                }
                             }
                             Spacer()
                         }.padding(.vertical, 6)
@@ -2185,4 +2226,73 @@ struct RouteCard: View {
 /// 收起键盘
 func hideKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+/// 0.16.2.214：海外目的地 Apple Look Around 实景街景免费预览（iOS 16+，无覆盖自动隐藏，零 Key）
+struct OverseasLookAroundCard: View {
+    let lat: Double
+    let lng: Double
+    let name: String
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            OverseasLookAroundCard16(lat: lat, lng: lng, name: name)
+        } else {
+            EmptyView()
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+private struct OverseasLookAroundCard16: View {
+    let lat: Double
+    let lng: Double
+    let name: String
+    @State private var scene: MKLookAroundScene?
+
+    var body: some View {
+        Group {
+            if let scene {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "binoculars.fill")
+                            .font(.caption2)
+                            .foregroundColor(ContentView.cyan)
+                        Text("目的地实景街景（Apple Look Around）")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(ContentView.sub)
+                        Spacer()
+                    }
+                    LookAroundSceneView(scene: scene)
+                        .frame(height: 118)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(ContentView.stroke, lineWidth: 1))
+                }
+            }
+        }
+        .task(id: "\(lat),\(lng)") {
+            scene = nil
+            let coord = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+            let req = MKLookAroundSceneRequest(coordinate: coord)
+            if let s = try? await req.scene {
+                scene = s
+            }
+        }
+    }
+}
+
+@available(iOS 16.0, *)
+private struct LookAroundSceneView: UIViewControllerRepresentable {
+    let scene: MKLookAroundScene
+    func makeUIViewController(context: Context) -> MKLookAroundViewController {
+        let vc = MKLookAroundViewController(scene: scene)
+        vc.isNavigationEnabled = false
+        vc.showsRoadLabels = false
+        vc.badgePosition = .bottomTrailing
+        return vc
+    }
+    func updateUIViewController(_ vc: MKLookAroundViewController, context: Context) {
+        if vc.scene !== scene { vc.scene = scene }
+    }
 }

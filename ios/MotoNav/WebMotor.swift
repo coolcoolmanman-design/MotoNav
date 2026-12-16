@@ -46,12 +46,21 @@ struct MotorStep { let instruction: String; let road: String; let action: String
     var start = 0; var distance = 0; var duration = 0
     var dir: String { action.contains("掉头") ? "U" : action.contains("左前") || action.contains("靠左") ? "SL" : action.contains("右前") || action.contains("靠右") ? "SR" : action.contains("左") ? "L" : action.contains("右") ? "R" : "S" }
 }
+struct MotorTrafficSeg {
+    let startM: Int
+    let endM: Int
+    let status: Int      // 2=缓行(黄), 3=拥堵(红), 4=严重拥堵(深红)
+}
 struct MotorRoute: Identifiable {
     let id = UUID(); let request: MotorRequest; let points: [MotorPoint]; let steps: [MotorStep]; let seconds: Int
+    let routeName: String; let advisories: [String]; let hasTolls: Bool; let trafficSegments: [MotorTrafficSeg]
     private let cumulative: [Double]
     private let coordinates: [(lat:Double,lng:Double)]
-    init(request: MotorRequest, points: [MotorPoint], steps: [MotorStep], seconds: Int) {
+    init(request: MotorRequest, points: [MotorPoint], steps: [MotorStep], seconds: Int,
+         routeName: String = "", advisories: [String] = [], hasTolls: Bool = false,
+         trafficSegments: [MotorTrafficSeg] = []) {
         self.request=request;self.points=points;self.steps=steps;self.seconds=seconds
+        self.routeName=routeName;self.advisories=advisories;self.hasTolls=hasTolls;self.trafficSegments=trafficSegments
         cumulative=RouteShape(points:points).cum
         coordinates=points.map{($0.lat,$0.lng)}
     }
@@ -177,7 +186,7 @@ final class WebMotorSession: ObservableObject {
     private var reroutePolicy = MotorReroutePolicy(), rerouteTask: Task<Void, Never>?
     private var routeTolerance = 25.0
     private var roadSent = "", footerSent = ""
-    private var lastBleSpeed = "", lastBleTurn = "", lastBleTrip = "", lastBleWeak = ""
+    private var lastBleSpeed = "", lastBleTurn = "", lastBleTrip = "", lastBleWeak = "", lastBleTraffic = ""
     private var lastMapFeedAt: TimeInterval = 0
     private var startedAt = Date(), tripMeters = 0.0, tripMax = 0, previousFix: CLLocation?
     private var viaProgress: [Double] = [], nextVia = 0, lastFix: Date?
@@ -206,7 +215,7 @@ final class WebMotorSession: ObservableObject {
         tracker=MotorRouteTracker(route.points);confirmedArrival=false;metadataSuspended=false;simulationTick=nil;realHeading=nil
         speed = 60; reroutePolicy.reset(); routeTolerance = 25; nextVia = 0; lastFix = nil; viaProgress = route.request.vias.map { v in nearestAlong(v) }
         roadSent = ""; footerSent = ""
-        lastBleSpeed = ""; lastBleTurn = ""; lastBleTrip = ""; lastBleWeak = ""
+        lastBleSpeed = ""; lastBleTurn = ""; lastBleTrip = ""; lastBleWeak = ""; lastBleTraffic = ""
         lastMapFeedAt = 0
         startedAt = Date(); tripMeters = 0; tripMax = 0; previousFix = nil
         announced = ""; status = simulate ? "模拟导航" : "定位导航"; token = UUID()
@@ -380,11 +389,21 @@ final class WebMotorSession: ObservableObject {
         let routeKey = overseas && osm.revision > 0 ? "\(route.id.uuidString)-osm\(osm.revision)" : route.id.uuidString
         let cappedLights = overseas ? Array(osm.lightCoords.prefix(200)) : []
         _ = MapFeeder.shared.onRoute(key: routeKey, coords: route.coords, lights: cappedLights)
+        // 0.16.2.214：Google Routes v2 实时路况分段 → 圆屏 #u 绿/黄/红拥堵彩线
+        if overseas {
+            var tm = "#u"
+            for sg in route.trafficSegments {
+                let part = ",\(sg.startM),\(sg.endM),\(sg.status)"
+                if tm.count + part.count > 480 { break }
+                tm += part
+            }
+            if tm != lastBleTraffic { lastBleTraffic = tm; BleLink.shared.send(tm) }
+        }
         let spdMsg = "#v,\(speed)"
         if spdMsg != lastBleSpeed { lastBleSpeed = spdMsg; BleLink.shared.send(spdMsg) }
         if lastBleWeak != "#x,0" { lastBleWeak = "#x,0"; BleLink.shared.send("#x,0") }
         if overseas {
-            osm.push(route: route, progress: progress, fresh: off <= routeTolerance && !rerouting, speed: speed)
+            osm.push(route: route, progress: progress, fresh: off <= routeTolerance && !rerouting, speed: speed, turnDir: step.dir)
         } else {
             WebRouteMetadata.shared.push(route:route,progress:progress,fresh:off<=routeTolerance && !rerouting,speed:speed)
         }
@@ -672,8 +691,14 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
         map.isPitchEnabled = false
         map.showsCompass = false
         map.showsScale = false
-        map.showsTraffic = false
-        map.showsBuildings = false
+        map.showsTraffic = true
+        map.showsBuildings = true
+        if #available(iOS 16.0, *) {
+            let cfg = MKStandardMapConfiguration(elevationStyle: .realistic)
+            cfg.showsTraffic = true
+            cfg.pointOfInterestFilter = .excludingAll
+            map.preferredConfiguration = cfg
+        }
         map.showsUserLocation = false
         map.pointOfInterestFilter = .excludingAll
         map.overrideUserInterfaceStyle = Settings.shared.paletteNight ? .dark : .light
@@ -701,6 +726,8 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
         map.settings.zoomGestures = true
         map.settings.rotateGestures = false
         map.settings.tiltGestures = false
+        map.isTrafficEnabled = true
+        map.isBuildingsEnabled = true
         applyNightStyle(map)
         container.addSubview(map)
         self.gmsMap = map

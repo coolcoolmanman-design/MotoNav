@@ -206,6 +206,7 @@ struct IndependentNavigationView: View {
     @ObservedObject var guide=WebMotorSession.shared
     @ObservedObject var settings=Settings.shared
     @ObservedObject var metadata=WebRouteMetadata.shared
+    @ObservedObject var osm=OverseasOsmMetadata.shared
     @Environment(\.dismiss) private var dismiss
     @State private var confirmExit=false
     /// 跟车头向上；用户捏合/拖动后暂停，约 7 秒空闲自动恢复（类高德）
@@ -260,6 +261,14 @@ struct IndependentNavigationView: View {
                             .foregroundColor(ContentView.sub).lineLimit(1)
                         Spacer(minLength:0)
                     }.padding(.horizontal,14).padding(.vertical,8)
+                        .liquidGlass(RoundedRectangle(cornerRadius: 14))
+                }
+                if settings.overseasNav, !osm.nextFuelText.isEmpty, !guide.overview {
+                    HStack(spacing:6){
+                        Image(systemName: "fuelpump.fill").font(.caption2).foregroundColor(ContentView.cyan)
+                        Text(osm.nextFuelText).font(.caption).foregroundColor(AppTheme.text).lineLimit(1)
+                        Spacer(minLength:0)
+                    }.padding(.horizontal,14).padding(.vertical,7)
                         .liquidGlass(RoundedRectangle(cornerRadius: 14))
                 }
                 Spacer()
