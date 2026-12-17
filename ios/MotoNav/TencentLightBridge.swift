@@ -63,6 +63,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
     var onLightChange: (() -> Void)?
 
     private var activated = false
+    /// 0.16.2.218：本对象当前是否已注册到 TNKRideNavManager（被 unregisterAllNavDelegates 清掉后置 false）
+    private var navDelegateRegistered = false
     private var routeSearching = false
     private var activeSeq = 0              // 会话代际：finish/start 快速交替时丢弃旧回调
     private var lastStartFailLog = Date.distantPast
@@ -136,6 +138,7 @@ final class TencentLightBridge: NSObject, ObservableObject {
         sv.key = key
         let mgr = TNKRideNavManager.sharedInstance()
         mgr.register(self)
+        navDelegateRegistered = true
         let uiSel = NSSelectorFromString("registerUIDelegate:")
         if mgr.responds(to: uiSel) { _ = mgr.perform(uiSel, with: self) }
         mgr.vehicleType = TNKRideVehicleType(rawValue: 2)   // 2 = 电动自行车档（eBike）              // 电动自行车档位，速度画像最接近摩托
@@ -153,10 +156,15 @@ final class TencentLightBridge: NSObject, ObservableObject {
         guard activated else { return }
         guard coords.count >= 2 else { NaviDiag.log("tnav: 路线坐标不足"); return }
         // 0.16.2.218：腾讯电摩会话 start/stop 会 unregisterAllNavDelegates，导致本桥接被永久注销、
-        // 切回高德后「腾讯读秒：已停止 | GPS:无回调」。每次开始路线前确保重新注册。
-        let navMgr = TNKRideNavManager.sharedInstance()
-        let navRunning = (navMgr.value(forKey: "running") as? Bool) ?? false
-        if !navRunning { navMgr.register(self) }
+        // 切回高德后「腾讯读秒：已停止 | GPS:无回调」。登记状态被清掉时，在开始路线前重新注册。
+        if !navDelegateRegistered {
+            let navMgr = TNKRideNavManager.sharedInstance()
+            let navRunning = (navMgr.value(forKey: "running") as? Bool) ?? false
+            if !navRunning {
+                navMgr.register(self)
+                navDelegateRegistered = true
+            }
+        }
 
         let seq = { self.activeSeq += 1; return self.activeSeq }()   // 新会话，作废旧回调（不因上次算路未回而丢弃新路线）
         routeSearching = true
@@ -296,7 +304,13 @@ final class TencentLightBridge: NSObject, ObservableObject {
             if mgr.responds(to: unUiSel) { _ = mgr.perform(unUiSel) }
         }
         activated = false
+        navDelegateRegistered = false
         NaviDiag.log("tnav: key 已更换，等待重新激活")
+    }
+
+    /// 0.16.2.218：TencentRideSession 调用 unregisterAllNavDelegates 后清掉登记标记，下次 beginRoute 重新注册
+    func noteDelegatesCleared() {
+        navDelegateRegistered = false
     }
 
     /// 同步高德模拟导航暂停/继续

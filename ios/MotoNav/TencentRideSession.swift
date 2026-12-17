@@ -210,6 +210,7 @@ final class TencentRideSession: NSObject, ObservableObject {
         let mgr = TNKRideNavManager.sharedInstance()
         mgr.stopNav()
         mgr.unregisterAllNavDelegates()
+        TencentLightBridge.shared.noteDelegatesCleared()
 
         // 0.16.2.217：创建并注册腾讯官方 TNKRideNavView（关闭冗余内置按钮、开启官方路线红绿灯倒计时）
         let nv = TNKRideNavView(frame: UIScreen.main.bounds, config: nil)
@@ -320,6 +321,7 @@ final class TencentRideSession: NSObject, ObservableObject {
         mgr.locationSimulator.enabled = false
         mgr.stopNav()
         mgr.unregisterAllNavDelegates()
+        TencentLightBridge.shared.noteDelegatesCleared()
         navView = nil
         uiDelegateRegistered = false
 
