@@ -505,7 +505,7 @@ final class NaviBridge: NSObject, ObservableObject {
         MapFeeder.shared.onNaviEnd()
         if wasEmulating {
             // 0.16.2.164：模拟导航结束立即清除模拟坐标与圆屏模拟位姿，恢复手机真实 GPS 定位
-            myLat = .nan; myLng = .nan; lastNaviPos = nil
+            myLat = .nan; myLng = .nan; lastNaviPos = nil; lastStrongFixAt = .distantPast
             MapFeeder.shared.clearSimulatedState()
         }
         ShareGuide.shared.stop()
@@ -539,7 +539,7 @@ final class NaviBridge: NSObject, ObservableObject {
     }
 
     private func resetState() {
-        tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil; lastNaviPos = nil
+        tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil; lastNaviPos = nil; lastStrongFixAt = .distantPast
         curDir = ""; curAngle = nil; angleKey = ""; lastRouteKey = ""
         baseDist = 0; speedMps = 0
         naviInfoPrevRawDist = -1; naviInfoPrevStep = -1; naviInfoPrevAt = .distantPast
@@ -1047,6 +1047,8 @@ final class NaviBridge: NSObject, ObservableObject {
 
     /// .178：真实导航中手机 GPS 直通兜底（修复车速虚高/滞后，及 mnLocation 停帧时朝向回正北 0° 的问题）。
     private var lastNaviPos: (lat: Double, lng: Double, at: Date)?
+    /// 0.16.2.218：最近一次强卫星定位（非网络辅助且精度 ≤50m）时间
+    private var lastStrongFixAt = Date.distantPast
     private var lastGoodHeading: Double?
     private var phoneTrackPos: (lat: Double, lng: Double)?
     private static func bearingDeg(fromLat: Double, fromLng: Double, toLat: Double, toLng: Double) -> Double {
@@ -1423,16 +1425,58 @@ extension NaviBridge {
     // 位置和车速 → 圆屏车速、小地图位置
     @objc(driveManager:updateNaviLocation:)
     func mnLocation(_ m: AMapNaviDriveManager, location l: AMapNaviLocation?) {
-        guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else {
+        guard arrival.acceptsCallbacks(arrival.generation), let l = l, !cruising else {
             gpsLog("❌丢帧 state=\(arrival.state) gen=\(arrival.generation) cruising=\(cruising) 有帧=\(l != nil)")
             return
         }
-        // 0.16.2.211：100% 纯高德 iOS SDK 原生 AMapNaviLocation（速度单位 km/h、道路吸附坐标、融合航向）
-        let kmh = max(0, l.speed)
-        speedKmhNow = kmh
-        speedMps = emuPaused ? 0 : Double(kmh) / 3.6
-        if uiSpeed != kmh { uiSpeed = kmh }
-        let headingUsable = l.heading >= 0
+        // 0.16.2.218：
+        // 1) 规划态/巡航前也接收定位用于车速与圆屏位置（0.217 起 state=planning 整帧丢弃，
+        //    实测启动/重算阶段出现「❌丢帧 state=planning」，定位与车速整体不更新）；
+        // 2) 高德弱星/高架下会退化为网络辅助点（isNetworkNavi，精度常 100~500m）：
+        //    这种点不能当位置，更不能按位移推车速（198m 精度 2s 抖动会推出 30km/h 假速度）；
+        // 3) 强卫星点且原生速度=0 时，才用剩余里程差分或 2~6.5s 坐标位移平滑兜底。
+        let now = Date()
+        let acc = l.accuracy
+        let weakFix = l.isNetworkNavi || acc > 50
+        var kmh = max(0, l.speed)
+        var via = "原生"
+        if kmh == 0 && !emulating {
+            if weakFix {
+                if let infoSpd = naviInfoDerivedSpeedKmh(), infoSpd > 0 {
+                    kmh = infoSpd; via = "里程差分"
+                } else if now.timeIntervalSince(lastStrongFixAt) < 6.0, Date().timeIntervalSince(lastLocAt) < 6.0 {
+                    kmh = max(0, speedKmhNow); via = "保持"
+                } else {
+                    kmh = 0; via = "弱定位"
+                }
+            } else if let c = l.coordinate, let prev = lastNaviPos {
+                let dt = now.timeIntervalSince(prev.at)
+                if dt >= 2.0 && dt <= 6.5 {
+                    let d = Self.distM(prev.lat, prev.lng, Double(c.latitude), Double(c.longitude))
+                    let floorM = max(4.0, acc * 0.3)
+                    if d >= floorM && d < 180 {
+                        let inst = min(150.0, d / dt * 3.6)
+                        kmh = speedKmhNow > 0 ? Int((inst * 0.5 + Double(speedKmhNow) * 0.5).rounded()) : Int(inst.rounded())
+                        via = "位移"
+                    } else if d < floorM {
+                        kmh = 0; via = "静止"
+                    }
+                }
+            }
+        }
+        // 位移锚点只用强卫星点推进；弱定位不污染锚点
+        if !weakFix, let c = l.coordinate {
+            if let prev = lastNaviPos {
+                if now.timeIntervalSince(prev.at) >= 2.0 {
+                    lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+                }
+            } else {
+                lastNaviPos = (Double(c.latitude), Double(c.longitude), now)
+            }
+            lastStrongFixAt = now
+        }
+        let staleWeak = weakFix && now.timeIntervalSince(lastStrongFixAt) < 8.0
+        let headingUsable = l.heading >= 0 && !weakFix
         if headingUsable {
             lastGoodHeading = l.heading
             cruiseHeading = l.heading
@@ -1441,17 +1485,25 @@ extension NaviBridge {
         let coord = l.coordinate.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "nil"
         let matchTag = l.isMatchNaviPath ? "道路" : "偏离"
         let netTag = l.isNetworkNavi ? "网络" : "卫星"
-        gpsLog("高德原生 spd=\(l.speed)km/h hdg=\(Int(effHeading)) acc=\(Int(l.accuracy))m \(matchTag)/\(netTag) sig=\(m.gpsSignalStrength.rawValue) 坐标=\(coord)")
-        lastLocAt = Date()
+        let spdTag = (l.speed <= 0 && kmh > 0) ? "\(l.speed)→\(kmh)km/h(\(via))" : "\(kmh)km/h(\(via))"
+        gpsLog("高德原生 spd=\(spdTag) hdg=\(Int(effHeading)) acc=\(Int(acc))m \(matchTag)/\(netTag) sig=\(m.gpsSignalStrength.rawValue) 坐标=\(coord)")
+        speedKmhNow = kmh
+        speedMps = emuPaused ? 0 : Double(kmh) / 3.6
+        if uiSpeed != kmh { uiSpeed = kmh }
+        let msg = "#v,\(kmh)"
+        if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
+        // 弱定位点（100m+ 网络辅助）在近期有可信卫星点时只更新诊断/车速，不刷新位置/航向，避免圆屏位置跳变
+        if staleWeak { return }
+        lastLocAt = now
         if let c = l.coordinate {
             myLat = Double(c.latitude); myLng = Double(c.longitude)
             if let p = tripPosition { let d = Self.distM(p.lat, p.lng, myLat, myLng); if d < 300 { tripMeters += d } }
             tripPosition = (myLat, myLng); tripMaxKmh = max(tripMaxKmh, kmh)
-            if !emulating {
+            if !emulating && navigating {
                 let recLoc = CLLocation(
                     coordinate: CLLocationCoordinate2D(latitude: myLat, longitude: myLng),
                     altitude: l.altitude,
-                    horizontalAccuracy: max(1, l.accuracy),
+                    horizontalAccuracy: max(1, acc),
                     verticalAccuracy: -1,
                     course: effHeading,
                     speed: Double(kmh) / 3.6,
@@ -1462,8 +1514,6 @@ extension NaviBridge {
             ShareGuide.shared.onLocation(myLat, myLng)
             MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: effHeading, kmh: kmh)
         }
-        let msg = "#v,\(kmh)"
-        if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
     }
 
     // 电子眼：测速牌取按车速提前范围内最近的一个有限速的；前方 1 公里内的都画在小地图上

@@ -73,6 +73,9 @@ final class TencentRideSession: NSObject, ObservableObject {
     private var lastFallbackGuideAt = Date.distantPast
     private var lastFallbackDistSent = -1
     private var uiDelegateRegistered = false
+    /// 0.16.2.217：腾讯官方 TNKRideNavView 实例（必须挂到 TNKRideNavManager 才能拉起诱导面板与红绿灯倒计时通道）
+    private(set) var navView: TNKRideNavView?
+    private var smoothedKmh: Double = 0
 
     private var rawLocCount = 0
     private var rawNavCount = 0
@@ -197,26 +200,37 @@ final class TencentRideSession: NSObject, ObservableObject {
 
     func start(emulate: Bool) {
         guard routeReady, !navigating, let opt = routeOptions.first(where: { $0.id == selectedRouteID }) else { return }
-        // 停止其他可能冲突的导航/静默会话，确保 TNKRideNavManager 独占定位与圆屏
+        // 停止其他可能冲突的导航/静默会话，并彻底释放高德 AMapNaviDriveManager 防止后台抢占 GNSS
         NaviBridge.shared.stop()
         NaviBridge.shared.stopCruise()
+        _ = NaviBridge.shared.releaseForWebMetadata()
         WebMotorSession.shared.stop()
         TencentLightBridge.shared.stopRoute()
 
         let mgr = TNKRideNavManager.sharedInstance()
-        mgr.unregisterAllNavDelegates()
-        let unUiSel = NSSelectorFromString("unregisterAllUIDelegates")
-        if mgr.responds(to: unUiSel) { _ = mgr.perform(unUiSel) }
-        mgr.register(self)
-        let uiSel = NSSelectorFromString("registerUIDelegate:")
-        if mgr.responds(to: uiSel) {
-            _ = mgr.perform(uiSel, with: self)
-            uiDelegateRegistered = true
-        } else {
-            uiDelegateRegistered = false
-        }
-        mgr.vehicleType = TNKRideVehicleType(rawValue: 2)
         mgr.stopNav()
+        mgr.unregisterAllNavDelegates()
+
+        // 0.16.2.217：创建并注册腾讯官方 TNKRideNavView（关闭冗余内置按钮、开启官方路线红绿灯倒计时）
+        let nv = TNKRideNavView(frame: UIScreen.main.bounds, config: nil)
+        nv.showUIElements = false
+        nv.navigationPanelEnabled = false
+        nv.showBottomToolbar = false
+        nv.showExitButton = false
+        nv.showSettingButton = false
+        nv.showOverviewButton = false
+        nv.showRouteRefreshButton = false
+        nv.showCurrentSpeedView = false
+        nv.showBroadCastButton = false
+        nv.showToast = false
+        nv.lightCountDownTimerHidden = false
+        nv.dayNightMode = Settings.shared.paletteNight ? TNKNavDayNightModeAlwaysNight : TNKNavDayNightModeAlwaysDay
+        navView = nv
+
+        mgr.register(nv)
+        mgr.register(self)
+        uiDelegateRegistered = true
+        mgr.vehicleType = TNKRideVehicleType(rawValue: 2)
 
         emulating = emulate
         emuPaused = false
@@ -225,7 +239,7 @@ final class TencentRideSession: NSObject, ObservableObject {
         navigating = true
         startedAt = Date()
         tripMeters = 0; tripMaxKmh = 0; lastPos = nil
-        speedAnchorCoord = nil; speedAnchorAt = .distantPast
+        speedAnchorCoord = nil; speedAnchorAt = .distantPast; smoothedKmh = 0
         lastFallbackGuideAt = .distantPast; lastFallbackDistSent = -1
         routeKeySent = ""; lastRoadText = ""; lastBottomText = ""; lastTrip = ""
         lastSpeedMsg = ""; lastVoice = ""; lastLightDistMsg = ""
@@ -306,8 +320,7 @@ final class TencentRideSession: NSObject, ObservableObject {
         mgr.locationSimulator.enabled = false
         mgr.stopNav()
         mgr.unregisterAllNavDelegates()
-        let unUiSel = NSSelectorFromString("unregisterAllUIDelegates")
-        if mgr.responds(to: unUiSel) { _ = mgr.perform(unUiSel) }
+        navView = nil
         uiDelegateRegistered = false
 
         BleLink.shared.dropNavigationTransient()
@@ -433,30 +446,53 @@ extension TencentRideSession: TNKRideNavDelegate {
             let heading = location.matchedCourse >= 0 ? location.matchedCourse
                 : (location.location.course >= 0 ? location.location.course : self.currentHeading)
             let now = Date()
+            let acc = max(5.0, location.location.horizontalAccuracy)
+            // 0.16.2.218：TNKLocation 精度 >60m 视为弱定位，直接忽略位置/速度（防跳点）
+            let goodFix = acc <= 60
             var derivedKmh: Int? = nil
-            if let anchor = self.speedAnchorCoord {
-                let dt = now.timeIntervalSince(self.speedAnchorAt)
-                if dt >= 0.6 {
-                    let dist = Self.coordDistM(anchor, coord)
-                    if dt <= 4.0 && dist >= 1.5 && dist < 120 {
-                        derivedKmh = Int((dist / dt * 3.6).rounded())
-                    } else if dt >= 2.5 && dist < 1.5 {
-                        derivedKmh = 0
+            if goodFix {
+                // 位移推速窗口 2.0~6.5s + 精度噪声地板 + EMA 平滑
+                if let anchor = self.speedAnchorCoord {
+                    let dt = now.timeIntervalSince(self.speedAnchorAt)
+                    if dt >= 2.0 && dt <= 6.5 {
+                        let dist = Self.coordDistM(anchor, coord)
+                        let floorM = max(3.5, acc * 0.3)
+                        if dist >= floorM && dist < 200 {
+                            let inst = min(160.0, dist / dt * 3.6)
+                            self.smoothedKmh = self.smoothedKmh > 0.5 ? (inst * 0.5 + self.smoothedKmh * 0.5) : inst
+                            derivedKmh = Int(self.smoothedKmh.rounded())
+                        } else if dist < floorM {
+                            self.smoothedKmh *= 0.35
+                            derivedKmh = self.smoothedKmh < 1.5 ? 0 : Int(self.smoothedKmh.rounded())
+                        }
+                        self.speedAnchorCoord = coord
+                        self.speedAnchorAt = now
+                    } else if dt > 6.5 {
+                        self.smoothedKmh = 0
+                        self.speedAnchorCoord = coord
+                        self.speedAnchorAt = now
                     }
+                } else {
                     self.speedAnchorCoord = coord
                     self.speedAnchorAt = now
                 }
-            } else {
-                self.speedAnchorCoord = coord
-                self.speedAnchorAt = now
             }
+            if !goodFix {
+                self.lastMatchDiag = "弱定位 acc=\(Int(location.location.horizontalAccuracy))m（忽略）"
+                if self.rawLocCount <= 5 || self.rawLocCount % 5 == 0 { self.refreshDiag() }
+                return
+            }
+            let gpsSpeed = location.location.speed
             let rawSpd: Int
-            if location.location.speed >= 0 {
-                rawSpd = Int((location.location.speed * 3.6).rounded())
+            // 0.16.2.218：TNKLocation 速度常为 0（字段无效），0.217 用 >=0 判定导致永远取 0、位移推速永远不生效
+            if gpsSpeed >= 1.0 {
+                let hw = gpsSpeed * 3.6
+                self.smoothedKmh = self.smoothedKmh > 0.5 ? (hw * 0.5 + self.smoothedKmh * 0.5) : hw
+                rawSpd = Int(self.smoothedKmh.rounded())
             } else if let dk = derivedKmh {
                 rawSpd = dk
             } else {
-                rawSpd = self.uiSpeed
+                rawSpd = self.smoothedKmh > 0.5 ? Int(self.smoothedKmh.rounded()) : max(0, self.uiSpeed)
             }
             let kmh = self.emulating ? (self.emuPaused ? 0 : self.emuSpeed) : max(0, rawSpd)
 
@@ -663,35 +699,15 @@ struct TencentRideNaviScreen: View {
     @ObservedObject var session = TencentRideSession.shared
     @ObservedObject var settings = Settings.shared
     let onDismiss: () -> Void
-    @State private var mapViewRef: MAMapView?
+    @State private var showQuickSettings = false
 
     var body: some View {
         ZStack {
-            TencentRideMapView(
-                coords: session.routeOptions.first(where: { $0.id == session.selectedRouteID })?.coords ?? [],
-                position: session.currentCoord,
-                heading: session.currentHeading,
-                night: settings.paletteNight,
-                onMapReady: { mapViewRef = $0 }
+            TencentOfficialRideNavView(
+                navView: session.navView,
+                night: settings.paletteNight
             )
             .ignoresSafeArea()
-
-            // 地图原位钉住最多 2 个路口红绿灯读秒圆标
-            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
-                ZStack {
-                    if let mv = mapViewRef {
-                        ForEach(session.displayLights) { lc in
-                            let pt = mv.convert(lc.coord, toPointTo: mv)
-                            if pt.x.isFinite && pt.y.isFinite && pt.x > -40 && pt.y > -40
-                                && pt.x < mv.bounds.width + 40 && pt.y < mv.bounds.height + 40 {
-                                TrafficLightBadge(state: lc.state, sec: lc.countdown, dist: lc.distance)
-                                    .position(pt)
-                            }
-                        }
-                    }
-                }
-            }
-            .allowsHitTesting(false)
 
             VStack(spacing: 10) {
                 topHudCard
@@ -848,83 +864,30 @@ struct TencentRideNaviScreen: View {
     }
 }
 
-private struct TencentRideMapView: UIViewRepresentable {
-    let coords: [CLLocationCoordinate2D]
-    let position: CLLocationCoordinate2D?
-    let heading: Double
+private struct TencentOfficialRideNavView: UIViewRepresentable {
+    let navView: TNKRideNavView?
     let night: Bool
-    let onMapReady: (MAMapView) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> MAMapView {
-        let m = MAMapView()
-        m.delegate = context.coordinator
-        m.showsScale = false
-        m.showsCompass = false
-        m.showsUserLocation = false
-        m.isRotateEnabled = true
-        m.isRotateCameraEnabled = true
-        m.cameraDegree = 40
-        m.zoomLevel = 17.5
-        DispatchQueue.main.async { onMapReady(m) }
-        return m
+    func makeUIView(context: Context) -> UIView {
+        let host = UIView(frame: UIScreen.main.bounds)
+        host.backgroundColor = night ? .black : .systemBackground
+        attach(navView, to: host)
+        return host
     }
 
-    func updateUIView(_ m: MAMapView, context: Context) {
-        m.mapType = night ? .standardNight : .standard
-        if context.coordinator.routeCount != coords.count {
-            if let old = context.coordinator.routeLine { m.remove(old) }
-            context.coordinator.routeCount = coords.count
-            if coords.count >= 2 {
-                var pts = coords
-                let line = MAPolyline(coordinates: &pts, count: UInt(pts.count))
-                context.coordinator.routeLine = line
-                m.add(line)
-            }
-        }
-        if let p = position {
-            if let old = context.coordinator.puck {
-                old.coordinate = p
-            } else {
-                let a = MAPointAnnotation()
-                a.coordinate = p
-                context.coordinator.puck = a
-                m.addAnnotation(a)
-            }
-            m.setCenter(p, animated: true)
-            m.rotationDegree = CGFloat(heading)
-        }
+    func updateUIView(_ host: UIView, context: Context) {
+        attach(navView, to: host)
+        navView?.dayNightMode = night ? TNKNavDayNightModeAlwaysNight : TNKNavDayNightModeAlwaysDay
+        navView?.lightCountDownTimerHidden = false
     }
 
-    final class Coordinator: NSObject, MAMapViewDelegate {
-        var routeCount = -1
-        var routeLine: MAPolyline?
-        var puck: MAPointAnnotation?
-
-        func mapView(_ mapView: MAMapView!, rendererFor overlay: MAOverlay!) -> MAOverlayRenderer! {
-            guard let line = overlay as? MAPolyline else { return nil }
-            let r = MAPolylineRenderer(polyline: line)
-            r?.lineWidth = 8
-            r?.strokeColor = UIColor(red: 0.12, green: 0.65, blue: 0.98, alpha: 0.95)
-            r?.lineJoinType = kMALineJoinRound
-            r?.lineCapType = kMALineCapRound
-            return r
-        }
-
-        func mapView(_ mapView: MAMapView!, viewFor annotation: MAAnnotation!) -> MAAnnotationView! {
-            guard annotation === puck else { return nil }
-            let id = "tnkPuck"
-            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id) ?? MAAnnotationView(annotation: annotation, reuseIdentifier: id)
-            let sz: CGFloat = 22
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: sz, height: sz))
-            v?.image = renderer.image { ctx in
-                UIColor.white.setFill()
-                ctx.cgContext.fillEllipse(in: CGRect(x: 0, y: 0, width: sz, height: sz))
-                UIColor(red: 0.0, green: 0.48, blue: 1.0, alpha: 1.0).setFill()
-                ctx.cgContext.fillEllipse(in: CGRect(x: 3, y: 3, width: sz - 6, height: sz - 6))
-            }
-            return v
+    private func attach(_ nv: TNKRideNavView?, to host: UIView) {
+        guard let nv else { return }
+        if nv.superview !== host {
+            nv.removeFromSuperview()
+            nv.frame = host.bounds
+            nv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            host.addSubview(nv)
         }
     }
 }

@@ -152,6 +152,11 @@ final class TencentLightBridge: NSObject, ObservableObject {
         activate()
         guard activated else { return }
         guard coords.count >= 2 else { NaviDiag.log("tnav: 路线坐标不足"); return }
+        // 0.16.2.218：腾讯电摩会话 start/stop 会 unregisterAllNavDelegates，导致本桥接被永久注销、
+        // 切回高德后「腾讯读秒：已停止 | GPS:无回调」。每次开始路线前确保重新注册。
+        let navMgr = TNKRideNavManager.sharedInstance()
+        let navRunning = (navMgr.value(forKey: "running") as? Bool) ?? false
+        if !navRunning { navMgr.register(self) }
 
         let seq = { self.activeSeq += 1; return self.activeSeq }()   // 新会话，作废旧回调（不因上次算路未回而丢弃新路线）
         routeSearching = true
