@@ -284,7 +284,7 @@ final class TencentLightBridge: NSObject, ObservableObject {
         } else {
             mgr.locationSimulator.enabled = false
         }
-        armTrafficLightCountdown(mgr)
+        Self.armTrafficLightCountdown(mgr)
         let ok = mgr.startNav(with: 0)
         let bid = Bundle.main.bundleIdentifier ?? "?"
         diagStage = ok
@@ -457,7 +457,7 @@ final class TencentLightBridge: NSObject, ObservableObject {
 extension TencentLightBridge: TNKRideNavDelegate {
 
     @objc(rideNavManager:didUpdateTrafficLightCountdownInfo:)
-    func rideNavManager(_ manager: TNKRideNavManager, didUpdateTrafficLightCountdownInfo info: TNKNonMotorTrafficLightCountdownInfo) {
+    func rideNavManager(_ manager: TNKRideNavManager, didUpdate info: TNKNonMotorTrafficLightCountdownInfo) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.rawLightCount += 1
@@ -557,7 +557,7 @@ extension TencentLightBridge: TNKRideNavDelegate {
 
     /// 导航进度（节流：剩余距离每变 500m 记一条，用于确认模拟车在动）
     @objc(rideNavManager:updateNavigationData:)
-    func rideNavManager(_ manager: TNKRideNavManager, updateNavigationData navigationData: TNKRideNavigationData) {
+    func rideNavManager(_ manager: TNKRideNavManager, update navigationData: TNKRideNavigationData) {
         let d = navigationData
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -575,7 +575,7 @@ extension TencentLightBridge: TNKRideNavDelegate {
 
     /// 投屏信息（备用进度源，前 3 条全记）
     @objc(rideNavManager:updateBriefInfoData:)
-    func rideNavManager(_ manager: TNKRideNavManager, updateBriefInfoData briefInfoData: TNKRideNavigationBriefInfoData) {
+    func rideNavManager(_ manager: TNKRideNavManager, update briefInfoData: TNKRideNavigationBriefInfoData) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.rawBriefCount += 1

@@ -546,7 +546,7 @@ extension TencentRideSession: TNKRideNavDelegate {
     }
 
     @objc(rideNavManager:updateNavigationData:)
-    func rideNavManager(_ manager: TNKRideNavManager, updateNavigationData d: TNKRideNavigationData) {
+    func rideNavManager(_ manager: TNKRideNavManager, update d: TNKRideNavigationData) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.navigating else { return }
             self.rawNavCount += 1
@@ -614,7 +614,7 @@ extension TencentRideSession: TNKRideNavDelegate {
     }
 
     @objc(rideNavManager:updateBriefInfoData:)
-    func rideNavManager(_ manager: TNKRideNavManager, updateBriefInfoData b: TNKRideNavigationBriefInfoData) {
+    func rideNavManager(_ manager: TNKRideNavManager, update b: TNKRideNavigationBriefInfoData) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.navigating else { return }
             let voice = b.voiceText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -629,7 +629,7 @@ extension TencentRideSession: TNKRideNavDelegate {
     }
 
     @objc(rideNavManager:didUpdateTrafficLightCountdownInfo:)
-    func rideNavManager(_ manager: TNKRideNavManager, didUpdateTrafficLightCountdownInfo info: TNKNonMotorTrafficLightCountdownInfo) {
+    func rideNavManager(_ manager: TNKRideNavManager, didUpdate info: TNKNonMotorTrafficLightCountdownInfo) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.navigating else { return }
             self.rawLightCount += 1
