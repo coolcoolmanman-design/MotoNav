@@ -284,6 +284,7 @@ final class TencentLightBridge: NSObject, ObservableObject {
         } else {
             mgr.locationSimulator.enabled = false
         }
+        armTrafficLightCountdown(mgr)
         let ok = mgr.startNav(with: 0)
         let bid = Bundle.main.bundleIdentifier ?? "?"
         diagStage = ok
@@ -311,6 +312,22 @@ final class TencentLightBridge: NSObject, ObservableObject {
     /// 0.16.2.218：TencentRideSession 调用 unregisterAllNavDelegates 后清掉登记标记，下次 beginRoute 重新注册
     func noteDelegatesCleared() {
         navDelegateRegistered = false
+    }
+
+    /// 0.16.2.219：在 startNav 前置位腾讯 SDK 的红绿灯读秒开关。
+    /// TNKRideNavView 的 lightCountDownTimerHidden setter 会调用 [self.navManager setTrafficLightCountdownEnable:!hidden]，
+    /// 但 navManager 要等 rideNavManagerDidStart 才绑定，start() 里创建 View 时设置会发给 nil 而丢失；
+    /// 必须在 startNav 前直接调用 manager 的 setTrafficLightCountdownEnable:YES，
+    /// 让 OnDidStartNavigation 里的 consumePendingTrafficLightCountdownEnable 真正启用读秒。
+    static func armTrafficLightCountdown(_ mgr: TNKRideNavManager = TNKRideNavManager.sharedInstance()) {
+        let sel = NSSelectorFromString("setTrafficLightCountdownEnable:")
+        guard mgr.responds(to: sel),
+              let imp = class_getMethodImplementation(type(of: mgr), sel) else {
+            NaviDiag.log("tnav: setTrafficLightCountdownEnable: 不存在，跳过读秒开启")
+            return
+        }
+        typealias SetBoolIMP = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(imp, to: SetBoolIMP.self)(mgr, sel, true)
     }
 
     /// 同步高德模拟导航暂停/继续
@@ -439,8 +456,8 @@ final class TencentLightBridge: NSObject, ObservableObject {
 
 extension TencentLightBridge: TNKRideNavDelegate {
 
-    func rideNavManager(_ manager: TNKRideNavManager!, didUpdateTrafficLightCountdownInfo info: TNKNonMotorTrafficLightCountdownInfo!) {
-        guard let info else { return }
+    @objc(rideNavManager:didUpdateTrafficLightCountdownInfo:)
+    func rideNavManager(_ manager: TNKRideNavManager, didUpdateTrafficLightCountdownInfo info: TNKNonMotorTrafficLightCountdownInfo) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.rawLightCount += 1
@@ -518,7 +535,8 @@ extension TencentLightBridge: TNKRideNavDelegate {
         return hypot(dLat, dLng)
     }
 
-    func rideNavManagerDidStop(_ manager: TNKRideNavManager!) {
+    @objc(rideNavManagerDidStop:)
+    func rideNavManagerDidStop(_ manager: TNKRideNavManager) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.light = Light()
@@ -528,7 +546,8 @@ extension TencentLightBridge: TNKRideNavDelegate {
     }
 
     /// 会话真正启动（startNav=true 后异步确认）
-    func rideNavManagerDidStart(_ manager: TNKRideNavManager!) {
+    @objc(rideNavManagerDidStart:)
+    func rideNavManagerDidStart(_ manager: TNKRideNavManager) {
         DispatchQueue.main.async { [weak self] in
             self?.diagStage = "会话运行中(didStart)"
             self?.refreshDiag()
@@ -537,8 +556,9 @@ extension TencentLightBridge: TNKRideNavDelegate {
     }
 
     /// 导航进度（节流：剩余距离每变 500m 记一条，用于确认模拟车在动）
-    func rideNavManager(_ manager: TNKRideNavManager!, updateNavigationData navigationData: TNKRideNavigationData!) {
-        guard let d = navigationData else { return }
+    @objc(rideNavManager:updateNavigationData:)
+    func rideNavManager(_ manager: TNKRideNavManager, updateNavigationData navigationData: TNKRideNavigationData) {
+        let d = navigationData
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.rawNavDataCount += 1
@@ -554,7 +574,8 @@ extension TencentLightBridge: TNKRideNavDelegate {
     }
 
     /// 投屏信息（备用进度源，前 3 条全记）
-    func rideNavManager(_ manager: TNKRideNavManager!, updateBriefInfoData briefInfoData: TNKRideNavigationBriefInfoData!) {
+    @objc(rideNavManager:updateBriefInfoData:)
+    func rideNavManager(_ manager: TNKRideNavManager, updateBriefInfoData briefInfoData: TNKRideNavigationBriefInfoData) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.rawBriefCount += 1
@@ -568,8 +589,9 @@ extension TencentLightBridge: TNKRideNavDelegate {
     }
 
     /// GPS 状态变化（确认定位源是否活跃，同步写进调试信息）
-    func rideNavManager(_ manager: TNKRideNavManager!, gpsStatusDidChange gpsStatus: TNKGpsStatus!) {
-        let desc = gpsStatus?.description ?? "?"
+    @objc(rideNavManager:gpsStatusDidChange:)
+    func rideNavManager(_ manager: TNKRideNavManager, gpsStatusDidChange gpsStatus: TNKGpsStatus) {
+        let desc = gpsStatus.description
         DispatchQueue.main.async { [weak self] in
             self?.diagGps = desc
             self?.refreshDiag()
@@ -578,7 +600,8 @@ extension TencentLightBridge: TNKRideNavDelegate {
     }
 
     /// 导航定位更新回调（确认腾讯定位引擎是否收到位置更新）
-    func rideNavManager(_ manager: TNKRideNavManager!, didUpdate location: TNKLocation!) {
+    @objc(rideNavManager:didUpdateLocation:)
+    func rideNavManager(_ manager: TNKRideNavManager, didUpdate location: TNKLocation) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.rawLocCount += 1
@@ -589,7 +612,8 @@ extension TencentLightBridge: TNKRideNavDelegate {
     }
 
     /// 重新算路（模拟车偏航会触发，能反映定位在动）
-    func rideNavManager(_ manager: TNKRideNavManager!, didStartRerouting rerouteReason: TNKRerouteReason) {
+    @objc(rideNavManager:didStartRerouting:)
+    func rideNavManager(_ manager: TNKRideNavManager, didStartRerouting rerouteReason: TNKRerouteReason) {
         DispatchQueue.main.async { [weak self] in
             self?.rawRerouteCount += 1
             self?.refreshDiag()
@@ -597,7 +621,8 @@ extension TencentLightBridge: TNKRideNavDelegate {
         NaviDiag.log("tnav: 偏航重算 reason=\(rerouteReason.rawValue)")
     }
 
-    func rideNavManager(_ manager: TNKRideNavManager!, rerouteDidSuccess rerouteresult: TNKRideRerouteResult!) {
+    @objc(rideNavManager:rerouteDidSuccess:)
+    func rideNavManager(_ manager: TNKRideNavManager, rerouteDidSuccess rerouteresult: TNKRideRerouteResult) {
         DispatchQueue.main.async { [weak self] in
             self?.rawRerouteOk += 1
             self?.refreshDiag()
@@ -605,7 +630,8 @@ extension TencentLightBridge: TNKRideNavDelegate {
         NaviDiag.log("tnav: 偏航重算成功")
     }
 
-    func rideNavManager(_ manager: TNKRideNavManager!, rerouteDidFail rerouteresult: TNKRideRerouteResult!) {
+    @objc(rideNavManager:rerouteDidFail:)
+    func rideNavManager(_ manager: TNKRideNavManager, rerouteDidFail rerouteresult: TNKRideRerouteResult) {
         DispatchQueue.main.async { [weak self] in
             self?.rawRerouteFail += 1
             self?.refreshDiag()
@@ -613,8 +639,9 @@ extension TencentLightBridge: TNKRideNavDelegate {
         NaviDiag.log("tnav: 偏航重算失败")
     }
 
-    func rideNavManager(_ manager: TNKRideNavManager!, updateLocationFailedWithError error: Error!) {
-        let msg = error?.localizedDescription ?? "unknown"
+    @objc(rideNavManager:updateLocationFailedWithError:)
+    func rideNavManager(_ manager: TNKRideNavManager, updateLocationFailedWithError error: Error) {
+        let msg = error.localizedDescription
         DispatchQueue.main.async { [weak self] in
             self?.diagLocErr = msg
             self?.refreshDiag()

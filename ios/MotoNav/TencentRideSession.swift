@@ -254,7 +254,8 @@ final class TencentRideSession: NSObject, ObservableObject {
         BadgeBridge.shared.forceExitOnNavigation()
         RideRecorder.shared.setRecordingEnabled(!emulate)
         if !emulate {
-            LocationService.shared.suspendForAmapNavi(true)
+            // 0.16.2.219：保持 App 定位运行（BestForNavigation），不再挂起手机 GPS
+            LocationService.shared.setPrecise(true)
             RideRecorder.shared.start("腾讯电摩导航")
         }
 
@@ -272,6 +273,10 @@ final class TencentRideSession: NSObject, ObservableObject {
             sim.enabled = false
         }
 
+        // 0.16.2.219：TNKRideNavView.navManager 要等 didStart 回调才绑定；创建 View 时设置 lightCountDownTimerHidden
+        // 只会发给 nil navManager 的 setTrafficLightCountdownEnable:，待生效开关没有置位。
+        // startNav 前直接置位 TNKRideNavManager 的开关，让 OnDidStartNavigation 的 consumePendingTrafficLightCountdownEnable 生效。
+        TencentLightBridge.armTrafficLightCountdown(mgr)
         let ok = mgr.startNav(with: UInt(max(0, selectedRouteID)))
         if !ok {
             stop(reason: "腾讯电摩启动失败（鉴权或路线失效）")
@@ -332,7 +337,7 @@ final class TencentRideSession: NSObject, ObservableObject {
             Speech.shared.stopNow()
             RideRecorder.shared.finish()
             RideRecorder.shared.setRecordingEnabled(true)
-            LocationService.shared.suspendForAmapNavi(false)
+            if !wasEmulating { LocationService.shared.setPrecise(false) }
             MapFeeder.shared.onNaviEnd()
             if wasEmulating { MapFeeder.shared.clearSimulatedState() }
             if sendCancel { BleLink.shared.send("C") }
@@ -425,20 +430,22 @@ final class TencentRideSession: NSObject, ObservableObject {
 
 extension TencentRideSession: TNKRideNavDelegate {
 
-    func rideNavManagerDidStart(_ manager: TNKRideNavManager!) {
+    @objc(rideNavManagerDidStart:)
+    func rideNavManagerDidStart(_ manager: TNKRideNavManager) {
         DispatchQueue.main.async { [weak self] in
             self?.refreshDiag()
         }
     }
 
-    func rideNavManagerDidStop(_ manager: TNKRideNavManager!) {
+    @objc(rideNavManagerDidStop:)
+    func rideNavManagerDidStop(_ manager: TNKRideNavManager) {
         DispatchQueue.main.async { [weak self] in
             self?.refreshDiag()
         }
     }
 
-    func rideNavManager(_ manager: TNKRideNavManager!, didUpdate location: TNKLocation!) {
-        guard let location else { return }
+    @objc(rideNavManager:didUpdateLocation:)
+    func rideNavManager(_ manager: TNKRideNavManager, didUpdate location: TNKLocation) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.navigating else { return }
             self.rawLocCount += 1
@@ -538,8 +545,8 @@ extension TencentRideSession: TNKRideNavDelegate {
         }
     }
 
-    func rideNavManager(_ manager: TNKRideNavManager!, updateNavigationData navigationData: TNKRideNavigationData!) {
-        guard let d = navigationData else { return }
+    @objc(rideNavManager:updateNavigationData:)
+    func rideNavManager(_ manager: TNKRideNavManager, updateNavigationData d: TNKRideNavigationData) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.navigating else { return }
             self.rawNavCount += 1
@@ -606,8 +613,8 @@ extension TencentRideSession: TNKRideNavDelegate {
         }
     }
 
-    func rideNavManager(_ manager: TNKRideNavManager!, updateBriefInfoData briefInfoData: TNKRideNavigationBriefInfoData!) {
-        guard let b = briefInfoData else { return }
+    @objc(rideNavManager:updateBriefInfoData:)
+    func rideNavManager(_ manager: TNKRideNavManager, updateBriefInfoData b: TNKRideNavigationBriefInfoData) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.navigating else { return }
             let voice = b.voiceText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -621,8 +628,8 @@ extension TencentRideSession: TNKRideNavDelegate {
         }
     }
 
-    func rideNavManager(_ manager: TNKRideNavManager!, didUpdateTrafficLightCountdownInfo info: TNKNonMotorTrafficLightCountdownInfo!) {
-        guard let info else { return }
+    @objc(rideNavManager:didUpdateTrafficLightCountdownInfo:)
+    func rideNavManager(_ manager: TNKRideNavManager, didUpdateTrafficLightCountdownInfo info: TNKNonMotorTrafficLightCountdownInfo) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.navigating else { return }
             self.rawLightCount += 1
@@ -673,14 +680,16 @@ extension TencentRideSession: TNKRideNavDelegate {
         }
     }
 
-    func rideNavManager(_ manager: TNKRideNavManager!, didStartRerouting rerouteReason: TNKRerouteReason) {
+    @objc(rideNavManager:didStartRerouting:)
+    func rideNavManager(_ manager: TNKRideNavManager, didStartRerouting rerouteReason: TNKRerouteReason) {
         DispatchQueue.main.async { [weak self] in
             self?.rawRerouteCount += 1
             self?.refreshDiag()
         }
     }
 
-    func rideNavManagerWillArriveDestination(_ manager: TNKRideNavManager!) {
+    @objc(rideNavManagerWillArriveDestination:)
+    func rideNavManagerWillArriveDestination(_ manager: TNKRideNavManager) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.navigating else { return }
             let meters = Int(self.tripMeters)

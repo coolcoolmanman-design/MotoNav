@@ -433,6 +433,7 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// 巡航/真实导航时打开：高精度、后台持续（蓝条保活 + iOS 17+ CLBackgroundActivitySession 防 GNSS 降频）
     func setPrecise(_ on: Bool) {
         preciseRequested = on
+        suspendedForAmap = false          // 0.16.2.219：setPrecise 即恢复/保持 App 定位，不再被旧的挂起标记拦住
         lm.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
         lm.distanceFilter = kCLDistanceFilterNone
         // .otherNavigation：保留 1Hz 卫星 GNSS + 硬件多普勒测速，同时避免车载 CarPlay 外部 GPS 劫持/混入劣质定位
@@ -538,6 +539,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
             RideRecorder.shared.fix(l); WebMotorSession.shared.onFix(l)
             if NaviBridge.shared.cruising {
                 NaviBridge.shared.onCruiseLocation(l)
+            } else if NaviBridge.shared.navigating {
+                // 0.16.2.219：高德强定位断流时手机 GPS 接管位置/车速（内部有 2.5s 门槛与精度过滤）
+                NaviBridge.shared.onPhoneNavLocation(l)
             }
         }
     }
