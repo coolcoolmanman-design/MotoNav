@@ -1,25 +1,17 @@
-# MotoNav Android v37（Wi-Fi/BLE 可选 + 海外 Google 导航 + 阔折叠适配）
+# MotoNav Android v38（100% 纯 Google 海外实路导航 · 零高德依赖）
 
-> **包名与签名证书（SHA1）与 v36 完全一致，可直接覆盖安装。**
+> **包名与签名证书（SHA1）与 v36/v37 完全一致，可直接覆盖安装；圆屏固件无需重刷。**
 
-## v37 新增与改进
-
-### 1. 恢复 BLE 蓝牙导航（Wi-Fi 3D 推屏 / BLE 可选）
-- 在 **「圆屏显示 → 圆屏导航连接方式」** 新增切换：**Wi-Fi 3D 推屏** / **BLE 蓝牙导航**。
-- 选 **BLE 蓝牙导航** 后，开始导航不再下发 `#WIFI3D,1`、不启动 Wi-Fi 推流宿主，保持蓝牙直连并完整恢复原有 BLE 导航能力（矢量/栅格小地图、转向、测速、电子眼、路况与红绿灯协议）；退出导航时也不会误断开蓝牙重连。
-- 选 **Wi-Fi 3D 推屏** 则保持与 v36 完全一致的高帧率 3D 推流体验。
-
-### 2. 移植 iOS 0.16.2.221 海外导航（仅 Google 引擎）
-- 新增 `GoogleOverseas.kt` 与 `GoogleOverseasPlannerActivity.kt`（纯 HTTPS，无需 Google Play 服务依赖）：
-  - **算路**：Google Routes API v2（`computeRoutes`，WGS-84，支持 `TWO_WHEELER` / `DRIVE`、多备选路线、原生转向枚举映射）。
-  - **搜索**：Google Places API (New) Text Search + Geocoding 兜底。
-  - **底图预览**：Google Static Maps API 栅格底图叠加 Mercator 路线预览；未填 Google Key 时自动使用免 Key OSRM 全球路网兜底。
-- 在 **「首页搜索」** 与 **「地图 Key → Google 海外导航」** 增加入口与 Key / 地区模式（自动识别 / 国内高德 / 海外 Google）配置。
-- 规划结果直接收敛为 `WebMotorRoute`，复用现有 `WebMotorGuide` 与圆屏 BLE 协议，**圆屏固件无需重刷**。
-
-### 3. 三星 Fold 8 等阔折叠内屏适配
-- **动态响应式导航壳 (`MainPagesShell.kt`)**：
-  - 折叠外屏 / 普通手机（`< 600dp`）：保持底部 5-tab 导航栏。
-  - 展开内屏 / 平板（`>= 600dp`）：自动切换为 **左侧竖向 Navigation Rail（88dp）** + **居中限宽内容区（最大 760dp）**，避免菜单与卡片在阔折叠方屏上过度拉伸。
-  - 折叠/展开切换时保留当前选中页面与滚动位置，不断开蓝牙或导航状态。
-- **`AndroidManifest.xml`**：移除 `RoutePlanActivity`、`NavActivity`、`ProbeActivity` 的硬编码竖屏锁定，开启 `resizeableActivity="true"` 与完整 `configChanges`，避免 One UI 内屏黑边 letterboxing。
+## v38 新增（彻底打通海外实路 Google 全套引擎）
+1. **新增 `GoogleOverseasGuide.kt`（零高德 SDK）**
+   - 实路定位改用 Android 原生 `LocationManager`（GPS + Network 融合，全球通用 **WGS-84**，不依赖高德 `AMapLocationClient` 也不强制 `GCJ-02`）。
+   - 偏航重算改用 **Google Routes API v2**（`TWO_WHEELER` / `DRIVE` 自动回退，未填 Key 时自动走 OSRM 兜底）。
+   - 完整驱动圆屏 BLE 协议（转向、距离、车速 `#v`、剩余/ETA `#e`、路名/底部文字图、偏航 `#y`、到达 `A,0`）与语音播报。
+2. **新增 `GoogleOverseasNavActivity.kt`（零高德 `MapView`）**
+   - 使用 **Google Static Maps API** 按车位自动更新底图，Web Mercator 精确叠加路线、自车箭头与终点。
+   - 不锁竖屏，适配三星 Fold 8 等阔折叠内屏展开。
+3. **`MapFeeder.kt` 海外 BLE 底图完全切换 Google Static Maps**
+   - 海外导航激活时，圆屏 BLE 栅格底图直接由 `GoogleOverseas.fetchStaticRasterPacket(...)` 生成标准 1200×1200 @ 2000mm/px 包（支持原版 16 色调色板、极简黑白 2 类语义、罪恶都市 4 类语义），完全绕过高德抓图。
+4. **保留 v37 全部功能**
+   - Wi-Fi 3D 推屏 / BLE 蓝牙导航可选切换；
+   - 三星 Fold 8 等阔折叠内屏自动切换左侧竖向 Navigation Rail + 居中限宽内容区。

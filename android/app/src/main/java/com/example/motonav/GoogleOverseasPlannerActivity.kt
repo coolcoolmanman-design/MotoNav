@@ -54,6 +54,7 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
     private var twoWheeler = false
     private var routes: List<WebMotorRoute> = emptyList()
     private var selectedIdx = -1
+    private var lastSourceLabel = "Google"
     private var bgBitmap: Bitmap? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -282,6 +283,7 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@post
                 result.onSuccess { res ->
                     routes = res.routes
+                    lastSourceLabel = res.sourceLabel
                     selectedIdx = 0
                     statusText.text = "${res.sourceLabel} · 共 ${routes.size} 条路线"
                     rebuildAlternatives()
@@ -345,8 +347,8 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
 
     private fun begin(emulate: Boolean) {
         val r = routes.getOrNull(selectedIdx) ?: return
-        WebMotorGuide.start(this, r, emulate)
-        startActivity(Intent(this, MotorWebNavActivity::class.java))
+        GoogleOverseasGuide.start(this, r, emulate, isTwoWheeler = twoWheeler, srcLabel = lastSourceLabel)
+        startActivity(Intent(this, GoogleOverseasNavActivity::class.java))
     }
 
     private fun endpointRow(prefix: String, hint: String, onClick: () -> Unit) = TextView(this).apply {

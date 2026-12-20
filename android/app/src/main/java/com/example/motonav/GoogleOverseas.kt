@@ -405,12 +405,40 @@ object GoogleOverseas {
 
     // ================= 4. Google Static Maps 栅格底图预览（免 Play 服务依赖） =================
 
-    fun fetchStaticMapBitmap(ctx: Context, centerLat: Double, centerLng: Double, zoom: Int, sizePx: Int = 640, satellite: Boolean = false): Bitmap? {
+    fun fetchStaticMapBitmap(
+        ctx: Context,
+        centerLat: Double,
+        centerLng: Double,
+        zoom: Int,
+        sizePx: Int = 640,
+        satellite: Boolean = false,
+        semanticColors: Boolean = false,
+        minimalRoads: Boolean = false
+    ): Bitmap? {
         val key = Keys.google(ctx)
         if (key.isEmpty()) return null
         val s = sizePx.coerceIn(256, 640)
         val mapType = if (satellite) "satellite" else "roadmap"
-        val styles = if (satellite) "" else "&style=element:labels%7Cvisibility:off&style=feature:poi%7Cvisibility:off"
+        val styles = when {
+            satellite -> ""
+            minimalRoads -> "&style=element:labels%7Cvisibility:off" +
+                "&style=feature:poi%7Cvisibility:off" +
+                "&style=feature:transit%7Cvisibility:off" +
+                "&style=feature:landscape%7Celement:geometry%7Ccolor:0x101010" +
+                "&style=feature:water%7Celement:geometry%7Ccolor:0x101010" +
+                "&style=feature:road%7Celement:geometry%7Ccolor:0xffffff" +
+                "&style=feature:road%7Celement:geometry.stroke%7Ccolor:0xffffff"
+            semanticColors -> "&style=element:labels%7Cvisibility:off" +
+                "&style=feature:poi%7Cvisibility:off" +
+                "&style=feature:transit%7Cvisibility:off" +
+                "&style=feature:landscape%7Celement:geometry%7Ccolor:0xdedede" +
+                "&style=feature:landscape.natural%7Celement:geometry%7Ccolor:0x36c25b" +
+                "&style=feature:poi.park%7Celement:geometry%7Ccolor:0x36c25b" +
+                "&style=feature:water%7Celement:geometry%7Ccolor:0x2b7fff" +
+                "&style=feature:road%7Celement:geometry%7Ccolor:0xffffff" +
+                "&style=feature:road%7Celement:geometry.stroke%7Ccolor:0xf8f8f8"
+            else -> "&style=element:labels%7Cvisibility:off&style=feature:poi%7Cvisibility:off"
+        }
         val url = "$STATIC_MAPS_ENDPOINT?center=$centerLat,$centerLng&zoom=${zoom.coerceIn(1, 20)}&size=${s}x${s}&scale=1&maptype=$mapType$styles&key=$key"
         return runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -420,6 +448,163 @@ object GoogleOverseas {
                 conn.inputStream.use { BitmapFactory.decodeStream(it) }
             } else null
         }.getOrNull()
+    }
+
+    /**
+     * v38：生成圆屏 BLE 标准 1200×1200 / 2000mm/px 栅格包（移植自 iOS 221 OverseasRaster，纯 WGS-84 Google Static Maps）。
+     * - style == 0（原版）：16 色自携带调色板（flag = 2000 | 0x8000）
+     * - style == 5（极简黑白）：2 类语义（0背景/1道路）
+     * - 其他（罪恶都市等）：4 类语义（0街区/1道路/2绿地/3水系）
+     */
+    fun fetchStaticRasterPacket(
+        ctx: Context,
+        f: MapGeo.Frame,
+        cx: Double,
+        cy: Double,
+        style: Int,
+        halfMeters: Double = 1200.0
+    ): ByteArray? {
+        val cLat = f.lat(cy)
+        val cLng = f.lng(cx)
+        val zoom = zoomForMeters(cLat, halfMeters * 2.0, 640)
+        val bmp = fetchStaticMapBitmap(
+            ctx = ctx,
+            centerLat = cLat,
+            centerLng = cLng,
+            zoom = zoom,
+            sizePx = 640,
+            satellite = false,
+            semanticColors = (style != 0 && style != 5),
+            minimalRoads = (style == 5)
+        ) ?: return null
+        return try {
+            val n = 1200
+            val x0 = (cx - halfMeters).roundToInt()
+            val y0 = (cy + halfMeters).roundToInt()
+            val srcW = bmp.width
+            val srcH = bmp.height
+            val srcPx = IntArray(srcW * srcH)
+            bmp.getPixels(srcPx, 0, srcW, 0, 0, srcW, srcH)
+
+            // 映射中心周围精确 halfMeters*2 范围到 1200×1200
+            val cosLat = cos(Math.toRadians(cLat)).coerceAtLeast(0.05)
+            val totalM = 156543.03392 * cosLat / Math.pow(2.0, zoom.toDouble()) * srcW
+            val cropRatio = ((halfMeters * 2.0) / totalM).coerceIn(0.25, 1.0)
+            val startFrac = (1.0 - cropRatio) / 2.0
+
+            val out = ByteArrayOutputStream(64 * 1024)
+            fun writeU16(v: Int) { out.write(v and 0xFF); out.write((v ushr 8) and 0xFF) }
+            fun writeI32(v: Int) { writeU16(v and 0xFFFF); writeU16((v ushr 16) and 0xFFFF) }
+
+            writeU16(f.id)
+            writeI32(x0)
+            writeI32(y0)
+            writeU16(n)
+            writeU16(n)
+
+            if (style == 0) {
+                writeU16(2000 or 0x8000)
+                // 统计前 16 主色 RGB565 调色板
+                val counts = HashMap<Int, Int>(256)
+                val step = 4
+                var sy = 0
+                while (sy < srcH) {
+                    var sx = 0
+                    while (sx < srcW) {
+                        val c = srcPx[sy * srcW + sx]
+                        val rgb565 = (((c shr 19) and 31) shl 11) or (((c shr 10) and 63) shl 5) or ((c shr 3) and 31)
+                        counts[rgb565] = (counts[rgb565] ?: 0) + 1
+                        sx += step
+                    }
+                    sy += step
+                }
+                val ranked = counts.entries.sortedByDescending { it.value }.map { it.key }.take(16).toMutableList()
+                while (ranked.size < 16) ranked.add(ranked.lastOrNull() ?: 0)
+                for (p in ranked) writeU16(p)
+                val cache = HashMap<Int, Int>(256)
+                fun nearestIdx(c: Int): Int {
+                    val rgb565 = (((c shr 19) and 31) shl 11) or (((c shr 10) and 63) shl 5) or ((c shr 3) and 31)
+                    cache[rgb565]?.let { return it }
+                    val r = rgb565 shr 11; val g = (rgb565 shr 5) and 63; val b = rgb565 and 31
+                    var bestI = 0; var bestD = Int.MAX_VALUE
+                    for (i in 0 until 16) {
+                        val p = ranked[i]
+                        val dr = r - (p shr 11); val dg = g - ((p shr 5) and 63); val db = b - (p and 31)
+                        val d = dr * dr * 4 + dg * dg + db * db * 4
+                        if (d < bestD) { bestD = d; bestI = i }
+                    }
+                    cache[rgb565] = bestI
+                    return bestI
+                }
+                writeRle(out, n, srcW, srcH, startFrac, cropRatio, srcPx) { nearestIdx(it) }
+            } else {
+                writeU16(2000)
+                writeRle(out, n, srcW, srcH, startFrac, cropRatio, srcPx) { c ->
+                    val r = (c shr 16) and 0xFF
+                    val g = (c shr 8) and 0xFF
+                    val b = c and 0xFF
+                    if (style == 5) {
+                        if (r > 180 && g > 180 && b > 180) 1 else 0
+                    } else {
+                        when {
+                            b > r + 45 && b > g + 15 -> 3       // 水系
+                            g > r + 30 && g > b + 20 -> 2       // 绿地
+                            r > 235 && g > 235 && b > 235 -> 1  // 道路
+                            else -> 0                            // 街区
+                        }
+                    }
+                }
+            }
+            val bytes = out.toByteArray()
+            if (RasterPacket.valid(bytes, f.id, x0, y0)) bytes else null
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private inline fun writeRle(
+        out: ByteArrayOutputStream,
+        n: Int,
+        srcW: Int,
+        srcH: Int,
+        startFrac: Double,
+        cropRatio: Double,
+        srcPx: IntArray,
+        classify: (Int) -> Int
+    ) {
+        var curCls = -1
+        var run = 0
+        fun flush() {
+            var left = run
+            while (left > 0) {
+                if (left <= 15) {
+                    out.write(((left - 1) shl 4) or (curCls and 0x0F))
+                    left = 0
+                } else {
+                    val take = minOf(left, 271)
+                    out.write(0xF0 or (curCls and 0x0F))
+                    out.write(take - 16)
+                    left -= take
+                }
+            }
+            run = 0
+        }
+        for (y in 0 until n) {
+            val sy = ((startFrac + (y.toDouble() / n) * cropRatio) * srcH).toInt().coerceIn(0, srcH - 1)
+            val rowOff = sy * srcW
+            for (x in 0 until n) {
+                val sx = ((startFrac + (x.toDouble() / n) * cropRatio) * srcW).toInt().coerceIn(0, srcW - 1)
+                val cls = classify(srcPx[rowOff + sx])
+                if (cls == curCls) {
+                    run++
+                } else {
+                    if (run > 0) flush()
+                    curCls = cls
+                    run = 1
+                }
+            }
+        }
+        if (run > 0) flush()
     }
 
     /** 根据米跨度估算 Google Static Maps 缩放级别（对齐 iOS 221 OverseasRaster）。 */

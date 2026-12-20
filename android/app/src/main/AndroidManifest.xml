@@ -69,6 +69,10 @@
             android:resizeableActivity="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density"
             android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".GoogleOverseasNavActivity" android:exported="false"
+            android:resizeableActivity="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density" />
         <activity android:name=".MotorWebPlannerActivity" android:exported="false"
             android:resizeableActivity="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density"

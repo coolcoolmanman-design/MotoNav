@@ -502,8 +502,22 @@ object MapFeeder {
             var err = ""
             var info = ""
             var preparedBase: ByteArray? = null
+            // -1. v38 海外 Google 模式：100% 走 Google Static Maps（WGS-84），完全不调用高德抓图
+            if (GoogleOverseasGuide.active && c != null && !routeOnly()) {
+                try {
+                    val gBytes = GoogleOverseas.fetchStaticRasterPacket(c, f, cx, cy, style, rasterHalf)
+                    if (gBytes != null) {
+                        bytes = gBytes; type = TYPE_RASTER
+                        info = "Google Static Maps 栅格底图，${gBytes.size / 1024} KB"
+                    } else {
+                        err = "Google 底图未返回（请检查 Google Key 与 Static Maps API）"
+                    }
+                } catch (e: Exception) {
+                    err = "Google 底图：" + (e.message ?: e.javaClass.simpleName)
+                }
+            }
             // 0. v5.9 卫星图
-            if (sat && c != null) {
+            if (!GoogleOverseasGuide.active && sat && c != null) {
                 try {
                     val r = AmapSdkRaster.build(f,cx,cy,SAT_HALF,shouldCancel={ serial!=requestSerial || routeOnly() },satellite=true)
                     bytes = r.bytes; type = TYPE_RASTER
@@ -514,7 +528,7 @@ object MapFeeder {
                 }
             }
             // 1. 高德普通底图
-            if (serial == requestSerial && !routeOnly() && bytes == null && src == SRC_AMAP && c != null && !sat) {
+            if (!GoogleOverseasGuide.active && serial == requestSerial && !routeOnly() && bytes == null && src == SRC_AMAP && c != null && !sat) {
                 try {
                     val cached=if (offlineNode!=null) offline?.read(offlineNode) ?: offline?.readBase(offlineNode) else null
                     val r = if (cached!=null) RasterResult(cached,0,0,null,null) else
