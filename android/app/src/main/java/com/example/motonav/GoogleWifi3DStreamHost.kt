@@ -58,6 +58,8 @@ object GoogleWifi3DStreamHost {
     private var lastFrameAtMs = 0L
     private var lastCamAtMs = 0L
     private var curNight: Boolean? = null
+    private var curThemeKey: String? = null
+    @Volatile private var isSatelliteMode = false
     private var curBitmap: Bitmap? = null
     private var jpegOut = ByteArrayOutputStream(24 * 1024)
 
@@ -79,10 +81,13 @@ object GoogleWifi3DStreamHost {
         if (!GoogleCaptureHost.hasManifestKey(context)) return
         running = true
         curNight = null
+        curThemeKey = null
+        isSatelliteMode = false
         streamSide = 466
         routeLatLngs = route.points.map { LatLng(it[0], it[1]) }
         val appCtx = context.applicationContext
         appContextRef = appCtx
+        Wifi3DPalette.load(appCtx)
 
         WifiStreamLink.onPanelSide = { side -> mainHandler.post { streamSide = side } }
         WifiStreamLink.start(appCtx)
@@ -157,11 +162,26 @@ object GoogleWifi3DStreamHost {
         }
     }
 
+    fun refreshTheme() {
+        if (!running) return
+        mainHandler.post {
+            val gm = googleMap ?: return@post
+            applyTheme(gm, MapFeeder.nightNow)
+        }
+    }
+
     private fun applyTheme(gm: GoogleMap, isNight: Boolean) {
-        if (curNight == isNight) return
+        val spec = Wifi3DPalette.specFor(isNight)
+        val sat = (spec.mapType == com.amap.api.maps.AMap.MAP_TYPE_SATELLITE) || (MapFeeder.theme == MapFeeder.THEME_SAT)
+        val key = "${if (isNight) 1 else 0}:${Wifi3DPalette.dayIndex}:${Wifi3DPalette.nightIndex}:${if (sat) 1 else 0}"
+        if (curNight == isNight && curThemeKey == key) return
         curNight = isNight
+        curThemeKey = key
+        isSatelliteMode = sat
+        gm.mapType = if (sat) GoogleMap.MAP_TYPE_SATELLITE else GoogleMap.MAP_TYPE_NORMAL
+        gm.isBuildingsEnabled = !sat
         runCatching {
-            gm.setMapStyle(if (isNight) MapStyleOptions(DARK_STYLE) else null)
+            gm.setMapStyle(if (!sat && isNight) MapStyleOptions(DARK_STYLE) else null)
         }
     }
 
@@ -200,7 +220,7 @@ object GoogleWifi3DStreamHost {
                 }
                 val zoom = if (speedKmh > 60) 16.9f else 17.6f
                 gm.animateCamera(CameraUpdateFactory.newCameraPosition(
-                    CameraPosition.Builder().target(LatLng(lat, lng)).zoom(zoom).tilt(52f).bearing(bearingDeg).build()
+                    CameraPosition.Builder().target(LatLng(lat, lng)).zoom(zoom).tilt(if (isSatelliteMode) 46f else 52f).bearing(bearingDeg).build()
                 ), 220, null)
             }
         }

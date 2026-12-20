@@ -515,9 +515,10 @@ object MapFeeder {
             var err = ""
             var info = ""
             var preparedBase: ByteArray? = null
-            // -1. v43 海外 Google 模式：优先原生 Google Maps SDK 离屏高清底图（含 3D 建筑差分与真卫星图），兜底 Google Static Maps
+            // -1. v45 海外 Google 模式：优先原生 Google Maps SDK 离屏高清底图（含 3D 建筑差分与真卫星 K-Means 16 色），兜底 Google Static Maps
             if (GoogleOverseasGuide.active && c != null && !routeOnly()) {
                 try {
+                    val useHalf = if (sat) SAT_HALF else rasterHalf
                     val nativeBytes = GoogleCaptureHost.build(
                         ctx = c,
                         f = f,
@@ -525,18 +526,18 @@ object MapFeeder {
                         cy = cy,
                         style = style,
                         includeBuildings = buildingEnabled && BleLink.buildingsSupported,
-                        halfMeters = rasterHalf
+                        halfMeters = useHalf
                     )
                     if (nativeBytes != null) {
                         bytes = nativeBytes; type = TYPE_RASTER
                         val bldTag = if (RasterPacket.isBuilding(nativeBytes)) "（含3D建筑）" else ""
-                        info = if (style == 10) "Google 原生卫星图，${nativeBytes.size / 1024} KB"
+                        info = if (sat) "Google 原生卫星图(K-Means 16色)，${nativeBytes.size / 1024} KB"
                             else "Google 原生底图$bldTag，${nativeBytes.size / 1024} KB"
                     } else {
-                        val gBytes = GoogleOverseas.fetchStaticRasterPacket(c, f, cx, cy, style, rasterHalf)
+                        val gBytes = GoogleOverseas.fetchStaticRasterPacket(c, f, cx, cy, style, useHalf)
                         if (gBytes != null) {
                             bytes = gBytes; type = TYPE_RASTER
-                            info = if (style == 10) "Google 卫星图（Static），${gBytes.size / 1024} KB"
+                            info = if (sat) "Google 卫星图(Static K-Means)，${gBytes.size / 1024} KB"
                                 else "Google Static Maps 栅格底图，${gBytes.size / 1024} KB"
                         } else {
                             err = "Google 底图未返回（请检查 Google Key 与 Maps API）"

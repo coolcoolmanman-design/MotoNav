@@ -473,6 +473,11 @@ window.fitOverview = function() {
         info.addView(remainText); info.addView(etaText)
         bottomCard.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
 
+        bottomCard.addView(chipBtn("主页", Color.parseColor("#232F42")) {
+            // 返回主界面（保持导航在后台继续运行，方便查看/复制调试信息或切设置）
+            finish()
+        }, LinearLayout.LayoutParams(-2, dp(40)).apply { rightMargin = dp(6) })
+
         viewModeBtn = chipBtn("全览", Color.parseColor("#232F42")) {
             followMode = !followMode
             userPanned = false
@@ -482,7 +487,7 @@ window.fitOverview = function() {
                 else if (webReady) webView?.evaluateJavascript("if(window.fitOverview) window.fitOverview();", null)
             }
         }
-        bottomCard.addView(viewModeBtn, LinearLayout.LayoutParams(-2, dp(40)).apply { rightMargin = dp(8) })
+        bottomCard.addView(viewModeBtn, LinearLayout.LayoutParams(-2, dp(40)).apply { rightMargin = dp(6) })
 
         if (GoogleOverseasGuide.simulation) {
             pauseBtn = chipBtn("暂停", Color.parseColor("#232F42")) {

@@ -524,6 +524,18 @@ object GoogleOverseas {
             semanticColors = (!isSat && style != 0 && style != 5),
             minimalRoads = (style == 5)
         ) ?: return null
+        if (isSat) {
+            // v45：海外 Static Maps 卫星图也走与国内一致的 SatelliteRaster K-Means 16 色聚类（400×400 @ 3.5m/px）
+            return try {
+                val scaled = Bitmap.createScaledBitmap(rawBmp, 400, 400, true)
+                val px = IntArray(400 * 400)
+                scaled.getPixels(px, 0, 400, 0, 0, 400, 400)
+                if (scaled !== rawBmp) scaled.recycle()
+                SatelliteRaster.encode(f, cx, cy, halfMeters, px).bytes
+            } finally {
+                rawBmp.recycle()
+            }
+        }
         // v44：scale=2 返回 1280×1280 高清像素，双线性缩放到精确 1200×1200，告别锯齿马赛克
         val bmp = if (rawBmp.width != 1200 || rawBmp.height != 1200) {
             Bitmap.createScaledBitmap(rawBmp, 1200, 1200, true).also { if (it !== rawBmp) rawBmp.recycle() }

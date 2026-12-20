@@ -369,6 +369,7 @@ object Wifi3DPalette {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putInt(KEY_DAY, dayIndex).putInt(KEY_VER, PALETTE_VER).apply()
         Wifi3DStreamHost.refreshTheme()
+        GoogleWifi3DStreamHost.refreshTheme()
     }
 
     fun setNight(context: Context, idx: Int) {
@@ -377,6 +378,7 @@ object Wifi3DPalette {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putInt(KEY_NIGHT, nightIndex).putInt(KEY_VER, PALETTE_VER).apply()
         Wifi3DStreamHost.refreshTheme()
+        GoogleWifi3DStreamHost.refreshTheme()
     }
 
     fun specFor(isNight: Boolean): ThemeSpec =

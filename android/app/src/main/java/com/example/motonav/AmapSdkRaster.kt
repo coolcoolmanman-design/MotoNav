@@ -93,7 +93,8 @@ object AmapSdkRaster {
             }
             val bg=AmapRasterColors.ROAD_REFERENCE_LUM;val colors=HashMap<Int,Int>()
             val indices=ByteArray(n*n){i->colors.getOrPut(raw[i]){MapGeo.classifyPixel(raw[i],bg)}.toByte()}
-            val roads=MapGeo.dilateRoads(MapGeo.cleanRaster(indices,n,n),n,n)
+            // v45：移除 dilateRoads 粗像素膨胀，仅用 3×3 多数投票平滑，消除国内 BLE 非卫星样式的道路放大锯齿
+            val roads=MapGeo.cleanRaster(indices,n,n)
             val baseBytes=MapGeo.encodeRaster(f.id,x0,y0,n,n,2000,roads)
             if(!RasterPacket.valid(baseBytes,f.id,x0,y0))throw IOException("高德普通底图编码不完整")
             onBaseReady?.invoke(baseBytes)

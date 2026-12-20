@@ -234,6 +234,17 @@ class MainActivity : AppCompatActivity() {
         }
         when (index) {
             0 -> {
+                val resumeOverseas = card().apply {
+                    visibility = View.GONE
+                    val btn = label("🌍 正在海外 Google 导航中 · 点击返回导航界面", 14f, GREEN, bold = true).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                        setOnClickListener { startActivity(Intent(this@MainActivity, GoogleOverseasNavActivity::class.java)) }
+                    }
+                    addView(btn)
+                }
+                refreshers += { resumeOverseas.visibility = if (GoogleOverseasGuide.active) View.VISIBLE else View.GONE }
+                content.addView(wrapMargin(resumeOverseas))
                 content.addView(cruiseCard())
                 content.addView(homeConnection())
                 content.addView(searchCard())

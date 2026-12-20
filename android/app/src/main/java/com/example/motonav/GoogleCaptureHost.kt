@@ -86,9 +86,10 @@ object GoogleCaptureHost {
             val cLat = f.lat(cy)
             val cLng = f.lng(cx)
             val cosLat = cos(Math.toRadians(cLat)).coerceAtLeast(0.05)
-            val targetMpp = (halfMeters * 2.0) / SNAP_SIDE.toDouble()
-            val zoom = (ln(156543.03392 * cosLat / targetMpp) / ln(2.0)).toFloat().coerceIn(10f, 20f)
             val isSat = (style == 10)
+            val snapSize = if (isSat) 400 else SNAP_SIDE
+            val targetMpp = (halfMeters * 2.0) / snapSize.toDouble()
+            val zoom = (ln(156543.03392 * cosLat / targetMpp) / ln(2.0)).toFloat().coerceIn(10f, 20f)
             val wantDiff = includeBuildings && MapStylePolicy.usesBuildings(style) && !isSat && style != 0 && style != 5
 
             val plainRef = AtomicReference<Bitmap?>()
@@ -103,10 +104,10 @@ object GoogleCaptureHost {
             main.post {
                 try {
                     val appCtx = ctx.applicationContext
-                    reader = ImageReader.newInstance(SNAP_SIDE, SNAP_SIDE, android.graphics.PixelFormat.RGBA_8888, 2)
+                    reader = ImageReader.newInstance(snapSize, snapSize, android.graphics.PixelFormat.RGBA_8888, 2)
                     val dm = appCtx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
                     vd = dm.createVirtualDisplay(
-                        "MotoNav-GoogleCap", SNAP_SIDE, SNAP_SIDE, 160, reader!!.surface,
+                        "MotoNav-GoogleCap", snapSize, snapSize, 160, reader!!.surface,
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
                             DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     )
@@ -120,10 +121,10 @@ object GoogleCaptureHost {
                         val mapView = MapView(this.context)
                         mv = mapView
                         mapView.onCreate(null)
-                        root.addView(mapView, FrameLayout.LayoutParams(SNAP_SIDE, SNAP_SIDE))
+                        root.addView(mapView, FrameLayout.LayoutParams(snapSize, snapSize))
                         setContentView(root)
                         show()
-                        window?.setLayout(SNAP_SIDE, SNAP_SIDE)
+                        window?.setLayout(snapSize, snapSize)
                         mapView.onResume()
                         mapView.getMapAsync { gm ->
                             gm.mapType = if (isSat) GoogleMap.MAP_TYPE_SATELLITE else GoogleMap.MAP_TYPE_NORMAL
@@ -184,7 +185,18 @@ object GoogleCaptureHost {
             val plain = plainRef.get() ?: return null
             val bld = bldRef.get()
             return try {
-                encodePacket(plain, bld, f.id, (cx - halfMeters).roundToInt(), (cy + halfMeters).roundToInt(), style, wantDiff && bld != null)
+                if (isSat) {
+                    // v45：海外卫星图走与国内完全相同的 SatelliteRaster K-Means 16 色聚类编码（400×400 @ 3.5m/px），彻底告别单色模糊一团
+                    val scaled = if (plain.width != 400 || plain.height != 400) {
+                        Bitmap.createScaledBitmap(plain, 400, 400, true)
+                    } else plain
+                    val raw = IntArray(400 * 400)
+                    scaled.getPixels(raw, 0, 400, 0, 0, 400, 400)
+                    if (scaled !== plain) scaled.recycle()
+                    SatelliteRaster.encode(f, cx, cy, halfMeters, raw).bytes
+                } else {
+                    encodePacket(plain, bld, f.id, (cx - halfMeters).roundToInt(), (cy + halfMeters).roundToInt(), style, wantDiff && bld != null)
+                }
             } finally {
                 plain.recycle()
                 bld?.recycle()
@@ -253,27 +265,39 @@ object GoogleCaptureHost {
         } else {
             val useBldFlag = (bPx != null)
             writeU16(if (useBldFlag) (2000 or AmapBuildings.FLAG) else 2000)
-            writeRle(out, n, w, h) { x, y ->
-                val idx = y * w + x
-                val c = pPx[idx]
-                val r = (c shr 16) and 0xFF; val g = (c shr 8) and 0xFF; val b = c and 0xFF
-                if (style == 5) {
-                    if (r > 180 && g > 180 && b > 180) 1 else 0
-                } else {
-                    val baseCls = when {
-                        b > r + 45 && b > g + 15 -> 3       // 水系
-                        g > r + 30 && g > b + 20 -> 2       // 绿地
-                        r > 235 && g > 235 && b > 235 -> 1  // 道路
-                        else -> 0                            // 街区
-                    }
-                    if (bPx != null && baseCls == 0) {
-                        val c2 = bPx[idx]
-                        val dr = kotlin.math.abs(r - ((c2 shr 16) and 0xFF))
-                        val dg = kotlin.math.abs(g - ((c2 shr 8) and 0xFF))
-                        val db = kotlin.math.abs(b - (c2 and 0xFF))
-                        if (dr + dg + db >= 18) 4 else 0    // 差分命中 Google 原生 3D 建筑屋顶
-                    } else baseCls
+            // 先归类并做 3×3 多数投票去噪平滑，消除斜向道路锯齿
+            val baseIdx = ByteArray(n * n)
+            for (y in 0 until n) {
+                val sy = (y * h / n).coerceIn(0, h - 1)
+                for (x in 0 until n) {
+                    val sx = (x * w / n).coerceIn(0, w - 1)
+                    val c = pPx[sy * w + sx]
+                    val r = (c shr 16) and 0xFF; val g = (c shr 8) and 0xFF; val b = c and 0xFF
+                    baseIdx[y * n + x] = if (style == 5) {
+                        if (r > 180 && g > 180 && b > 180) 1 else 0
+                    } else {
+                        when {
+                            b > r + 45 && b > g + 15 -> 3
+                            g > r + 30 && g > b + 20 -> 2
+                            r > 235 && g > 235 && b > 235 -> 1
+                            else -> 0
+                        }
+                    }.toByte()
                 }
+            }
+            val clean = MapGeo.cleanRaster(baseIdx, n, n, minRoad = 25, minArea = 25)
+            writeRle(out, n, n, n) { x, y ->
+                val cls = clean[y * n + x].toInt() and 3
+                if (bPx != null && cls == 0) {
+                    val sx = (x * w / n).coerceIn(0, w - 1)
+                    val sy = (y * h / n).coerceIn(0, h - 1)
+                    val idx = sy * w + sx
+                    val c = pPx[idx]; val c2 = bPx[idx]
+                    val dr = kotlin.math.abs(((c shr 16) and 0xFF) - ((c2 shr 16) and 0xFF))
+                    val dg = kotlin.math.abs(((c shr 8) and 0xFF) - ((c2 shr 8) and 0xFF))
+                    val db = kotlin.math.abs((c and 0xFF) - (c2 and 0xFF))
+                    if (dr + dg + db >= 18) 4 else 0
+                } else cls
             }
         }
         val bytes = out.toByteArray()

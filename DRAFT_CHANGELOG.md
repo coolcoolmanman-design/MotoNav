@@ -1,15 +1,15 @@
-# MotoNav Android v44（语音修复 + 平滑导航主箭头 + 实时路况分段色 + 途经点 + 1200px BLE 底图）
+# MotoNav Android v45（修复国内外 BLE 道路锯齿 & 海外卫星图 K-Means + Wi-Fi 卫星 + 返回主页）
 
-> **包名与签名证书（SHA1）与 v36–v43 完全一致，可直接覆盖安装；已注入 `GOOGLE_MAPS_API_KEY`，圆屏固件无需重刷。**
+> **包名与签名证书（SHA1）与 v36–v44 完全一致，可直接覆盖安装；已注入 `GOOGLE_MAPS_API_KEY`，圆屏固件无需重刷。**
 
-## 本轮 5 项实测问题全修复
-1. **结束导航后语音仍在播报**：`NaviVoice.stopSpeech()` 立即中断 TTS 并清空待播队列，在 `GoogleOverseasGuide.stop()` 与 `NaviBridge.exitNavi()` 中同步调用。
-2. **海外语音播报过于频繁**：改为智能两档提示（仅 **300m / 50m**，跳过普通直行，全局 **8 秒冷却**），模拟导航周期同步从 1s 提升至 **200ms (5Hz)**。
-3. **海外 App 导航不平滑 / 无主箭头 / 无路况分段色 / 缺附加信息**（`GoogleOverseasNavActivity.kt` + `GoogleOverseas.kt`）：
-   - 改为 **60ms 连续平滑插值滑行**（位置与航向双平滑，告别一段一段跳动）。
-   - 新增原生 **`Marker` 导航主箭头**（蓝底白箭头 + 呼吸光环，贴地随航向旋转）。
-   - 完整解析 Google Routes API v2 **`speedReadingIntervals` 实时路况分段色**（缓行黄 `#FBBC04` / 拥堵红 `#EA4335` 直接叠加在路线折线上），以及 **`tollInfo` 预估过路费** 与 **`warnings`** 提示。
-4. **海外规划页新增途经点**：`GoogleOverseasPlannerActivity.kt` 新增 **「+ 途经点」** 按钮与可移除列表（复用搜索历史），通过 `intermediates` 传递给 Google Routes API v2。
-5. **BLE 地图锯齿 / 模糊放大修复**：
-   - `GoogleCaptureHost.kt` 离屏截图从 `600px` 提升至原生 **`1200×1200`（1:1 像素，零放大锯齿）**。
-   - `GoogleOverseas.kt` Static Maps 请求升级为 **`scale=2`（1280×1280 高清像素）** 并改用双线性缩放，大幅提升海外卫星图（`10`）与兜底底图锐度。
+## 本轮 4 项实测问题全修复
+1. **海外 BLE 卫星图模糊一团 → 切换 K-Means 16 色聚类**
+   - `GoogleCaptureHost.kt` 与 `GoogleOverseas.kt` 的海外卫星图（样式 `10`）改为直接走与国内完全相同的 **`SatelliteRaster.encode`（K-Means 16 色聚类，400×400 @ 3.5m/px）**，彻底告别此前“频率直方图取前 16 色导致全屏单色糊成一团”的问题。
+2. **国内 & 海外 BLE 非卫星样式道路放大锯齿**
+   - 国内 `AmapSdkRaster.kt` 移除粗像素膨胀 `dilateRoads`，保留 `MapGeo.cleanRaster` 3×3 多数投票平滑，消除块状锯齿。
+   - 海外 `GoogleCaptureHost.kt` 同步加入 `MapGeo.cleanRaster` 3×3 去噪平滑（1:1 1200px 截图）。
+3. **Wi-Fi 推屏下海外导航选卫星图仍显示地图+3D 建筑**
+   - `GoogleWifi3DStreamHost.kt` 接入 `Wifi3DPalette.specFor(isNight)` 与 `MapFeeder.theme == 10` 判断：选卫星模式时自动切换 **`GoogleMap.MAP_TYPE_SATELLITE`**、关闭 3D 建筑、倾角 `46°`、移除深色样式，并支持 `Wifi3DPalette` 实时刷新。
+4. **海外导航新增「主页」按钮 + 首页返回条**
+   - `GoogleOverseasNavActivity.kt` 底部栏新增 **「主页」** 按钮（后台保持导航继续运行，方便回主界面复制调试信息或切设置）。
+   - `MainActivity.kt` 首页顶部新增 **「🌍 正在海外 Google 导航中 · 点击返回导航界面」** 快捷条，随时一键切回导航。
