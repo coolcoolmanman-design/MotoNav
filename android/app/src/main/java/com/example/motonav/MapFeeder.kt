@@ -515,16 +515,32 @@ object MapFeeder {
             var err = ""
             var info = ""
             var preparedBase: ByteArray? = null
-            // -1. v38 海外 Google 模式：100% 走 Google Static Maps（WGS-84），完全不调用高德抓图
+            // -1. v43 海外 Google 模式：优先原生 Google Maps SDK 离屏高清底图（含 3D 建筑差分与真卫星图），兜底 Google Static Maps
             if (GoogleOverseasGuide.active && c != null && !routeOnly()) {
                 try {
-                    val gStyle = if (style == 10) 0 else style
-                    val gBytes = GoogleOverseas.fetchStaticRasterPacket(c, f, cx, cy, gStyle, rasterHalf)
-                    if (gBytes != null) {
-                        bytes = gBytes; type = TYPE_RASTER
-                        info = "Google Static Maps 栅格底图，${gBytes.size / 1024} KB"
+                    val nativeBytes = GoogleCaptureHost.build(
+                        ctx = c,
+                        f = f,
+                        cx = cx,
+                        cy = cy,
+                        style = style,
+                        includeBuildings = buildingEnabled && BleLink.buildingsSupported,
+                        halfMeters = rasterHalf
+                    )
+                    if (nativeBytes != null) {
+                        bytes = nativeBytes; type = TYPE_RASTER
+                        val bldTag = if (RasterPacket.isBuilding(nativeBytes)) "（含3D建筑）" else ""
+                        info = if (style == 10) "Google 原生卫星图，${nativeBytes.size / 1024} KB"
+                            else "Google 原生底图$bldTag，${nativeBytes.size / 1024} KB"
                     } else {
-                        err = "Google 底图未返回（请检查 Google Key 与 Static Maps API）"
+                        val gBytes = GoogleOverseas.fetchStaticRasterPacket(c, f, cx, cy, style, rasterHalf)
+                        if (gBytes != null) {
+                            bytes = gBytes; type = TYPE_RASTER
+                            info = if (style == 10) "Google 卫星图（Static），${gBytes.size / 1024} KB"
+                                else "Google Static Maps 栅格底图，${gBytes.size / 1024} KB"
+                        } else {
+                            err = "Google 底图未返回（请检查 Google Key 与 Maps API）"
+                        }
                     }
                 } catch (e: Exception) {
                     err = "Google 底图：" + (e.message ?: e.javaClass.simpleName)

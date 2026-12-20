@@ -107,12 +107,18 @@ object GoogleOverseasGuide {
         requestInFlight = false
         rerouting = false
 
-        // 海外模式强制保持 BLE 蓝牙连接（不切高德 Wi-Fi 3D 推流）
-        BleLink.resumeIfPaused(context.applicationContext)
-        MapFeeder.onNaviStart()
-        MapFeeder.setGhost(null)
-        BleLink.send("#z,0"); BleLink.send("#j"); BleLink.send("#k"); BleLink.send("#g"); BleLink.send("#c")
-        BleLink.send("#y,0"); BleLink.send("#x,0")
+        // v43：严格遵循用户的 Wi-Fi 3D / BLE 选择（Wi-Fi 3D 模式下使用 GoogleWifi3DStreamHost 原生 3D 推流！）
+        val useWifi3d = MapFeeder.useWifi3d() && GoogleCaptureHost.hasManifestKey(context.applicationContext)
+        if (useWifi3d) {
+            BleLink.enterWifi3dMode(1400L)
+            GoogleWifi3DStreamHost.start(context.applicationContext, chosen)
+        } else {
+            BleLink.resumeIfPaused(context.applicationContext)
+            MapFeeder.onNaviStart()
+            MapFeeder.setGhost(null)
+            BleLink.send("#z,0"); BleLink.send("#j"); BleLink.send("#k"); BleLink.send("#g"); BleLink.send("#c")
+            BleLink.send("#y,0"); BleLink.send("#x,0")
+        }
         RideRecorder.start("海外Google", chosen.request.end.name, emulate)
         NaviVoice.load(context)
         NaviVoice.muted = context.getSharedPreferences("motonav", 0).getBoolean("nav_muted", false)
@@ -233,6 +239,29 @@ object GoogleOverseasGuide {
             else -> "$sourceLabel 实路 · WGS-84 精度 ${accuracy.roundToInt()} 米"
         }
 
+        if (GoogleWifi3DStreamHost.isRunning) {
+            val totalM = r.distance.coerceAtLeast(1)
+            val tripProg = (1f - remaining.toFloat() / totalM.toFloat()).coerceIn(0f, 1f)
+            GoogleWifi3DStreamHost.updateFrame(
+                lat = la,
+                lng = lo,
+                bearingDeg = heading,
+                speedKmh = speed,
+                hud = RoundHudOverlayView.HudState(
+                    dir = direction,
+                    distM = turnMeters,
+                    speedKmh = speed,
+                    roadName = instruction,
+                    remainM = remaining,
+                    remainS = remainingS,
+                    bearingDeg = heading,
+                    tripProgress = tripProg,
+                    isNight = MapFeeder.nightNow,
+                    routeTotalM = r.distance,
+                    rerouting = rerouting
+                )
+            )
+        }
         BleLink.send("#x,0"); BleLink.send("#v,$speed")
         if (!result.offRoute) {
             BleLink.send("$direction,$turnMeters")
@@ -281,6 +310,7 @@ object GoogleOverseasGuide {
                     route = next; tracker = next.tracker(); sourceLabel = res.sourceLabel
                     routeSent = ""; lastVoice = ""; progress = 0.0
                     rerouting = false; BleLink.send("#y,0")
+                    if (GoogleWifi3DStreamHost.isRunning) GoogleWifi3DStreamHost.updateRoute(next)
                     remaining = next.distance; remainingS = next.seconds
                     status = "Google 路线已重算，等待新定位"
                 }.onFailure {
@@ -298,6 +328,9 @@ object GoogleOverseasGuide {
         main.removeCallbacks(tick); RideRecorder.stop()
         BleLink.send("#y,0"); BleLink.send("#x,0")
         val minutes = ((SystemClock.elapsedRealtime() - startedAt) / 60000).toInt()
+        if (GoogleWifi3DStreamHost.isRunning) {
+            GoogleWifi3DStreamHost.showArrival(Wifi3DStreamHost.ArrivalSummary(tripM.roundToInt(), minutes.coerceAtLeast(1), tripMax), 3500L)
+        }
         BleLink.sendEvent("#O${tripM.roundToInt()}/$minutes/$tripMax")
         BleLink.send("A,0")
         if (!NaviVoice.muted) NaviVoice.speak("已到达目的地")
@@ -318,6 +351,7 @@ object GoogleOverseasGuide {
         main.removeCallbacks(tick)
         stopLocationUpdates()
         if (hadSession) RideRecorder.stop()
+        if (GoogleWifi3DStreamHost.isRunning) GoogleWifi3DStreamHost.stop()
         route = null; tracker = null; status = "海外导航已退出"
         if (hadSession && sendCancel) { BleLink.send("#y,0"); BleLink.send("#x,0"); BleLink.send("C") }
     }

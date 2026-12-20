@@ -467,14 +467,15 @@ object GoogleOverseas {
         val cLat = f.lat(cy)
         val cLng = f.lng(cx)
         val zoom = zoomForMeters(cLat, halfMeters * 2.0, 640)
+        val isSat = (style == 10)
         val bmp = fetchStaticMapBitmap(
             ctx = ctx,
             centerLat = cLat,
             centerLng = cLng,
             zoom = zoom,
             sizePx = 640,
-            satellite = false,
-            semanticColors = (style != 0 && style != 5),
+            satellite = isSat,
+            semanticColors = (!isSat && style != 0 && style != 5),
             minimalRoads = (style == 5)
         ) ?: return null
         return try {
@@ -502,7 +503,7 @@ object GoogleOverseas {
             writeU16(n)
             writeU16(n)
 
-            if (style == 0) {
+            if (style == 0 || isSat) {
                 writeU16(2000 or 0x8000)
                 // 统计前 16 主色 RGB565 调色板
                 val counts = HashMap<Int, Int>(256)

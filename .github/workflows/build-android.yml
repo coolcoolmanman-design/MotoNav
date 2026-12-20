@@ -100,10 +100,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="wifi-3d-draft-v42"
-          TITLE="MotoNav Android v42 (Native Maps SDK for Android 3D Follow View)"
-          OUT_APK="/tmp/MotoNav-v42-release.apk"
-          SRC_TAR="/tmp/MotoNav-v42-source.tar.gz"
+          TAG="wifi-3d-draft-v43"
+          TITLE="MotoNav Android v43 (Full Overseas Parity: Google 3D Buildings + True Satellite + Wi-Fi 3D)"
+          OUT_APK="/tmp/MotoNav-v43-release.apk"
+          SRC_TAR="/tmp/MotoNav-v43-source.tar.gz"
           cp "$APK_PATH" "$OUT_APK"
           tar --exclude='.git' --exclude='android/keystore' --exclude='android/app/build' --exclude='android/.gradle' -czf "$SRC_TAR" android DRAFT_CHANGELOG.md .github
           gh release delete "$TAG" --yes 2>/dev/null || true
