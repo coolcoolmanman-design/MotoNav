@@ -29,7 +29,17 @@ object GoogleOverseas {
     private const val STATIC_MAPS_ENDPOINT = "https://maps.googleapis.com/maps/api/staticmap"
 
     data class PlaceResult(val name: String, val address: String, val lat: Double, val lng: Double, val placeId: String = "")
+    data class TrafficInterval(val startIdx: Int, val endIdx: Int, val status: Int) // 1=normal, 2=slow, 3=jam
+    data class RouteMeta(
+        val description: String = "",
+        val tollText: String = "",
+        val warnings: List<String> = emptyList(),
+        val trafficIntervals: List<TrafficInterval> = emptyList()
+    )
     data class RouteResult(val routes: List<WebMotorRoute>, val sourceLabel: String)
+
+    private val routeMetaMap = java.util.concurrent.ConcurrentHashMap<String, RouteMeta>()
+    fun metaFor(routeKey: String): RouteMeta = routeMetaMap[routeKey] ?: RouteMeta()
 
     // ================= 1. 算路：Google Routes API v2 =================
 
@@ -195,6 +205,42 @@ object GoogleOverseas {
             steps.add(MotorStep("沿路线行驶", "", "直行", meters, seconds, 0, 0, pts.lastIndex))
         }
         val tag = if (isTwoWheeler) "google-moto-" else "google-drive-"
+        val key = tag + java.util.UUID.randomUUID()
+        // 解析 Google Routes API v2 附加信息：描述、过路费、警示、实时路况分段
+        val desc = route.optString("description").trim()
+        val warningsList = ArrayList<String>()
+        route.optJSONArray("warnings")?.let { wa ->
+            for (wi in 0 until wa.length()) {
+                val w = wa.optString(wi).trim()
+                if (w.isNotEmpty() && !warningsList.contains(w)) warningsList.add(w)
+            }
+        }
+        var tollStr = ""
+        val intervals = ArrayList<TrafficInterval>()
+        route.optJSONObject("travelAdvisory")?.let { adv ->
+            adv.optJSONObject("tollInfo")?.optJSONArray("estimatedPrice")?.optJSONObject(0)?.let { p0 ->
+                val cur = p0.optString("currencyCode")
+                val units = p0.optString("units", "0")
+                val nanos = p0.optInt("nanos", 0)
+                tollStr = if (nanos > 0) "$cur $units.%02d".format(nanos / 10_000_000) else "$cur $units"
+            }
+            adv.optJSONArray("speedReadingIntervals")?.let { arr ->
+                for (ii in 0 until arr.length()) {
+                    val iv = arr.optJSONObject(ii) ?: continue
+                    val sIdx = iv.optInt("startPolylinePointIndex", 0).coerceIn(0, pts.lastIndex)
+                    val eIdx = iv.optInt("endPolylinePointIndex", sIdx).coerceIn(sIdx, pts.lastIndex)
+                    val st = when (iv.optString("speed").uppercase()) {
+                        "SLOW" -> 2
+                        "TRAFFIC_JAM" -> 3
+                        else -> 1
+                    }
+                    if (eIdx > sIdx && st >= 2) {
+                        intervals.add(TrafficInterval(sIdx, eIdx, st))
+                    }
+                }
+            }
+        }
+        routeMetaMap[key] = RouteMeta(desc, tollStr.trim(), warningsList, intervals)
         return WebMotorRoute(
             request = request,
             points = pts,
@@ -202,7 +248,7 @@ object GoogleOverseas {
             distance = meters,
             seconds = seconds,
             lights = 0,
-            key = tag + java.util.UUID.randomUUID()
+            key = key
         )
     }
 
@@ -439,7 +485,7 @@ object GoogleOverseas {
                 "&style=feature:road%7Celement:geometry.stroke%7Ccolor:0xf8f8f8"
             else -> "&style=element:labels%7Cvisibility:off&style=feature:poi%7Cvisibility:off"
         }
-        val url = "$STATIC_MAPS_ENDPOINT?center=$centerLat,$centerLng&zoom=${zoom.coerceIn(1, 20)}&size=${s}x${s}&scale=1&maptype=$mapType$styles&key=$key"
+        val url = "$STATIC_MAPS_ENDPOINT?center=$centerLat,$centerLng&zoom=${zoom.coerceIn(1, 20)}&size=${s}x${s}&scale=2&maptype=$mapType$styles&key=$key"
         return runCatching {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10000; readTimeout = 15000; setRequestProperty("User-Agent", UA)
@@ -468,7 +514,7 @@ object GoogleOverseas {
         val cLng = f.lng(cx)
         val zoom = zoomForMeters(cLat, halfMeters * 2.0, 640)
         val isSat = (style == 10)
-        val bmp = fetchStaticMapBitmap(
+        val rawBmp = fetchStaticMapBitmap(
             ctx = ctx,
             centerLat = cLat,
             centerLng = cLng,
@@ -478,6 +524,10 @@ object GoogleOverseas {
             semanticColors = (!isSat && style != 0 && style != 5),
             minimalRoads = (style == 5)
         ) ?: return null
+        // v44：scale=2 返回 1280×1280 高清像素，双线性缩放到精确 1200×1200，告别锯齿马赛克
+        val bmp = if (rawBmp.width != 1200 || rawBmp.height != 1200) {
+            Bitmap.createScaledBitmap(rawBmp, 1200, 1200, true).also { if (it !== rawBmp) rawBmp.recycle() }
+        } else rawBmp
         return try {
             val n = 1200
             val x0 = (cx - halfMeters).roundToInt()

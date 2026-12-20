@@ -51,6 +51,8 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
 
     private var startPt: MotorPoint? = null
     private var endPt: MotorPoint? = null
+    private val viaPts = ArrayList<MotorPoint>()
+    private lateinit var viasContainer: LinearLayout
     private var twoWheeler = false
     private var routes: List<WebMotorRoute> = emptyList()
     private var selectedIdx = -1
@@ -115,14 +117,17 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
         body.addView(keyStatus)
 
         startText = endpointRow("起点", "点击搜索或使用当前定位") { showSearchDialog(isStart = true) }
-        body.addView(startText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        body.addView(startText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        viasContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(viasContainer)
         endText = endpointRow("终点", "输入海外地点名称（如 Tokyo Station）") { showSearchDialog(isStart = false) }
         body.addView(endText, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnRow.addView(pillBtn("当前定位作起点", S.CARD_SOLID) { useCurrentLocationAsStart() }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { rightMargin = dp(8) })
-        btnRow.addView(pillBtn("交换", S.CARD_SOLID) { swapEndpoints() }, LinearLayout.LayoutParams(dp(68), dp(42)).apply { rightMargin = dp(8) })
-        btnRow.addView(pillBtn("规划路线", S.PINK) { calculate() }.apply { setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(0, dp(42), 1.2f))
+        btnRow.addView(pillBtn("当前定位", S.CARD_SOLID) { useCurrentLocationAsStart() }, LinearLayout.LayoutParams(0, dp(42), 0.9f).apply { rightMargin = dp(6) })
+        btnRow.addView(pillBtn("+ 途经点", S.CARD_SOLID) { showSearchDialog(isStart = false, isVia = true) }, LinearLayout.LayoutParams(0, dp(42), 0.9f).apply { rightMargin = dp(6) })
+        btnRow.addView(pillBtn("交换", S.CARD_SOLID) { swapEndpoints() }, LinearLayout.LayoutParams(dp(56), dp(42)).apply { rightMargin = dp(6) })
+        btnRow.addView(pillBtn("规划路线", S.PINK) { calculate() }.apply { setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(0, dp(42), 1.1f))
         body.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
         statusText = TextView(this).apply {
@@ -229,7 +234,28 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
         getSharedPreferences("motonav_overseas_history", MODE_PRIVATE).edit().remove("places").apply()
     }
 
-    private fun showSearchDialog(isStart: Boolean) {
+    private fun rebuildVias() {
+        viasContainer.removeAllViews()
+        viaPts.forEachIndexed { idx, p ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                background = S.round(this@GoogleOverseasPlannerActivity, S.CARD_SOLID, 10f)
+                setPadding(dp(12), dp(7), dp(8), dp(7))
+            }
+            row.addView(TextView(this).apply {
+                text = "途经${idx + 1}：${p.name}"
+                textSize = 13f; setTextColor(S.CYAN)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(TextView(this).apply {
+                text = "移除"
+                textSize = 12f; setTextColor(S.SUB); setPadding(dp(8), dp(4), dp(8), dp(4))
+                setOnClickListener { viaPts.removeAt(idx); rebuildVias() }
+            })
+            viasContainer.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+        }
+    }
+
+    private fun showSearchDialog(isStart: Boolean, isVia: Boolean = false) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(10))
@@ -249,7 +275,7 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, dp(6))
         }
         val dlg = AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-            .setTitle(if (isStart) "搜索起点" else "搜索终点")
+            .setTitle(when { isVia -> "添加途经点"; isStart -> "搜索起点"; else -> "搜索终点" })
             .setView(box)
             .setNegativeButton("取消", null)
             .create()
@@ -265,12 +291,10 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
                     setOnClickListener {
                         saveHistoryItem(p)
                         val mp = MotorPoint(p.lat, p.lng, p.name, p.placeId)
-                        if (isStart) {
-                            startPt = mp
-                            startText.text = "起点：${p.name}"
-                        } else {
-                            endPt = mp
-                            endText.text = "终点：${p.name}"
+                        when {
+                            isVia -> { viaPts.add(mp); rebuildVias() }
+                            isStart -> { startPt = mp; startText.text = "起点：${p.name}" }
+                            else -> { endPt = mp; endText.text = "终点：${p.name}" }
                         }
                         dlg.dismiss()
                     }
@@ -341,7 +365,7 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
         statusText.text = "正在算路（Google Routes API v2）…"
         actionsRow.visibility = View.GONE
         altRow.removeAllViews()
-        val req = MotorRequest(s, e)
+        val req = MotorRequest(s, e, viaPts.toList())
         worker.execute {
             val result = runCatching { GoogleOverseas.loadRoutes(this, req, twoWheeler = twoWheeler) }
             main.post {

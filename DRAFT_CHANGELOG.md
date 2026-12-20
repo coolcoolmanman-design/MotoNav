@@ -1,13 +1,15 @@
-# MotoNav Android v43（海外 Google 导航全面对齐国内：3D 建筑轮廓 + 真卫星图 + Wi-Fi 3D 推屏）
+# MotoNav Android v44（语音修复 + 平滑导航主箭头 + 实时路况分段色 + 途经点 + 1200px BLE 底图）
 
-> **包名与签名证书（SHA1）与 v36–v42 完全一致，可直接覆盖安装；已注入 `GOOGLE_MAPS_API_KEY`，圆屏固件无需重刷。**
+> **包名与签名证书（SHA1）与 v36–v43 完全一致，可直接覆盖安装；已注入 `GOOGLE_MAPS_API_KEY`，圆屏固件无需重刷。**
 
-## v43 新增（海外导航能力 100% 对齐国内）
-1. **海外 Wi-Fi 3D 推屏（`GoogleWifi3DStreamHost.kt`）**
-   - 复用现有 `VirtualDisplay` + `ImageReader` + `RoundHudOverlayView` + `WifiStreamLink` 推流通道，内部挂载 **原生 Google Maps SDK `MapView`**（`isBuildingsEnabled = true`、`isTrafficEnabled = true`、`tilt = 52°`、车头朝上平滑跟随、自动昼夜主题、已走灰线 / 前方 Google 蓝高亮）。
-   - `GoogleOverseasGuide.kt` 不再写死 BLE，而是严格跟随「圆屏显示 → 圆屏导航连接方式」切换 **Wi-Fi 3D 推屏 / BLE 蓝牙导航**。
-2. **海外 BLE 原生高清底图 + 3D 建筑物轮廓（`GoogleCaptureHost.kt`）**
-   - 离屏原生 `MapView` 双快照差分（关闭/开启 `isBuildingsEnabled`），抠出 **Google 原生 3D 建筑轮廓**，编码为标准 `AmapBuildings.FLAG` 栅格包下发圆屏（零固件改动）。
-   - 失败或无 Key 时平滑回退 `GoogleOverseas.fetchStaticRasterPacket`。
-3. **海外真卫星图（样式 `10`）**
-   - `MapFeeder.kt` 与 `GoogleOverseas.kt` 移除 `10 → 0` 回退，接入真正的 **Google 原生 `MAP_TYPE_SATELLITE` / `maptype=satellite`** 16 色 RGB565 调色板底图。
+## 本轮 5 项实测问题全修复
+1. **结束导航后语音仍在播报**：`NaviVoice.stopSpeech()` 立即中断 TTS 并清空待播队列，在 `GoogleOverseasGuide.stop()` 与 `NaviBridge.exitNavi()` 中同步调用。
+2. **海外语音播报过于频繁**：改为智能两档提示（仅 **300m / 50m**，跳过普通直行，全局 **8 秒冷却**），模拟导航周期同步从 1s 提升至 **200ms (5Hz)**。
+3. **海外 App 导航不平滑 / 无主箭头 / 无路况分段色 / 缺附加信息**（`GoogleOverseasNavActivity.kt` + `GoogleOverseas.kt`）：
+   - 改为 **60ms 连续平滑插值滑行**（位置与航向双平滑，告别一段一段跳动）。
+   - 新增原生 **`Marker` 导航主箭头**（蓝底白箭头 + 呼吸光环，贴地随航向旋转）。
+   - 完整解析 Google Routes API v2 **`speedReadingIntervals` 实时路况分段色**（缓行黄 `#FBBC04` / 拥堵红 `#EA4335` 直接叠加在路线折线上），以及 **`tollInfo` 预估过路费** 与 **`warnings`** 提示。
+4. **海外规划页新增途经点**：`GoogleOverseasPlannerActivity.kt` 新增 **「+ 途经点」** 按钮与可移除列表（复用搜索历史），通过 `intermediates` 传递给 Google Routes API v2。
+5. **BLE 地图锯齿 / 模糊放大修复**：
+   - `GoogleCaptureHost.kt` 离屏截图从 `600px` 提升至原生 **`1200×1200`（1:1 像素，零放大锯齿）**。
+   - `GoogleOverseas.kt` Static Maps 请求升级为 **`scale=2`（1280×1280 高清像素）** 并改用双线性缩放，大幅提升海外卫星图（`10`）与兜底底图锐度。

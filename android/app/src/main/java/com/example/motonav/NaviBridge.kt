@@ -190,6 +190,7 @@ object NaviBridge {
         // stopNavi may synchronously emit onEndEmulatorNavi. Close before asking the SDK to stop.
         arrivalSession.cancel(epoch)
         try { navi?.stopNavi() } catch (_: Exception) {}
+        NaviVoice.stopSpeech()
         ShareGuide.stop()                                                        // v4.5
         if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
         if (MapFeeder.useBleNav() && lastBleLightMsg != "#TL,0") {

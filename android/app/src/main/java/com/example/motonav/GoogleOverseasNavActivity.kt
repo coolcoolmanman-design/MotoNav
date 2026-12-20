@@ -27,10 +27,13 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.MapView
+import com.google.android.gms.maps.model.BitmapDescriptor
+import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.MapStyleOptions
+import com.google.android.gms.maps.model.Marker
 import com.google.android.gms.maps.model.MarkerOptions
 import com.google.android.gms.maps.model.Polyline
 import com.google.android.gms.maps.model.PolylineOptions
@@ -54,9 +57,15 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
     private var googleMap: GoogleMap? = null
     private var pastPoly: Polyline? = null
     private var aheadPoly: Polyline? = null
+    private val trafficPolys = ArrayList<Polyline>()
+    private var navMarker: Marker? = null
+    private var smoothLat = Double.NaN
+    private var smoothLng = Double.NaN
+    private var smoothBearing = 0f
     private var nativeReady = false
     private var userPanned = false
     private var routeLatLngs: List<LatLng> = emptyList()
+    private var routeMeta = GoogleOverseas.RouteMeta()
 
     private var webView: WebView? = null
     private var webReady = false
@@ -100,6 +109,7 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
 
         root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0F131A")) }
         routeLatLngs = route.points.map { LatLng(it[0], it[1]) }
+        routeMeta = GoogleOverseas.metaFor(route.key)
         useNativeSdk = hasManifestGoogleKey()
 
         if (useNativeSdk) {
@@ -156,6 +166,52 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
         main.post(refresh)
     }
 
+    private fun createNavPuckIcon(): BitmapDescriptor {
+        val sz = dp(40)
+        val bmp = android.graphics.Bitmap.createBitmap(sz, sz, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        val cx = sz / 2f; val cy = sz / 2f
+        val halo = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#444285F4") }
+        val white = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val blue = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#4285F4") }
+        c.drawCircle(cx, cy, sz * 0.48f, halo)
+        c.drawCircle(cx, cy, sz * 0.34f, white)
+        c.drawCircle(cx, cy, sz * 0.28f, blue)
+        val tri = android.graphics.Path().apply {
+            moveTo(cx, cy - sz * 0.19f)
+            lineTo(cx + sz * 0.15f, cy + sz * 0.14f)
+            lineTo(cx, cy + sz * 0.06f)
+            lineTo(cx - sz * 0.15f, cy + sz * 0.14f)
+            close()
+        }
+        c.drawPath(tri, white)
+        return BitmapDescriptorFactory.fromBitmap(bmp)
+    }
+
+    private fun shortestDelta(from: Float, to: Float): Float {
+        var d = (to - from) % 360f
+        if (d > 180f) d -= 360f
+        if (d < -180f) d += 360f
+        return d
+    }
+
+    private fun drawNativeTrafficOverlays(gm: GoogleMap) {
+        trafficPolys.forEach { it.remove() }
+        trafficPolys.clear()
+        for (iv in routeMeta.trafficIntervals) {
+            if (iv.startIdx in routeLatLngs.indices && iv.endIdx in routeLatLngs.indices && iv.endIdx > iv.startIdx) {
+                val color = if (iv.status == 3) Color.parseColor("#EA4335") else Color.parseColor("#FBBC04")
+                trafficPolys.add(gm.addPolyline(
+                    PolylineOptions()
+                        .addAll(routeLatLngs.subList(iv.startIdx, iv.endIdx + 1))
+                        .color(color)
+                        .width(dp(9).toFloat())
+                        .zIndex(4f)
+                ))
+            }
+        }
+    }
+
     private fun setupNativeMap(gm: GoogleMap) {
         gm.mapType = GoogleMap.MAP_TYPE_NORMAL
         gm.isBuildingsEnabled = true
@@ -183,10 +239,21 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
             aheadPoly = gm.addPolyline(
                 PolylineOptions().addAll(routeLatLngs).color(Color.parseColor("#4285F4")).width(dp(9).toFloat()).zIndex(3f)
             )
+            drawNativeTrafficOverlays(gm)
             gm.addMarker(MarkerOptions().position(routeLatLngs.last()).title("终点"))
             val start = routeLatLngs.first()
+            smoothLat = start.latitude; smoothLng = start.longitude; smoothBearing = GoogleOverseasGuide.bearing
+            navMarker = gm.addMarker(
+                MarkerOptions()
+                    .position(start)
+                    .icon(createNavPuckIcon())
+                    .anchor(0.5f, 0.5f)
+                    .flat(true)
+                    .rotation(smoothBearing)
+                    .zIndex(10f)
+            )
             gm.moveCamera(CameraUpdateFactory.newCameraPosition(
-                CameraPosition.Builder().target(start).zoom(18.0f).tilt(48f).bearing(GoogleOverseasGuide.bearing).build()
+                CameraPosition.Builder().target(start).zoom(18.0f).tilt(48f).bearing(smoothBearing).build()
             ))
         }
         nativeReady = true
@@ -451,46 +518,64 @@ window.fitOverview = function() {
             distText.text = if (g.turnMeters >= 1000) "%.1f 公里".format(g.turnMeters / 1000.0) else "${g.turnMeters} 米"
             roadText.text = g.instruction
             val engineTag = if (useNativeSdk) "原生3D" else if (Keys.hasGoogle(this@GoogleOverseasNavActivity)) "JS高清" else "暗黑瓦片"
-            statusText.text = "${g.status} · $engineTag · 圆屏: ${BleLink.status}"
+            val metaTag = buildString {
+                if (routeMeta.tollText.isNotEmpty()) append(" · 过路费约 ${routeMeta.tollText}")
+                if (routeMeta.trafficIntervals.isNotEmpty()) append(" · 拥堵${routeMeta.trafficIntervals.size}段")
+            }
+            statusText.text = "${g.status} · $engineTag$metaTag · 圆屏: ${BleLink.status}"
             speedNum.text = if (g.lat.isNaN()) "--" else "${g.speed}"
             remainText.text = if (g.remaining >= 1000) "%.1f km".format(g.remaining / 1000.0) else "${g.remaining} m"
             val cal = Calendar.getInstance().apply { add(Calendar.SECOND, g.remainingS) }
             etaText.text = "预计 %02d:%02d · %d 分钟".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), (g.remainingS / 60).coerceAtLeast(1))
 
-            val nowMs = System.currentTimeMillis()
-            if (!g.lat.isNaN() && !g.lng.isNaN() && nowMs - lastPushAt >= 280L) {
-                lastPushAt = nowMs
+            if (!g.lat.isNaN() && !g.lng.isNaN()) {
+                // 平滑插值位置与航向角（60ms 帧率持续滑行，彻底告别 1 秒一跳）
+                if (smoothLat.isNaN()) {
+                    smoothLat = g.lat; smoothLng = g.lng; smoothBearing = g.bearing
+                } else {
+                    smoothLat += (g.lat - smoothLat) * 0.28
+                    smoothLng += (g.lng - smoothLng) * 0.28
+                    smoothBearing = (smoothBearing + shortestDelta(smoothBearing, g.bearing) * 0.24f + 360f) % 360f
+                }
+                val nowMs = System.currentTimeMillis()
                 if (useNativeSdk && nativeReady) {
                     val gm = googleMap
                     if (gm != null && routeLatLngs.isNotEmpty()) {
-                        var nearIdx = 0; var bestD = Double.MAX_VALUE
-                        for (i in routeLatLngs.indices) {
-                            val dl = routeLatLngs[i].latitude - g.lat
-                            val dn = routeLatLngs[i].longitude - g.lng
-                            val d = dl * dl + dn * dn
-                            if (d < bestD) { bestD = d; nearIdx = i }
-                        }
-                        pastPoly?.points = routeLatLngs.subList(0, nearIdx + 1)
-                        val ahead = ArrayList<LatLng>(routeLatLngs.size - nearIdx + 1)
-                        ahead.add(LatLng(g.lat, g.lng))
-                        ahead.addAll(routeLatLngs.subList(nearIdx, routeLatLngs.size))
-                        aheadPoly?.points = ahead
+                        val cur = LatLng(smoothLat, smoothLng)
+                        navMarker?.position = cur
+                        navMarker?.rotation = smoothBearing
                         if (followMode && !userPanned) {
-                            gm.animateCamera(CameraUpdateFactory.newCameraPosition(
+                            gm.moveCamera(CameraUpdateFactory.newCameraPosition(
                                 CameraPosition.Builder()
-                                    .target(LatLng(g.lat, g.lng))
-                                    .zoom(18.2f)
+                                    .target(cur)
+                                    .zoom(18.1f)
                                     .tilt(48f)
-                                    .bearing(g.bearing)
+                                    .bearing(smoothBearing)
                                     .build()
-                            ), 260, null)
+                            ))
+                        }
+                        if (nowMs - lastPushAt >= 500L) {
+                            lastPushAt = nowMs
+                            var nearIdx = 0; var bestD = Double.MAX_VALUE
+                            for (i in routeLatLngs.indices) {
+                                val dl = routeLatLngs[i].latitude - g.lat
+                                val dn = routeLatLngs[i].longitude - g.lng
+                                val d = dl * dl + dn * dn
+                                if (d < bestD) { bestD = d; nearIdx = i }
+                            }
+                            pastPoly?.points = routeLatLngs.subList(0, nearIdx + 1)
+                            val ahead = ArrayList<LatLng>(routeLatLngs.size - nearIdx + 1)
+                            ahead.add(LatLng(g.lat, g.lng))
+                            ahead.addAll(routeLatLngs.subList(nearIdx, routeLatLngs.size))
+                            aheadPoly?.points = ahead
                         }
                     }
-                } else if (!useNativeSdk && webReady) {
-                    webView?.evaluateJavascript("if(window.updateNav) window.updateNav(${g.lat}, ${g.lng}, ${g.bearing}, $followMode);", null)
+                } else if (!useNativeSdk && webReady && nowMs - lastPushAt >= 200L) {
+                    lastPushAt = nowMs
+                    webView?.evaluateJavascript("if(window.updateNav) window.updateNav($smoothLat, $smoothLng, $smoothBearing, $followMode);", null)
                 }
             }
-            main.postDelayed(this, 250)
+            main.postDelayed(this, 60)
         }
     }
 

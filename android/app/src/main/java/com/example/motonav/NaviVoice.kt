@@ -252,6 +252,15 @@ object NaviVoice {
         return 600L + chars * 240L
     }
 
+    /** v44：立即停止当前正在播报或排队的导航语音（退出导航 / 到达时调用）。 */
+    fun stopSpeech() {
+        pending = null
+        main.post {
+            runCatching { tts?.stop() }
+            busy = 0
+        }
+    }
+
     fun speak(text: String) {
         if (tts == null) initTts()
         if (!ready) { pending = text; return }

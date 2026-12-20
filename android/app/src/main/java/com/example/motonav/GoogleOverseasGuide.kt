@@ -60,6 +60,7 @@ object GoogleOverseasGuide {
     private var simProgress = 0.0
     private var lastSimAt = 0L
     private var lastVoice = ""
+    private var lastVoiceAt = 0L
     private var roadSent = ""
     private var footerSent = ""
     private var hasFix = false
@@ -186,7 +187,7 @@ object GoogleOverseasGuide {
                 status = "GPS 信号弱，等待手机原生 WGS-84 定位…"
                 BleLink.send("#x,1")
             }
-            main.postDelayed(this, 1000)
+            main.postDelayed(this, if (simulation) 200L else 1000L)
         }
     }
 
@@ -272,11 +273,22 @@ object GoogleOverseasGuide {
             BleLink.send("#e,$remaining,$hhmm,0")
             val foot = "${"%.1f".format(remaining / 1000.0)}km · ${"%02d:%02d".format(hhmm / 100, hhmm % 100)}到达"
             if (foot != footerSent) { footerSent = foot; sendText(1, foot, 240, 19f, 15f) }
-            val bucket = when { turnMeters <= 30 -> 0; turnMeters <= 100 -> 1; turnMeters <= 300 -> 2; turnMeters <= 800 -> 3; else -> 4 }
-            val voice = "${r.key}:$stepIndex:$bucket"
-            if (voice != lastVoice) {
-                lastVoice = voice
-                if (!NaviVoice.muted) NaviVoice.speak(if (bucket < 4) "前方${turnMeters}米，$instruction" else instruction)
+            // v44：智能降噪语音播报（跳过普通直行、仅 300m / 50m 两档、全局 8 秒冷却）
+            val isStraightOnly = step.dir == "S" && step.action == "直行"
+            val bucket = when {
+                turnMeters <= 60 -> 0
+                turnMeters in 200..360 -> 1
+                else -> -1
+            }
+            val nowEl = SystemClock.elapsedRealtime()
+            if (!isStraightOnly && bucket >= 0) {
+                val voiceKey = "${r.key}:$stepIndex:$bucket"
+                val cooldownOk = (bucket == 0 && turnMeters <= 45) || (nowEl - lastVoiceAt >= 8000L)
+                if (voiceKey != lastVoice && cooldownOk) {
+                    lastVoice = voiceKey
+                    lastVoiceAt = nowEl
+                    if (!NaviVoice.muted) NaviVoice.speak("前方${turnMeters}米，$instruction")
+                }
             }
         }
         if (result.arrived) complete()
@@ -349,6 +361,7 @@ object GoogleOverseasGuide {
         val hadSession = route != null
         generation++; active = false; requestInFlight = false; hasFix = false; arrived = false
         main.removeCallbacks(tick)
+        NaviVoice.stopSpeech()
         stopLocationUpdates()
         if (hadSession) RideRecorder.stop()
         if (GoogleWifi3DStreamHost.isRunning) GoogleWifi3DStreamHost.stop()

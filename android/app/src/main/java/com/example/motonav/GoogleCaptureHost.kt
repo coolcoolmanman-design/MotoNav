@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
  */
 object GoogleCaptureHost {
     private val main = Handler(Looper.getMainLooper())
-    private const val SNAP_SIDE = 600
+    private const val SNAP_SIDE = 1200 // v44：原生 1:1 1200×1200 截图，消除 600px 放大导致的锯齿马赛克
     private val captureLock = Any()
 
     fun hasManifestKey(ctx: Context): Boolean = runCatching {
