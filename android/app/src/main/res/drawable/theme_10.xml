@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="220dp" android:height="220dp" android:viewportWidth="220" android:viewportHeight="220">
+<path android:fillColor="#182A24" android:strokeColor="#5FE09E" android:strokeWidth="2.5" android:pathData="M110,4 A106,106 0,1 1,110,216 A106,106 0,1 1,110,4"/>
+<group><clip-path android:pathData="M110,4 A106,106 0,1 1,110,216 A106,106 0,1 1,110,4"/>
+<!-- Aerial green/brown satellite blocks -->
+<path android:fillColor="#213D2E" android:pathData="M0,0 L125,0 L95,110 L0,90 Z"/>
+<path android:fillColor="#2B4935" android:pathData="M125,0 L220,0 L220,95 L110,100 Z"/>
+<path android:fillColor="#3A4138" android:pathData="M0,100 L95,110 L82,220 L0,220 Z"/>
+<path android:fillColor="#1D3847" android:pathData="M140,120 L220,105 L220,220 L132,220 Z"/>
+<path android:fillColor="#4A5248" android:pathData="M24,38 L66,46 L60,72 L18,64 Z M148,30 L190,26 L194,58 L152,62 Z M32,140 L70,145 L66,184 L28,180 Z"/>
+<path android:strokeColor="#8E9489" android:strokeWidth="5" android:fillColor="#00000000" android:pathData="M-10,104 L230,96 M112,-10 L108,230 M16,30 L198,194"/>
+<path android:strokeColor="#0D2C20" android:strokeWidth="11" android:fillColor="#00000000" android:pathData="M82,166 L82,120 L110,100 L166,100"/>
+<path android:strokeColor="#3DDC84" android:strokeWidth="6" android:fillColor="#00000000" android:pathData="M82,166 L82,120 L110,100 L166,100"/>
+<path android:fillColor="#FFFFFF" android:pathData="M82,148 L73,170 L82,165 L91,170 Z"/>
+</group>
+</vector>

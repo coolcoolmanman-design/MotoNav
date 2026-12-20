@@ -192,6 +192,10 @@ object NaviBridge {
         try { navi?.stopNavi() } catch (_: Exception) {}
         ShareGuide.stop()                                                        // v4.5
         if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
+        if (MapFeeder.useBleNav() && lastBleLightMsg != "#TL,0") {
+            lastBleLightMsg = "#TL,0"
+            BleLink.send("#TL,0")
+        }
         appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
         handler.post { if (arrivalSession.isCurrent(epoch)) resetState() }
         finish("C", "已退出导航", epoch)
@@ -440,6 +444,57 @@ object NaviBridge {
         }
     }
 
+    private var lastBleLightMsg = ""
+    private var lastBleLightAt = 0L
+
+    /** v40：BLE 导航模式下同步发送信号灯读秒到圆屏（#TL / #TLS，与 iOS 221 ExternalLightStore 协议完全一致）。 */
+    private fun pushBleTrafficLights() {
+        if (!MapFeeder.useBleNav()) return
+        val t = now()
+        val multi = AmapAutoTrafficReceiver.currentMultiLights()
+            .filter { it.color in 1..3 && it.seconds > 0 }
+        val msg: String = when {
+            multi.size >= 2 -> {
+                val rows = multi.take(4).joinToString(",") { dl ->
+                    val fwDir = when (dl.dir) {
+                        AmapAutoTrafficReceiver.DIR_LEFT -> 1
+                        AmapAutoTrafficReceiver.DIR_RIGHT -> 2
+                        else -> 4
+                    }
+                    "$fwDir,${dl.color},${dl.seconds.coerceAtMost(999) * 1000},0,1,3000"
+                }
+                "#TLS,1,${minOf(multi.size, 4)},$rows"
+            }
+            multi.size == 1 -> {
+                val dl = multi[0]
+                val fwDir = when (dl.dir) {
+                    AmapAutoTrafficReceiver.DIR_LEFT -> 1
+                    AmapAutoTrafficReceiver.DIR_RIGHT -> 2
+                    else -> 4
+                }
+                "#TL,1,${dl.color},${dl.seconds.coerceAtMost(999) * 1000},$fwDir,0,1,3000"
+            }
+            else -> {
+                val single = AmapAutoTrafficReceiver.current()
+                if (single != null && single.color in 1..3 && single.seconds > 0) {
+                    val fwDir = when (curDir) {
+                        "L", "SL", "U" -> 1
+                        "R", "SR" -> 2
+                        else -> 4
+                    }
+                    "#TL,1,${single.color},${single.seconds.coerceAtMost(999) * 1000},$fwDir,0,1,3000"
+                } else {
+                    "#TL,0"
+                }
+            }
+        }
+        if (msg != lastBleLightMsg || (msg != "#TL,0" && t - lastBleLightAt >= 1000L)) {
+            lastBleLightMsg = msg
+            lastBleLightAt = t
+            BleLink.send(msg)
+        }
+    }
+
     /** 两次真实数据之间按车速推算距离；顺便检查测速提示是否过期 */
     private val tick = object : Runnable {
         override fun run() {
@@ -450,6 +505,7 @@ object NaviBridge {
                 pushNav(curDir, est, fromRealData = false)
                 if (lightBase >= 0) pushLight(max(0, (lightBase - speed * ((now() - lightAt) / 1000.0 + leadS())).roundToInt()))
             }
+            pushBleTrafficLights()
             trackCamera()
             if (now() - lastTrafficAt > 8_000) pushTraffic()                      // v34 每 8 秒刷新一次路况，与手机高德保持同步
             handler.postDelayed(this, TICK_MS)
