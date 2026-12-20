@@ -190,6 +190,45 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
         endText.text = endPt?.let { "终点：${it.name.ifBlank { "%.4f,%.4f".format(it.lat, it.lng) }}" } ?: "终点：点击搜索"
     }
 
+    private fun loadHistory(): MutableList<GoogleOverseas.PlaceResult> {
+        val sp = getSharedPreferences("motonav_overseas_history", MODE_PRIVATE)
+        val raw = sp.getString("places", "[]").orEmpty()
+        val out = ArrayList<GoogleOverseas.PlaceResult>()
+        runCatching {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(GoogleOverseas.PlaceResult(
+                    name = o.optString("name"),
+                    address = o.optString("address"),
+                    lat = o.optDouble("lat"),
+                    lng = o.optDouble("lng"),
+                    placeId = o.optString("placeId")
+                ))
+            }
+        }
+        return out
+    }
+
+    private fun saveHistoryItem(p: GoogleOverseas.PlaceResult) {
+        val list = loadHistory()
+        list.removeAll { it.name == p.name && kotlin.math.abs(it.lat - p.lat) < 1e-4 && kotlin.math.abs(it.lng - p.lng) < 1e-4 }
+        list.add(0, p)
+        val trimmed = list.take(20)
+        val arr = org.json.JSONArray()
+        trimmed.forEach {
+            arr.put(org.json.JSONObject().apply {
+                put("name", it.name); put("address", it.address)
+                put("lat", it.lat); put("lng", it.lng); put("placeId", it.placeId)
+            })
+        }
+        getSharedPreferences("motonav_overseas_history", MODE_PRIVATE).edit().putString("places", arr.toString()).apply()
+    }
+
+    private fun clearHistory() {
+        getSharedPreferences("motonav_overseas_history", MODE_PRIVATE).edit().remove("places").apply()
+    }
+
     private fun showSearchDialog(isStart: Boolean) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -215,9 +254,55 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
             .setNegativeButton("取消", null)
             .create()
 
+        fun renderPlaces(items: List<GoogleOverseas.PlaceResult>, header: String) {
+            listWrap.removeAllViews()
+            info.text = header
+            items.forEach { p ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    background = S.round(this@GoogleOverseasPlannerActivity, S.CARD_SOLID, 10f)
+                    setOnClickListener {
+                        saveHistoryItem(p)
+                        val mp = MotorPoint(p.lat, p.lng, p.name, p.placeId)
+                        if (isStart) {
+                            startPt = mp
+                            startText.text = "起点：${p.name}"
+                        } else {
+                            endPt = mp
+                            endText.text = "终点：${p.name}"
+                        }
+                        dlg.dismiss()
+                    }
+                }
+                row.addView(TextView(this).apply { text = p.name; textSize = 14f; typeface = S.BOLD; setTextColor(S.TEXT) })
+                if (p.address.isNotBlank()) {
+                    row.addView(TextView(this).apply { text = p.address; textSize = 12f; setTextColor(S.SUB) })
+                }
+                listWrap.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }
+        }
+
+        val clearHistoryBtn = pillBtn("清空历史", S.CARD_SOLID) {
+            clearHistory()
+            renderPlaces(emptyList(), "已清空搜索历史")
+        }.apply { visibility = View.GONE }
+
+        val initialHistory = loadHistory()
+        if (initialHistory.isNotEmpty()) {
+            renderPlaces(initialHistory, "最近搜索（${initialHistory.size} 条，点击直接使用）：")
+            clearHistoryBtn.visibility = View.VISIBLE
+        }
+
         fun runSearch() {
             val q = input.text.toString().trim()
-            if (q.isEmpty()) return
+            if (q.isEmpty()) {
+                val h = loadHistory()
+                renderPlaces(h, if (h.isNotEmpty()) "最近搜索（${h.size} 条）：" else "输入关键词后点搜索")
+                clearHistoryBtn.visibility = if (h.isNotEmpty()) View.VISIBLE else View.GONE
+                return
+            }
+            clearHistoryBtn.visibility = View.GONE
             info.text = "正在搜索…"
             listWrap.removeAllViews()
             val bias = startPt
@@ -231,37 +316,17 @@ class GoogleOverseasPlannerActivity : AppCompatActivity() {
                         info.text = "未找到地点，请换个关键词"
                         return@post
                     }
-                    info.text = "找到 ${res.size} 个结果："
-                    res.forEach { p ->
-                        val row = LinearLayout(this).apply {
-                            orientation = LinearLayout.VERTICAL
-                            setPadding(dp(10), dp(10), dp(10), dp(10))
-                            background = S.round(this@GoogleOverseasPlannerActivity, S.CARD_SOLID, 10f)
-                            setOnClickListener {
-                                val mp = MotorPoint(p.lat, p.lng, p.name, p.placeId)
-                                if (isStart) {
-                                    startPt = mp
-                                    startText.text = "起点：${p.name}"
-                                } else {
-                                    endPt = mp
-                                    endText.text = "终点：${p.name}"
-                                }
-                                dlg.dismiss()
-                            }
-                        }
-                        row.addView(TextView(this).apply { text = p.name; textSize = 14f; typeface = S.BOLD; setTextColor(S.TEXT) })
-                        if (p.address.isNotBlank()) {
-                            row.addView(TextView(this).apply { text = p.address; textSize = 12f; setTextColor(S.SUB) })
-                        }
-                        listWrap.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-                    }
+                    renderPlaces(res, "找到 ${res.size} 个结果：")
                 }
             }
         }
 
         input.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEARCH) { runSearch(); true } else false }
         box.addView(input)
-        box.addView(pillBtn("搜索", S.PINK) { runSearch() }.apply { setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
+        val actRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actRow.addView(pillBtn("搜索", S.PINK) { runSearch() }.apply { setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        actRow.addView(clearHistoryBtn, LinearLayout.LayoutParams(dp(92), dp(40)).apply { leftMargin = dp(8) })
+        box.addView(actRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         box.addView(info)
         box.addView(ScrollView(this).apply { addView(listWrap) }, LinearLayout.LayoutParams(-1, dp(260)))
         dlg.show()
