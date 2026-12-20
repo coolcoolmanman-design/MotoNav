@@ -1,6 +1,7 @@
 package com.example.motonav
 
 import android.annotation.SuppressLint
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -23,14 +24,24 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.google.android.gms.maps.CameraUpdateFactory
+import com.google.android.gms.maps.GoogleMap
+import com.google.android.gms.maps.MapView
+import com.google.android.gms.maps.model.CameraPosition
+import com.google.android.gms.maps.model.LatLng
+import com.google.android.gms.maps.model.LatLngBounds
+import com.google.android.gms.maps.model.MapStyleOptions
+import com.google.android.gms.maps.model.MarkerOptions
+import com.google.android.gms.maps.model.Polyline
+import com.google.android.gms.maps.model.PolylineOptions
 import org.json.JSONArray
 import java.util.Calendar
 
 /**
- * v41：100% 真·Google Maps 矢量导航页（零高德 SDK、零马赛克！）。
- * - 使用用户运行时填写的 Google Maps API Key 加载 **Google Maps JavaScript API v3**（hardware-accelerated WebView）
- *   -> 高清 Retina 矢量瓦片、完整路名/POI/实时路况图层（TrafficLayer）、60fps 流畅缩放平移与车头朝上旋转！
- * - 未填 Google Key 时自动降级使用清晰 OpenStreetMap 矢量瓦片兜底（Leaflet CDN，免 Key 同样高清无马赛克）。
+ * v42：原生 Google Maps SDK for Android 3D 矢量导航页（零高德 SDK）。
+ * - 若编译时已通过 GitHub Secret `GOOGLE_MAPS_API_KEY` 注入 Manifest：
+ *   自动启用 **真·原生 `com.google.android.gms.maps.MapView`**（60fps OpenGL/Vulkan、3D 建筑、48° 俯仰、车头朝上平滑跟随、实时路况 `TrafficLayer`、夜间深色主题、已走灰线/前方 Google 蓝高亮）。
+ * - 若未配置编译期 Secret（公开源码直编）：自动降级为 Google Maps JavaScript API v3（硬件加速 WebView，直接复用 App 内运行时 Key）或清晰暗黑瓦片兜底。
  * - 支持三星 Fold 8 阔折叠内屏展开（不锁竖屏、居中限宽卡片）。
  */
 class GoogleOverseasNavActivity : AppCompatActivity() {
@@ -39,7 +50,18 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
     private val main = Handler(Looper.getMainLooper())
 
     private lateinit var root: FrameLayout
-    private lateinit var webView: WebView
+    private var nativeMapView: MapView? = null
+    private var googleMap: GoogleMap? = null
+    private var pastPoly: Polyline? = null
+    private var aheadPoly: Polyline? = null
+    private var nativeReady = false
+    private var userPanned = false
+    private var routeLatLngs: List<LatLng> = emptyList()
+
+    private var webView: WebView? = null
+    private var webReady = false
+    private var useNativeSdk = false
+
     private lateinit var turnCard: LinearLayout
     private lateinit var arrow: TurnArrowView
     private lateinit var distText: TextView
@@ -54,8 +76,12 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
     private var simSpeedBtn: TextView? = null
 
     private var followMode = true
-    private var mapReady = false
     private var lastPushAt = 0L
+
+    private fun hasManifestGoogleKey(): Boolean = runCatching {
+        val ai = packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+        !ai.metaData?.getString("com.google.android.geo.API_KEY").isNullOrBlank()
+    }.getOrDefault(false)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,24 +99,40 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
         window.navigationBarColor = Color.TRANSPARENT
 
         root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0F131A")) }
+        routeLatLngs = route.points.map { LatLng(it[0], it[1]) }
+        useNativeSdk = hasManifestGoogleKey()
 
-        webView = WebView(this).apply {
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            setBackgroundColor(Color.parseColor("#0F131A"))
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                cacheMode = WebSettings.LOAD_DEFAULT
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        if (useNativeSdk) {
+            val mv = MapView(this)
+            nativeMapView = mv
+            root.addView(mv, FrameLayout.LayoutParams(-1, -1))
+            mv.onCreate(savedInstanceState)
+            mv.getMapAsync { gm ->
+                googleMap = gm
+                setupNativeMap(gm)
             }
-            webChromeClient = WebChromeClient()
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    mapReady = true
+        } else {
+            val wv = WebView(this).apply {
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                setBackgroundColor(Color.parseColor("#0F131A"))
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                }
+                webChromeClient = WebChromeClient()
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) { webReady = true }
                 }
             }
+            webView = wv
+            root.addView(wv, FrameLayout.LayoutParams(-1, -1))
+            val routeJson = buildRouteJson(route)
+            val gKey = Keys.google(this)
+            val html = if (gKey.isNotEmpty()) buildGoogleMapsHtml(gKey, routeJson) else buildOsmFallbackHtml(routeJson)
+            wv.loadDataWithBaseURL("https://maps.googleapis.com/", html, "text/html", "UTF-8", null)
         }
-        root.addView(webView, FrameLayout.LayoutParams(-1, -1))
 
         buildTurnCard()
         buildSpeedBadge()
@@ -111,26 +153,69 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { finish() }
         })
-
-        val routeJson = buildRouteJson(route)
-        val gKey = Keys.google(this)
-        val html = if (gKey.isNotEmpty()) buildGoogleMapsHtml(gKey, routeJson) else buildOsmFallbackHtml(routeJson)
-        webView.loadDataWithBaseURL("https://maps.googleapis.com/", html, "text/html", "UTF-8", null)
-
         main.post(refresh)
     }
 
+    private fun setupNativeMap(gm: GoogleMap) {
+        gm.mapType = GoogleMap.MAP_TYPE_NORMAL
+        gm.isBuildingsEnabled = true
+        gm.isTrafficEnabled = true
+        gm.isIndoorEnabled = false
+        gm.uiSettings.apply {
+            isCompassEnabled = false
+            isMyLocationButtonEnabled = false
+            isZoomControlsEnabled = false
+            isTiltGesturesEnabled = true
+            isRotateGesturesEnabled = true
+        }
+        runCatching { gm.setMapStyle(MapStyleOptions(DARK_MAP_STYLE)) }
+        gm.setOnCameraMoveStartedListener { reason ->
+            if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE) {
+                userPanned = true
+                followMode = false
+                viewModeBtn.text = "跟随"
+            }
+        }
+        if (routeLatLngs.isNotEmpty()) {
+            pastPoly = gm.addPolyline(
+                PolylineOptions().color(Color.parseColor("#5C6B82")).width(dp(6).toFloat()).zIndex(2f)
+            )
+            aheadPoly = gm.addPolyline(
+                PolylineOptions().addAll(routeLatLngs).color(Color.parseColor("#4285F4")).width(dp(9).toFloat()).zIndex(3f)
+            )
+            gm.addMarker(MarkerOptions().position(routeLatLngs.last()).title("终点"))
+            val start = routeLatLngs.first()
+            gm.moveCamera(CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder().target(start).zoom(18.0f).tilt(48f).bearing(GoogleOverseasGuide.bearing).build()
+            ))
+        }
+        nativeReady = true
+    }
+
+    private fun fitNativeOverview() {
+        val gm = googleMap ?: return
+        if (routeLatLngs.size < 2) return
+        val b = LatLngBounds.Builder()
+        routeLatLngs.forEach { b.include(it) }
+        gm.animateCamera(CameraUpdateFactory.newLatLngBounds(b.build(), dp(96)), 500, null)
+    }
+
+    override fun onStart() { super.onStart(); nativeMapView?.onStart() }
+    override fun onResume() { super.onResume(); nativeMapView?.onResume() }
+    override fun onPause() { nativeMapView?.onPause(); super.onPause() }
+    override fun onStop() { nativeMapView?.onStop(); super.onStop() }
+    override fun onLowMemory() { super.onLowMemory(); nativeMapView?.onLowMemory() }
+    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); nativeMapView?.onSaveInstanceState(outState) }
     override fun onDestroy() {
         main.removeCallbacks(refresh)
-        runCatching { webView.destroy() }
+        nativeMapView?.onDestroy()
+        runCatching { webView?.destroy() }
         super.onDestroy()
     }
 
     private fun buildRouteJson(route: WebMotorRoute): String {
         val arr = JSONArray()
-        for (p in route.points) {
-            arr.put(JSONArray().put(p[0]).put(p[1]))
-        }
+        for (p in route.points) arr.put(JSONArray().put(p[0]).put(p[1]))
         return arr.toString()
     }
 
@@ -159,79 +244,41 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
 </svg>
 <script>
 const ROUTE = $routeJson;
-let map, aheadLine, pastLine, destMarker, trafficLayer;
-let follow = true, ready = false;
-
+let map, aheadLine, pastLine, trafficLayer, ready = false;
 function initMap() {
   const start = ROUTE.length ? {lat: ROUTE[0][0], lng: ROUTE[0][1]} : {lat:35.6812, lng:139.7671};
   map = new google.maps.Map(document.getElementById('map'), {
-    center: start,
-    zoom: 18,
-    disableDefaultUI: true,
-    gestureHandling: 'greedy',
-    mapTypeId: 'roadmap',
-    styles: [
-      { elementType: 'geometry', stylers: [{ color: '#1d2430' }] },
-      { elementType: 'labels.text.stroke', stylers: [{ color: '#1d2430' }] },
-      { elementType: 'labels.text.fill', stylers: [{ color: '#9aa7bd' }] },
-      { featureType: 'poi', elementType: 'labels.text.fill', stylers: [{ color: '#7b8aa1' }] },
-      { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#333e50' }] },
-      { featureType: 'road.arterial', elementType: 'geometry', stylers: [{ color: '#3d4c63' }] },
-      { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#4f6485' }] },
-      { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#10253a' }] },
-      { featureType: 'landscape.natural', elementType: 'geometry', stylers: [{ color: '#1a2f2a' }] },
-      { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: '#1d3a30' }] }
-    ]
+    center: start, zoom: 18, disableDefaultUI: true, gestureHandling: 'greedy', mapTypeId: 'roadmap',
+    styles: $DARK_MAP_STYLE
   });
   trafficLayer = new google.maps.TrafficLayer();
   trafficLayer.setMap(map);
-
   const path = ROUTE.map(p => ({lat: p[0], lng: p[1]}));
-  pastLine = new google.maps.Polyline({
-    path: [], strokeColor: '#5c6b82', strokeOpacity: 0.85, strokeWeight: 7, map: map, zIndex: 2
-  });
-  aheadLine = new google.maps.Polyline({
-    path: path, strokeColor: '#4285F4', strokeOpacity: 1.0, strokeWeight: 9, map: map, zIndex: 3
-  });
-  if (path.length) {
-    destMarker = new google.maps.Marker({
-      position: path[path.length - 1], map: map, title: '终点'
-    });
-  }
+  pastLine = new google.maps.Polyline({ path: [], strokeColor: '#5c6b82', strokeOpacity: 0.85, strokeWeight: 7, map: map, zIndex: 2 });
+  aheadLine = new google.maps.Polyline({ path: path, strokeColor: '#4285F4', strokeOpacity: 1.0, strokeWeight: 9, map: map, zIndex: 3 });
+  if (path.length) new google.maps.Marker({ position: path[path.length - 1], map: map, title: '终点' });
   ready = true;
 }
-
 window.updateNav = function(lat, lng, bearing, isFollow) {
   if (!ready || !map) return;
-  follow = isFollow;
-  const wrap = document.getElementById('rotWrap');
-  const puck = document.getElementById('puck');
-
-  // 切分已走/前方路线
+  const wrap = document.getElementById('rotWrap'), puck = document.getElementById('puck');
   let nearIdx = 0, bestD = 1e18;
   for (let i = 0; i < ROUTE.length; i++) {
-    const dl = ROUTE[i][0] - lat, dn = ROUTE[i][1] - lng;
-    const d = dl*dl + dn*dn;
+    const dl = ROUTE[i][0] - lat, dn = ROUTE[i][1] - lng, d = dl*dl + dn*dn;
     if (d < bestD) { bestD = d; nearIdx = i; }
   }
   pastLine.setPath(ROUTE.slice(0, nearIdx + 1).map(p => ({lat: p[0], lng: p[1]})));
   aheadLine.setPath([{lat: lat, lng: lng}].concat(ROUTE.slice(nearIdx).map(p => ({lat: p[0], lng: p[1]}))));
-
-  if (follow) {
+  if (isFollow) {
     wrap.style.transform = 'rotate(' + (-bearing).toFixed(1) + 'deg)';
     puck.style.opacity = '1';
-    const rad = bearing * Math.PI / 180;
-    const cosLat = Math.max(0.05, Math.cos(lat * Math.PI / 180));
-    const aheadLat = lat + (90 * Math.cos(rad)) / 111320;
-    const aheadLng = lng + (90 * Math.sin(rad)) / (111320 * cosLat);
+    const rad = bearing * Math.PI / 180, cosLat = Math.max(0.05, Math.cos(lat * Math.PI / 180));
     if (map.getZoom() !== 18) map.setZoom(18);
-    map.panTo({lat: aheadLat, lng: aheadLng});
+    map.panTo({lat: lat + (90*Math.cos(rad))/111320, lng: lng + (90*Math.sin(rad))/(111320*cosLat)});
   } else {
-    wrap.style.transform = 'rotate(0deg)';
-    puck.style.opacity = '0.35';
+    wrap.style.transform = 'rotate(0deg)'; puck.style.opacity = '0.35';
   }
 };
-
 window.fitOverview = function() {
   if (!ready || !map || !ROUTE.length) return;
   const bounds = new google.maps.LatLngBounds();
@@ -277,27 +324,21 @@ L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { m
 const pastLine = L.polyline([], { color:'#5c6b82', weight:7, opacity:0.85 }).addTo(map);
 const aheadLine = L.polyline(ROUTE, { color:'#4285F4', weight:9, opacity:1 }).addTo(map);
 if (ROUTE.length) L.circleMarker(ROUTE[ROUTE.length-1], { radius:8, color:'#fff', weight:2, fillColor:'#EA4335', fillOpacity:1 }).addTo(map);
-
 window.updateNav = function(lat, lng, bearing, isFollow) {
-  const wrap = document.getElementById('rotWrap');
-  const puck = document.getElementById('puck');
+  const wrap = document.getElementById('rotWrap'), puck = document.getElementById('puck');
   let nearIdx = 0, bestD = 1e18;
   for (let i = 0; i < ROUTE.length; i++) {
-    const dl = ROUTE[i][0] - lat, dn = ROUTE[i][1] - lng;
-    const d = dl*dl + dn*dn;
+    const dl = ROUTE[i][0] - lat, dn = ROUTE[i][1] - lng, d = dl*dl + dn*dn;
     if (d < bestD) { bestD = d; nearIdx = i; }
   }
   pastLine.setLatLngs(ROUTE.slice(0, nearIdx + 1));
   aheadLine.setLatLngs([[lat, lng]].concat(ROUTE.slice(nearIdx)));
   if (isFollow) {
-    wrap.style.transform = 'rotate(' + (-bearing).toFixed(1) + 'deg)';
-    puck.style.opacity = '1';
-    const rad = bearing * Math.PI / 180;
-    const cosLat = Math.max(0.05, Math.cos(lat * Math.PI / 180));
+    wrap.style.transform = 'rotate(' + (-bearing).toFixed(1) + 'deg)'; puck.style.opacity = '1';
+    const rad = bearing * Math.PI / 180, cosLat = Math.max(0.05, Math.cos(lat * Math.PI / 180));
     map.setView([lat + (90*Math.cos(rad))/111320, lng + (90*Math.sin(rad))/(111320*cosLat)], 18, { animate:true });
   } else {
-    wrap.style.transform = 'rotate(0deg)';
-    puck.style.opacity = '0.35';
+    wrap.style.transform = 'rotate(0deg)'; puck.style.opacity = '0.35';
   }
 };
 window.fitOverview = function() {
@@ -367,9 +408,11 @@ window.fitOverview = function() {
 
         viewModeBtn = chipBtn("全览", Color.parseColor("#232F42")) {
             followMode = !followMode
+            userPanned = false
             viewModeBtn.text = if (followMode) "全览" else "跟随"
-            if (!followMode && mapReady) {
-                webView.evaluateJavascript("if(window.fitOverview) window.fitOverview();", null)
+            if (!followMode) {
+                if (useNativeSdk) fitNativeOverview()
+                else if (webReady) webView?.evaluateJavascript("if(window.fitOverview) window.fitOverview();", null)
             }
         }
         bottomCard.addView(viewModeBtn, LinearLayout.LayoutParams(-2, dp(40)).apply { rightMargin = dp(8) })
@@ -407,18 +450,62 @@ window.fitOverview = function() {
             arrow.dir = g.direction
             distText.text = if (g.turnMeters >= 1000) "%.1f 公里".format(g.turnMeters / 1000.0) else "${g.turnMeters} 米"
             roadText.text = g.instruction
-            statusText.text = "${g.status} · 圆屏: ${BleLink.status}"
+            val engineTag = if (useNativeSdk) "原生3D" else if (Keys.hasGoogle(this@GoogleOverseasNavActivity)) "JS高清" else "暗黑瓦片"
+            statusText.text = "${g.status} · $engineTag · 圆屏: ${BleLink.status}"
             speedNum.text = if (g.lat.isNaN()) "--" else "${g.speed}"
             remainText.text = if (g.remaining >= 1000) "%.1f km".format(g.remaining / 1000.0) else "${g.remaining} m"
             val cal = Calendar.getInstance().apply { add(Calendar.SECOND, g.remainingS) }
             etaText.text = "预计 %02d:%02d · %d 分钟".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), (g.remainingS / 60).coerceAtLeast(1))
 
             val nowMs = System.currentTimeMillis()
-            if (mapReady && !g.lat.isNaN() && !g.lng.isNaN() && nowMs - lastPushAt >= 280L) {
+            if (!g.lat.isNaN() && !g.lng.isNaN() && nowMs - lastPushAt >= 280L) {
                 lastPushAt = nowMs
-                webView.evaluateJavascript("if(window.updateNav) window.updateNav(${g.lat}, ${g.lng}, ${g.bearing}, $followMode);", null)
+                if (useNativeSdk && nativeReady) {
+                    val gm = googleMap
+                    if (gm != null && routeLatLngs.isNotEmpty()) {
+                        var nearIdx = 0; var bestD = Double.MAX_VALUE
+                        for (i in routeLatLngs.indices) {
+                            val dl = routeLatLngs[i].latitude - g.lat
+                            val dn = routeLatLngs[i].longitude - g.lng
+                            val d = dl * dl + dn * dn
+                            if (d < bestD) { bestD = d; nearIdx = i }
+                        }
+                        pastPoly?.points = routeLatLngs.subList(0, nearIdx + 1)
+                        val ahead = ArrayList<LatLng>(routeLatLngs.size - nearIdx + 1)
+                        ahead.add(LatLng(g.lat, g.lng))
+                        ahead.addAll(routeLatLngs.subList(nearIdx, routeLatLngs.size))
+                        aheadPoly?.points = ahead
+                        if (followMode && !userPanned) {
+                            gm.animateCamera(CameraUpdateFactory.newCameraPosition(
+                                CameraPosition.Builder()
+                                    .target(LatLng(g.lat, g.lng))
+                                    .zoom(18.2f)
+                                    .tilt(48f)
+                                    .bearing(g.bearing)
+                                    .build()
+                            ), 260, null)
+                        }
+                    }
+                } else if (!useNativeSdk && webReady) {
+                    webView?.evaluateJavascript("if(window.updateNav) window.updateNav(${g.lat}, ${g.lng}, ${g.bearing}, $followMode);", null)
+                }
             }
             main.postDelayed(this, 250)
         }
+    }
+
+    companion object {
+        private const val DARK_MAP_STYLE = """[
+          {"elementType":"geometry","stylers":[{"color":"#1d2430"}]},
+          {"elementType":"labels.text.stroke","stylers":[{"color":"#1d2430"}]},
+          {"elementType":"labels.text.fill","stylers":[{"color":"#9aa7bd"}]},
+          {"featureType":"poi","elementType":"labels.text.fill","stylers":[{"color":"#7b8aa1"}]},
+          {"featureType":"road","elementType":"geometry","stylers":[{"color":"#333e50"}]},
+          {"featureType":"road.arterial","elementType":"geometry","stylers":[{"color":"#3d4c63"}]},
+          {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"#4f6485"}]},
+          {"featureType":"water","elementType":"geometry","stylers":[{"color":"#10253a"}]},
+          {"featureType":"landscape.natural","elementType":"geometry","stylers":[{"color":"#1a2f2a"}]},
+          {"featureType":"poi.park","elementType":"geometry","stylers":[{"color":"#1d3a30"}]}
+        ]"""
     }
 }

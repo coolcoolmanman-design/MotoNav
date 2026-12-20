@@ -146,7 +146,11 @@
                 android:resource="@xml/amap_screen_reader" />
         </service>
 
-        <!-- v6.5 不再在这里放 key：高德 key 在 App 里填（Keys.kt 启动时交给高德 SDK） -->
+        <!-- v6.5 不再在这里放高德 key：高德 key 在 App 里填（Keys.kt 启动时交给高德 SDK） -->
+        <!-- v42 原生 Google Maps SDK for Android Key（仅在编译时从 Secret 注入，空值时自动降级 JS 引擎） -->
+        <meta-data
+            android:name="com.google.android.geo.API_KEY"
+            android:value="${GOOGLE_MAPS_API_KEY}" />
 
         <service android:name="com.amap.api.location.APSService" />
 

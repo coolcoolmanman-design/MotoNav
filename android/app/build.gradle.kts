@@ -44,6 +44,8 @@ android {
         // TPMS 气嘴 MAC 绑定（脱敏：真实值经 -PtpmsFrontMac/-PtpmsRearMac 注入，不入库）
         buildConfigField("String", "TPMS_FRONT_MAC", "\"${providers.gradleProperty("tpmsFrontMac").getOrElse("")}\"")
         buildConfigField("String", "TPMS_REAR_MAC", "\"${providers.gradleProperty("tpmsRearMac").getOrElse("")}\"")
+        // v42：原生 Maps SDK for Android Key（脱敏：经 -PgoogleMapsApiKey / GitHub Secret 注入，绝不入库）
+        manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = providers.gradleProperty("googleMapsApiKey").getOrElse("")
     }
 
     buildFeatures { buildConfig = true }
@@ -91,4 +93,5 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("com.amap.api:navi-3dmap-location-search:10.1.600_3dmap10.1.600_loc6.5.1_sea9.7.4")
+    implementation("com.google.android.gms:play-services-maps:19.0.0")
 }
