@@ -562,7 +562,7 @@ object GoogleOverseas {
         }
     }
 
-    private inline fun writeRle(
+    private fun writeRle(
         out: ByteArrayOutputStream,
         n: Int,
         srcW: Int,
