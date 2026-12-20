@@ -630,7 +630,7 @@ class NavActivity : AppCompatActivity() {
                             Wifi3DDebug.mirrorHitCount++
                             val lockTag = if (activityResumed) "" else " [锁屏持续]"
                             Wifi3DDebug.lastModeCrossDetail = "TextureView实时裁剪 ${crop.width}x${crop.height} (rect=$modeCrossRect)$lockTag"
-                            Wifi3DStreamHost.setCrossImage(crop)
+                            if (MapFeeder.useWifi3d()) Wifi3DStreamHost.setCrossImage(crop)
                         } else {
                             Wifi3DDebug.lastModeCrossDetail = "跳过单帧全黑画面（保留当前放大图）"
                         }
@@ -685,7 +685,7 @@ class NavActivity : AppCompatActivity() {
                 Wifi3DDebug.mirrorHitCount++
                 Wifi3DDebug.logEvent("CROSS", "镜像命中 ${found!!.width}x${found!!.height}")
             }
-            Wifi3DStreamHost.setCrossImage(found)
+            if (MapFeeder.useWifi3d()) Wifi3DStreamHost.setCrossImage(found)
         }
     }
 

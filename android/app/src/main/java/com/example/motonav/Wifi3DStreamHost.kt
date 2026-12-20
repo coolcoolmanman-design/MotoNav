@@ -128,6 +128,7 @@ object Wifi3DStreamHost {
     private val jpegOut = ByteArrayOutputStream(24 * 1024)
     private var lastEncodeAt = 0L
     @Volatile private var running = false
+    val isRunning: Boolean get() = running
 
     private val dayMapPaint = Paint().apply {
         colorFilter = ColorMatrixColorFilter(

@@ -191,7 +191,7 @@ object NaviBridge {
         arrivalSession.cancel(epoch)
         try { navi?.stopNavi() } catch (_: Exception) {}
         ShareGuide.stop()                                                        // v4.5
-        Wifi3DStreamHost.stop()
+        if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
         appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
         handler.post { if (arrivalSession.isCurrent(epoch)) resetState() }
         finish("C", "已退出导航", epoch)
@@ -204,8 +204,13 @@ object NaviBridge {
             android.util.Log.i("MotoNavArrival","begin session=${arrivalSession.generation()} simulation=$emulate")
             val c = appContext
             if (c != null) {
-                BleLink.enterWifi3dMode(1400L)
-                Wifi3DStreamHost.start(c)
+                if (MapFeeder.useWifi3d()) {
+                    BleLink.enterWifi3dMode(1400L)
+                    Wifi3DStreamHost.start(c)
+                } else {
+                    BleLink.resumeIfPaused(c)
+                    Wifi3DDebug.logEvent("BLE", "BLE 蓝牙导航模式已启动（保持蓝牙连接，不切 Wi-Fi 推流）")
+                }
             }
         }
         return started
@@ -214,7 +219,7 @@ object NaviBridge {
     fun navigationStartFailed() {
         arrivalSession.cancel(arrivalSession.generation())
         RideRecorder.stop()
-        Wifi3DStreamHost.stop()
+        if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
         active=false
         handler.removeCallbacks(tick)
     }
@@ -384,7 +389,7 @@ object NaviBridge {
                                 } ?: emptyList()
                             } catch (_: Exception) { emptyList() }
                             val (routePts, routeOfficialM) = buildOfficialRouteGeometry(path, cl)
-                            Wifi3DStreamHost.updateRoute(routePts, routeOfficialM, vias)
+                            if (MapFeeder.useWifi3d()) Wifi3DStreamHost.updateRoute(routePts, routeOfficialM, vias)
                             lastTrafficAt = 0L
                             pushTraffic()
                             if (!arrivalSession.isSimulation(epoch)) {
@@ -496,7 +501,9 @@ object NaviBridge {
                     val min=((SystemClock.elapsedRealtime()-tripStartAt)/60000L).toInt().coerceAtLeast(1)
                     val mInt = tripMeters.roundToInt()
                     BleLink.sendEvent("#O$mInt/$min/$tripMaxKmh")
-                    Wifi3DStreamHost.showArrivalSummary(Wifi3DStreamHost.ArrivalSummary(mInt, min, tripMaxKmh), 3500L)
+                    if (Wifi3DStreamHost.isRunning) {
+                        Wifi3DStreamHost.showArrivalSummary(Wifi3DStreamHost.ArrivalSummary(mInt, min, tripMaxKmh), 3500L)
+                    }
                 }
             } else arrivalSession.cancel(epoch)
             RideRecorder.stop()
@@ -650,13 +657,15 @@ object NaviBridge {
                 if (active) addTrip(c.latitude, c.longitude, kmh)                 // v7.9
                 ShareGuide.onLocation(c.latitude, c.longitude)                    // v4.5
                 MapFeeder.onLocation(c.latitude, c.longitude, loc.bearing, kmh)   // v2.0 小地图
-                Wifi3DStreamHost.updateNavFrame(
-                    lat = c.latitude,
-                    lng = c.longitude,
-                    bearingDeg = loc.bearing,
-                    speedKmh = kmh,
-                    hud = buildCurrentHudState()
-                )
+                if (MapFeeder.useWifi3d()) {
+                    Wifi3DStreamHost.updateNavFrame(
+                        lat = c.latitude,
+                        lng = c.longitude,
+                        bearingDeg = loc.bearing,
+                        speedKmh = kmh,
+                        hud = buildCurrentHudState()
+                    )
+                }
             }
             val m = "#v,$kmh"
             if (m != lastSpeedMsg) {
@@ -701,7 +710,7 @@ object NaviBridge {
                 pts.add(MapPt(p[0], p[1], max(0, item.cameraSpeed), CamIcons.iconOf(item.cameraType), item.cameraDistance))
             }
         }
-        Wifi3DStreamHost.updateCameras(wifiCams)
+        if (MapFeeder.useWifi3d()) Wifi3DStreamHost.updateCameras(wifiCams)
         nearestOtherCam?.let { oc ->
             uiAlertLabel = CamIcons.name(oc.cameraType)
             uiAlertDistM = oc.cameraDistance
@@ -887,7 +896,7 @@ object NaviBridge {
                             modeCrossActive = false
                             Wifi3DDebug.lastShowCross = "${bmp.width}x${bmp.height}"
                             Wifi3DDebug.logEvent("CROSS", "showCross ${Wifi3DDebug.lastShowCross}")
-                            Wifi3DStreamHost.setCrossImage(bmp)
+                            if (MapFeeder.useWifi3d()) Wifi3DStreamHost.setCrossImage(bmp)
                         } else {
                             // 高德 SDK 10.x 部分实景路口图直接绘制在 AMapNaviView 内部而不返回 bitmap，启用 TextureView 镜像兜底
                             modeCrossActive = true
@@ -907,7 +916,7 @@ object NaviBridge {
                         modeCrossActive = false
                         Wifi3DDebug.hideCrossCount++
                         Wifi3DDebug.logEvent("CROSS", method.name)
-                        Wifi3DStreamHost.setCrossImage(null)
+                        if (MapFeeder.useWifi3d()) Wifi3DStreamHost.setCrossImage(null)
                     }
                     "onArriveDestination" -> finish("A,0", "已到达目的地",epoch)
                     "onEndEmulatorNavi" -> if (arrivalSession.isSimulation(epoch)) finish("A,0", "模拟导航结束",epoch)
@@ -1321,7 +1330,7 @@ object NaviBridge {
         }
         val totalTrafficM = maxOf(pos, allLen)
         Wifi3DDebug.lastTrafficSummary = "src=$srcTag segs=${wifiSegs.size} sum=${rawSum}m all=${allLen}m off=${baseOffset}m (p=${pathList?.size ?: 0}/n=${naviList?.size ?: 0}/lk=$linkTrans) [未知:${counts[0]} 绿:${counts[1]} 黄:${counts[2]} 红:${counts[3]} 深红:${counts[4]}]"
-        Wifi3DStreamHost.updateTraffic(wifiSegs, totalTrafficM)
+        if (MapFeeder.useWifi3d()) Wifi3DStreamHost.updateTraffic(wifiSegs, totalTrafficM)
 
         val sb = StringBuilder("#u")
         for (sg in bleSegs) {

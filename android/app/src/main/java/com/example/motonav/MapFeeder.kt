@@ -65,6 +65,27 @@ object MapFeeder {
     private var chunkSat = false                                 // 当前地图块是不是卫星图
     private var chunkType = TYPE_CHUNK
 
+    // v37：圆屏导航连接方式（默认 Wi-Fi 3D 推屏，可选恢复原有 BLE 蓝牙导航）
+    const val TRANSPORT_WIFI3D = 0
+    const val TRANSPORT_BLE = 1
+    @Volatile var transportMode = TRANSPORT_WIFI3D
+        private set
+    fun useWifi3d() = transportMode == TRANSPORT_WIFI3D
+    fun useBleNav() = transportMode == TRANSPORT_BLE
+    fun transportLabel() = if (useBleNav()) "BLE 蓝牙导航" else "Wi-Fi 3D 推屏"
+
+    fun setTransportMode(mode: Int) {
+        val m = if (mode == TRANSPORT_BLE) TRANSPORT_BLE else TRANSPORT_WIFI3D
+        transportMode = m
+        ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("nav_transport_mode", m)?.apply()
+        if (m == TRANSPORT_BLE) {
+            ctx?.let { BleLink.resumeIfPaused(it) }
+            status = "已切换为 BLE 蓝牙导航（下次开始导航生效）"
+        } else {
+            status = "已切换为 Wi-Fi 3D 推屏（下次开始导航生效）"
+        }
+    }
+
     // v2.8 夜间配色：0 自动（日出日落），1 固定白天，2 固定夜间
     const val NIGHT_AUTO = 0
     const val NIGHT_OFF = 1
@@ -247,6 +268,7 @@ object MapFeeder {
         screenDeg = sp.getInt("screen_deg", screenRot * 90)
         leadMs = sp.getInt("lead_ms", 300)
         progress = sp.getBoolean("trip_prog", true)
+        transportMode = if (sp.getInt("nav_transport_mode", TRANSPORT_WIFI3D) == TRANSPORT_BLE) TRANSPORT_BLE else TRANSPORT_WIFI3D
         if (!MapStylePolicy.isValid(theme)) theme = 1
     }
 

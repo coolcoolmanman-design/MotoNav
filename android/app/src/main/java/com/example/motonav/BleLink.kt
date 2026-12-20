@@ -265,6 +265,14 @@ object BleLink {
         }
     }
 
+    /** v37：切回 BLE 导航模式时，若此前处于 Wi-Fi 3D 暂停态则立即恢复 BLE 连接。 */
+    fun resumeIfPaused(context: Context) {
+        appContext = context.applicationContext
+        if (wifiPaused || wifiHandoffPending) {
+            forceReconnect(context)
+        }
+    }
+
     /** v28：用户手动点击「重新连接圆屏」时先释放旧 GATT 等 350ms 避开 GATT 133，再强制走全新 BLE 扫描秒连。 */
     fun forceReconnect(context: Context) {
         val appCtx = context.applicationContext

@@ -19,6 +19,12 @@ import java.security.MessageDigest
 object Keys {
     private const val PREFS = "keys"
     private const val K_AMAP = "amap"
+    private const val K_GOOGLE = "google_maps_api_key"
+    private const val K_REGION_MODE = "overseas_region_mode" // 0=自动, 1=强制海外Google, 2=强制国内高德
+
+    const val REGION_AUTO = 0
+    const val REGION_OVERSEAS_GOOGLE = 1
+    const val REGION_DOMESTIC_AMAP = 2
 
     /** 启动时实际交给高德 SDK 的 key（用来判断改了之后要不要重启） */
     @Volatile var appliedAmap = ""
@@ -38,6 +44,36 @@ object Keys {
     fun hasAmap(c: Context) = amap(c).isNotEmpty()
     /** 地图服务配置完成 */
     fun allFilled(c: Context) = hasAmap(c)
+
+    /** v37：海外 Google Maps API Key（用于 Routes API v2 / Places 搜索 / Static Maps 栅格底图） */
+    fun google(c: Context) = prefs(c).getString(K_GOOGLE, "").orEmpty().trim()
+    fun hasGoogle(c: Context) = google(c).isNotEmpty()
+    fun saveGoogle(c: Context, googleKey: String) {
+        prefs(c).edit().putString(K_GOOGLE, googleKey.trim()).apply()
+    }
+
+    /** v37：地区模式（0=自动判断，1=强制海外 Google，2=强制国内高德） */
+    fun regionMode(c: Context): Int = prefs(c).getInt(K_REGION_MODE, REGION_AUTO).coerceIn(0, 2)
+    fun setRegionMode(c: Context, mode: Int) {
+        prefs(c).edit().putInt(K_REGION_MODE, mode.coerceIn(0, 2)).apply()
+    }
+    fun regionLabel(mode: Int) = when (mode) {
+        REGION_OVERSEAS_GOOGLE -> "海外 Google"
+        REGION_DOMESTIC_AMAP -> "国内高德"
+        else -> "自动识别"
+    }
+
+    /** 粗略判断 WGS-84 坐标是否在中国大陆范围外（与 iOS 221 区域识别对齐）。 */
+    fun isLikelyOverseas(lat: Double, lng: Double): Boolean {
+        if (lat == 0.0 && lng == 0.0) return false
+        return lat < 18.0 || lat > 53.55 || lng < 73.5 || lng > 135.05
+    }
+
+    fun shouldUseGoogleOverseas(c: Context, lat: Double = 0.0, lng: Double = 0.0): Boolean = when (regionMode(c)) {
+        REGION_OVERSEAS_GOOGLE -> true
+        REGION_DOMESTIC_AMAP -> false
+        else -> isLikelyOverseas(lat, lng)
+    }
 
     /** 界面上显示用：只露出头尾几位 */
     fun mask(k: String) = when {

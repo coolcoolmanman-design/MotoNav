@@ -367,6 +367,13 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { startActivity(Intent(this@MainActivity, MotorWebPlannerActivity::class.java)) }
         })
         card.addView(label("输入起点和目的地 → 对比摩托车路线 → 选择后导航", 12f, SUB).apply {
+            setPadding(0, 0, 0, dp(8))
+        })
+        card.addView(label("🌍 海外 Google 导航", 16f, PINK, bold = true).apply {
+            minHeight = dp(46); gravity = Gravity.CENTER_VERTICAL
+            setOnClickListener { startActivity(Intent(this@MainActivity, GoogleOverseasPlannerActivity::class.java)) }
+        })
+        card.addView(label("WGS-84 · Google Routes API v2（未填 Key 时自动走 OSRM 兜底）", 12f, SUB).apply {
             setPadding(0, 0, 0, dp(12))
         })
         directRouteMode = LocalRouting.normalize(getSharedPreferences("motonav", MODE_PRIVATE).getInt("direct_route_mode", LocalRouting.DRIVE))
@@ -835,6 +842,21 @@ class MainActivity : AppCompatActivity() {
 
     /** 圆屏显示：小地图开关、风格、夜间配色、清爽模式、行程环、弯道上色、走过的路线、预判 */
     private fun mapSection(card: LinearLayout) {
+        // v37：圆屏导航连接方式（Wi-Fi 3D 推屏 / 恢复原有 BLE 蓝牙导航）
+        card.addView(subhead("圆屏导航连接方式", top = 2))
+        card.addView(segmented(
+            listOf(MapFeeder.TRANSPORT_WIFI3D to "Wi-Fi 3D 推屏", MapFeeder.TRANSPORT_BLE to "BLE 蓝牙导航"),
+            { MapFeeder.transportMode }
+        ) { mode -> MapFeeder.setTransportMode(mode) })
+        val txSub = note("")
+        card.addView(txSub)
+        refreshers += {
+            txSub.text = if (MapFeeder.useBleNav())
+                "当前：BLE 蓝牙导航（保持蓝牙直连，使用圆屏矢量/栅格小地图、转向、测速、电子眼、路况与红绿灯协议；下次开始导航生效）"
+            else
+                "当前：Wi-Fi 3D 推屏（开始导航时下发 #WIFI3D,1 切换热点并推流高帧率 3D 画面；下次开始导航生效）"
+        }
+        card.addView(divider(top = 12))
         card.addView(settingRow("显示小地图", "关掉后圆屏只显示大箭头", toggle({ MapFeeder.enabled }) { MapFeeder.setEnabled(it) }))
         card.addView(divider())
         // v6.0 风格：右边小预览图，点「更换」打开全屏风格卡片
@@ -916,6 +938,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun mapSummary(): String =
+        MapFeeder.transportLabel() + " · " +
         if (!MapFeeder.enabled) "小地图已关闭，只显示大箭头"
         else MapFeeder.themeName() + " · " + (if (MapFeeder.nightNow) "夜间" else "白天") + "配色" +
             (if (MapFeeder.clean) " · 清爽" else "") + (if (MapFeeder.progress) " · 进度环" else "")
@@ -1306,6 +1329,41 @@ class MainActivity : AppCompatActivity() {
         val amapSub = label("", 12f, SUB)
         card.addView(settingRow("高德 key", null, textLink("填写 / 修改") { showKeyDialog(first = false) }, amapSub))
         card.addView(divider())
+        // v37：海外 Google 导航（移植自 iOS 0.16.2.221，仅保留 Google 引擎）
+        val googleSub = label("", 12f, SUB)
+        card.addView(settingRow("Google 海外导航 Key", null, textLink("填写 / 修改") {
+            val input = EditText(this).apply {
+                setText(Keys.google(this@MainActivity))
+                hint = "输入 Google Maps API Key（需启用 Routes / Places / Static Maps）"
+                setTextColor(TEXT); setHintTextColor(SUB); isSingleLine = true
+            }
+            val wrap = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4))
+                addView(input)
+                addView(note("仅海外导航使用（WGS-84）；留空时自动使用免 Key OSRM 全球路网兜底"))
+            }
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Google Maps API Key")
+                .setView(wrap)
+                .setPositiveButton("保存") { _, _ ->
+                    Keys.saveGoogle(this, input.text.toString())
+                    toast("已保存 Google Key")
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }, googleSub))
+        card.addView(subhead("导航地区模式", top = 8))
+        card.addView(segmented(
+            listOf(Keys.REGION_AUTO to "自动识别", Keys.REGION_DOMESTIC_AMAP to "国内高德", Keys.REGION_OVERSEAS_GOOGLE to "海外 Google"),
+            { Keys.regionMode(this) }
+        ) { mode -> Keys.setRegionMode(this, mode) })
+        card.addView(textLink("打开海外 Google 路线规划") {
+            startActivity(Intent(this, GoogleOverseasPlannerActivity::class.java))
+        })
+        refreshers += {
+            val g = Keys.google(this)
+            googleSub.text = "${Keys.mask(g)} · 当前模式：${Keys.regionLabel(Keys.regionMode(this))}\n支持 Google Routes API v2 + Places 搜索 + Static Maps（无 Apple 引擎）"
+        }
         card.addView(divider())
         val weatherSub = label("和风天气：实况、逐小时、降水、空气、预警", 12f, SUB)
         card.addView(settingRow("和风天气", null, textLink("配置") { showWeatherConfig() }, weatherSub))

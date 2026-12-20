@@ -55,6 +55,8 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -63,19 +65,29 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".GoogleOverseasPlannerActivity" android:exported="false"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density"
+            android:windowSoftInputMode="adjustResize" />
         <activity android:name=".MotorWebPlannerActivity" android:exported="false"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density"
             android:windowSoftInputMode="adjustResize" />
         <activity android:name=".MotorWebActivity" android:exported="false"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density"
             android:windowSoftInputMode="adjustResize" />
-        <activity android:name=".MotorWebNavActivity" android:exported="false" />
+        <activity android:name=".MotorWebNavActivity" android:exported="false"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density" />
 
-        <!-- v3.0 搜索目的地 + 选路线 -->
+        <!-- v3.0 搜索目的地 + 选路线（移除竖屏锁定，兼容三星 Fold 8 等阔折叠内屏） -->
         <activity
             android:name=".RoutePlanActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
+            android:resizeableActivity="true"
             android:windowSoftInputMode="adjustNothing|stateVisible"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|navigation" />
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|navigation" />
 
         <!-- v4.4 接收高德 App 分享的路线（在高德里点 分享 → 选 MotoNav） -->
         <activity
@@ -94,19 +106,20 @@
 
         <activity android:name=".RideHistoryActivity" android:exported="false" />
 
-        <!-- v3.0 导航页 -->
+        <!-- v3.0 导航页（移除竖屏锁定，兼容阔折叠内屏展开） -->
         <activity
             android:name=".NavActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
+            android:resizeableActivity="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|navigation" />
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|navigation" />
 
         <!-- v3.5 高德探测：页面、读通知、读界面文字 -->
         <activity
             android:name=".ProbeActivity"
             android:exported="false"
-            android:screenOrientation="portrait" />
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density" />
         <service
             android:name=".AmapNotifyListener"
             android:exported="true"
