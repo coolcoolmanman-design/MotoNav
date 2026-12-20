@@ -1,17 +1,19 @@
-# MotoNav Android v38（100% 纯 Google 海外实路导航 · 零高德依赖）
+# MotoNav Android v39（完整移植 iOS 221 BLE 地图样式 + 纯 Google 海外 + 阔折叠适配）
 
-> **包名与签名证书（SHA1）与 v36/v37 完全一致，可直接覆盖安装；圆屏固件无需重刷。**
+> **包名与签名证书（SHA1）与 v36/v37/v38 完全一致，可直接覆盖安装；圆屏固件无需重刷。**
 
-## v38 新增（彻底打通海外实路 Google 全套引擎）
-1. **新增 `GoogleOverseasGuide.kt`（零高德 SDK）**
-   - 实路定位改用 Android 原生 `LocationManager`（GPS + Network 融合，全球通用 **WGS-84**，不依赖高德 `AMapLocationClient` 也不强制 `GCJ-02`）。
-   - 偏航重算改用 **Google Routes API v2**（`TWO_WHEELER` / `DRIVE` 自动回退，未填 Key 时自动走 OSRM 兜底）。
-   - 完整驱动圆屏 BLE 协议（转向、距离、车速 `#v`、剩余/ETA `#e`、路名/底部文字图、偏航 `#y`、到达 `A,0`）与语音播报。
-2. **新增 `GoogleOverseasNavActivity.kt`（零高德 `MapView`）**
-   - 使用 **Google Static Maps API** 按车位自动更新底图，Web Mercator 精确叠加路线、自车箭头与终点。
-   - 不锁竖屏，适配三星 Fold 8 等阔折叠内屏展开。
-3. **`MapFeeder.kt` 海外 BLE 底图完全切换 Google Static Maps**
-   - 海外导航激活时，圆屏 BLE 栅格底图直接由 `GoogleOverseas.fetchStaticRasterPacket(...)` 生成标准 1200×1200 @ 2000mm/px 包（支持原版 16 色调色板、极简黑白 2 类语义、罪恶都市 4 类语义），完全绕过高德抓图。
-4. **保留 v37 全部功能**
-   - Wi-Fi 3D 推屏 / BLE 蓝牙导航可选切换；
-   - 三星 Fold 8 等阔折叠内屏自动切换左侧竖向 Navigation Rail + 居中限宽内容区。
+## v39 新增（移植 iOS 221 全部 BLE 地图样式）
+- 扩展 `MapStylePolicy.java` 与 `MapFeeder.kt`，新增 5 套 iOS 221 BLE 风格（合计 **9 套**）：
+  - **`10` 卫星图**：实景卫星航拍底图（16 色自适应调色板）
+  - **`14` GTA6**：霓虹橙粉语义底图 + Tilt3D 透视
+  - **`15` 矢量3D鸟瞰**：矢量 3D 鸟瞰透视 + 立体楼块轮廓
+  - **`16` 昼夜通透**：昼夜通透玻璃 HUD + 语义 3D 底图
+  - **`17` VICE通透**：VICE 霓虹通透玻璃 HUD + 语义 3D 底图
+- 同步升级 `showThemePicker()`：
+  - 新增风格配色圆环卡片预览；
+  - 适配 **三星 Fold 8 阔折叠内屏**（展开自动 3 列并居中限宽 `760dp`，外屏/直板机保持 2 列）。
+
+## 保留 v37 / v38 全部能力
+- Wi-Fi 3D 推屏 / BLE 蓝牙导航可选切换；
+- 海外导航 100% 纯 Google 全套引擎（原生 `LocationManager` WGS-84 + Routes API v2 + Places + Static Maps，零高德依赖）；
+- Fold 8 内屏展开左侧竖向 Navigation Rail + 解除竖屏锁定。

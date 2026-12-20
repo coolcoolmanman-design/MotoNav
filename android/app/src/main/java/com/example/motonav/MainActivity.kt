@@ -1076,11 +1076,25 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- v6.0 风格选择：全屏卡片 + 预览图 ----------------
 
-    /** 预览图放在 res/drawable-nodpi/theme_编号.png；找不到就画一个纯色圆代替 */
+    /** 预览图放在 res/drawable-nodpi/theme_编号.png；没有图片资源时按风格主色绘制圆形色卡 */
     private fun setThemeImage(iv: ImageView, t: Int) {
         val id = resources.getIdentifier("theme_$t", "drawable", packageName)
         if (id != 0) iv.setImageResource(id)
-        else iv.setImageDrawable(GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(STROKE) })
+        else {
+            val (fill, ring) = when (t) {
+                10 -> Color.parseColor("#2A4A3E") to Color.parseColor("#5FE09E")  // 卫星图
+                14 -> Color.parseColor("#2B1638") to Color.parseColor("#FF7A45")  // GTA6
+                15 -> Color.parseColor("#182438") to Color.parseColor("#43E1F0")  // 矢量3D鸟瞰
+                16 -> Color.parseColor("#1E2B3A") to Color.parseColor("#88D4FF")  // 昼夜通透
+                17 -> Color.parseColor("#291738") to Color.parseColor("#FF4FB4")  // VICE通透
+                else -> STROKE to CYAN
+            }
+            iv.setImageDrawable(GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(fill)
+                setStroke(dp(3), ring)
+            })
+        }
     }
 
     private fun showThemePicker() {
@@ -1091,13 +1105,16 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(20), dp(16), dp(12))
         }
         // 标题
-        root.addView(label("小地图风格", 22f, TEXT, bold = true))
-        root.addView(label("四种独立风格。下图为示意，原版保留高德默认颜色和标注；圆屏需更新配套固件。", 12f, SUB).apply {
+        root.addView(label("小地图风格（BLE 导航）", 22f, TEXT, bold = true))
+        root.addView(label("已移植 iOS 221 全套 9 种风格（含卫星图 / GTA6 / 矢量3D鸟瞰 / 昼夜通透 / VICE通透），需配套圆屏固件。", 12f, SUB).apply {
             setPadding(0, dp(4), 0, dp(12))
         })
-        // 卡片网格（两列）
+        // 卡片网格（手机 2 列，Fold 8 阔折叠内屏 3 列且限宽居中）
         val gap = dp(12)
-        val itemW = (resources.displayMetrics.widthPixels - dp(16) * 2 - gap) / 2
+        val isWide = resources.configuration.screenWidthDp >= 600
+        val cols = if (isWide) 3 else 2
+        val maxGridW = if (isWide) minOf(resources.displayMetrics.widthPixels - dp(32), dp(760)) else resources.displayMetrics.widthPixels - dp(32)
+        val itemW = (maxGridW - gap * (cols - 1)) / cols
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val cards = HashMap<Int, LinearLayout>()
         fun styleCard(c: LinearLayout, selected: Boolean) {
@@ -1110,7 +1127,7 @@ class MainActivity : AppCompatActivity() {
         val order = MapFeeder.THEME_ORDER
         var row: LinearLayout? = null
         order.forEachIndexed { i, t ->
-            if (i % 2 == 0) {
+            if (i % cols == 0) {
                 row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 grid.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap })
             }
@@ -1142,10 +1159,14 @@ class MainActivity : AppCompatActivity() {
             }
             cards[t] = c
             row!!.addView(c, LinearLayout.LayoutParams(itemW, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-                if (i % 2 == 0) rightMargin = gap
+                if (i % cols != cols - 1) rightMargin = gap
             })
         }
-        val scroll = ScrollView(this).apply { addView(grid) }
+        val gridWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            addView(grid, LinearLayout.LayoutParams(maxGridW, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val scroll = ScrollView(this).apply { addView(gridWrap) }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         // 底部：完成
         root.addView(pillButton("完成", PINK) { dlg.dismiss() },

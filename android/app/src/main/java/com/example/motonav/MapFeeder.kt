@@ -56,7 +56,7 @@ object MapFeeder {
     const val THEME_SAT = 10
     const val THEME_DRAGON = MapStylePolicy.DRAGON_RADAR
     fun routeOnly() = !MapStylePolicy.usesBasemap(theme)
-    val THEME_ORDER = listOf(1, 0, 5, THEME_DRAGON)   // 列表里的顺序
+    val THEME_ORDER = listOf(1, 0, 5, 10, 14, 15, 16, 17, THEME_DRAGON)   // v39：完整对齐 iOS 221 BLE 风格列表
     @Volatile var curve = false                                  // v5.9 弯道急缓上色
         private set
     private const val SAT_HALF = 700.0                           // v5.9 卫星图地图块半边长（米）
@@ -143,7 +143,7 @@ object MapFeeder {
     private var preparedRouteCoords: List<DoubleArray> = emptyList()
     @Volatile var buildingEnabled=true
         private set
-    fun buildingMode()=theme==MapStylePolicy.VICE_CITY && source==SRC_AMAP && buildingEnabled && BleLink.buildingsSupported
+    fun buildingMode()=MapStylePolicy.usesBuildings(theme) && source==SRC_AMAP && buildingEnabled && BleLink.buildingsSupported
     fun setBuildingEnabled(value: Boolean) {
         buildingEnabled=value
         ctx?.getSharedPreferences(PREFS,Context.MODE_PRIVATE)?.edit()?.putBoolean("map_buildings",value)?.apply()
@@ -386,12 +386,25 @@ object MapFeeder {
     }
 
     fun themeName(t: Int = theme) = when (t) {
-        0 -> "原版"; 5 -> "极简黑白"; THEME_DRAGON -> "龙珠雷达"; else -> "罪恶都市"
+        0 -> "原版"
+        5 -> "极简黑白"
+        10 -> "卫星图"
+        14 -> "GTA6"
+        15 -> "矢量3D鸟瞰"
+        16 -> "昼夜通透"
+        17 -> "VICE通透"
+        THEME_DRAGON -> "龙珠雷达"
+        else -> "罪恶都市"
     }
 
     fun themeDesc(t: Int = theme) = when (t) {
-        0 -> "高德默认底图，保留原有颜色与地图标注"
+        0 -> "默认底图，保留原有颜色与地图标注"
         5 -> "独立黑白道路网；无建筑、绿地、水面和地图文字"
+        10 -> "实景卫星航拍底图（16 色自适应调色板）"
+        14 -> "霓虹橙粉 GTA6 风格语义底图 + Tilt3D 透视"
+        15 -> "矢量 3D 鸟瞰透视 + 立体楼块轮廓"
+        16 -> "昼夜通透玻璃 HUD + 语义 3D 底图"
+        17 -> "VICE 霓虹通透玻璃 HUD + 语义 3D 底图"
         THEME_DRAGON -> "绿色十字网格，无底图，仅导航路线；四星球标记终点"
         else -> "暖沙色街区、青绿水面、粉紫路线，保持原有效果"
     }
@@ -505,7 +518,8 @@ object MapFeeder {
             // -1. v38 海外 Google 模式：100% 走 Google Static Maps（WGS-84），完全不调用高德抓图
             if (GoogleOverseasGuide.active && c != null && !routeOnly()) {
                 try {
-                    val gBytes = GoogleOverseas.fetchStaticRasterPacket(c, f, cx, cy, style, rasterHalf)
+                    val gStyle = if (style == 10) 0 else style
+                    val gBytes = GoogleOverseas.fetchStaticRasterPacket(c, f, cx, cy, gStyle, rasterHalf)
                     if (gBytes != null) {
                         bytes = gBytes; type = TYPE_RASTER
                         info = "Google Static Maps 栅格底图，${gBytes.size / 1024} KB"
