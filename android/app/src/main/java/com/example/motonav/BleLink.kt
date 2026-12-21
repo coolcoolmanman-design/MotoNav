@@ -768,7 +768,7 @@ object BleLink {
      * v20 发送一份大块数据（地图块/路线）。同类型还没发完的旧数据直接作废。
      * 每片：'M' 类型 编号 总片数(2) 片序号(2) 总字节(4) 偏移(4) + 数据
      */
-    fun sendBulk(type: Int, id: Int, data: ByteArray) {
+    fun sendBulk(type: Int, id: Int, data: ByteArray, prio: Boolean = false) {
         if (wifiHandoffPending || wifiPaused) return
         synchronized(lock) {
             bulkQ.removeAll { it.type == type }
@@ -777,6 +777,7 @@ object BleLink {
             if (payload < 100) return                  // 没协商到大数据包就不发
             val parts = (data.size + payload - 1) / payload
             if (parts > 4000) return
+            val pkts = ArrayList<BulkPkt>(parts)
             for (p in 0 until parts) {
                 val off = p * payload
                 val len = minOf(payload, data.size - off)
@@ -786,7 +787,12 @@ object BleLink {
                     data.size.toByte(), (data.size shr 8).toByte(), (data.size shr 16).toByte(), (data.size shr 24).toByte(),
                     off.toByte(), (off shr 8).toByte(), (off shr 16).toByte(), (off shr 24).toByte()
                 )
-                bulkQ.addLast(BulkPkt(type, h + data.copyOfRange(off, off + len)))
+                pkts.add(BulkPkt(type, h + data.copyOfRange(off, off + len)))
+            }
+            if (prio) {
+                for (i in pkts.indices.reversed()) bulkQ.addFirst(pkts[i])
+            } else {
+                for (pkt in pkts) bulkQ.addLast(pkt)
             }
             bulkSentKB += data.size / 1024
         }
@@ -799,6 +805,10 @@ object BleLink {
     }
 
     fun bulkPending(): Boolean = synchronized(lock) { bulkQ.isNotEmpty() }
+
+    fun bulkPending(type: Int, id: Int): Boolean = synchronized(lock) {
+        bulkQ.any { it.type == type && it.data.size >= 15 && (it.data[2].toInt() and 255) == (id and 255) }
+    }
 
     /** Submission progress only; firmware ACK is the sole proof of a received map. */
     fun bulkProgress(type: Int, id: Int): Int? = synchronized(lock) {

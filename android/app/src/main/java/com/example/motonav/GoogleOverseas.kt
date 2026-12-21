@@ -549,9 +549,10 @@ object GoogleOverseas {
             val srcPx = IntArray(srcW * srcH)
             bmp.getPixels(srcPx, 0, srcW, 0, 0, srcW, srcH)
 
-            // 映射中心周围精确 halfMeters*2 范围到 1200×1200
+            // v46 修复：zoom 按 640 逻辑像素计算（scale=2 仅倍增清晰度，覆盖地理宽度仍是 640 逻辑像素！），
+            // 之前误乘 srcW(1200) 导致 cropRatio=0.5，把中心 50% 强行拉伸 2 倍变成严重放大锯齿！
             val cosLat = cos(Math.toRadians(cLat)).coerceAtLeast(0.05)
-            val totalM = 156543.03392 * cosLat / Math.pow(2.0, zoom.toDouble()) * srcW
+            val totalM = 156543.03392 * cosLat / Math.pow(2.0, zoom.toDouble()) * 640.0
             val cropRatio = ((halfMeters * 2.0) / totalM).coerceIn(0.25, 1.0)
             val startFrac = (1.0 - cropRatio) / 2.0
 

@@ -7,7 +7,9 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.TextUtils
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -62,6 +64,19 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
     private var smoothLat = Double.NaN
     private var smoothLng = Double.NaN
     private var smoothBearing = 0f
+    private var bearingVel = 0f
+    private var anchorLat = Double.NaN
+    private var anchorLng = Double.NaN
+    private var anchorBearing = 0f
+    private var anchorSpeedMps = 0.0
+    private var anchorAtMs = 0L
+    private var anchorOnRoute = false
+    private var anchorRouteM = 0.0
+    private var lastFrameMs = 0L
+    private var routeCumM: DoubleArray = DoubleArray(0)
+    private var routeTotalM: Double = 0.0
+    private var lastPolyNearIdx = -1
+    private var frameActive = false
     private var nativeReady = false
     private var userPanned = false
     private var routeLatLngs: List<LatLng> = emptyList()
@@ -109,6 +124,7 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
 
         root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0F131A")) }
         routeLatLngs = route.points.map { LatLng(it[0], it[1]) }
+        buildRouteCum(routeLatLngs)
         routeMeta = GoogleOverseas.metaFor(route.key)
         useNativeSdk = hasManifestGoogleKey()
 
@@ -268,16 +284,137 @@ class GoogleOverseasNavActivity : AppCompatActivity() {
     }
 
     override fun onStart() { super.onStart(); nativeMapView?.onStart() }
-    override fun onResume() { super.onResume(); nativeMapView?.onResume() }
-    override fun onPause() { nativeMapView?.onPause(); super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        nativeMapView?.onResume()
+        if (useNativeSdk && !frameActive) {
+            frameActive = true
+            lastFrameMs = SystemClock.elapsedRealtime()
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+    override fun onPause() {
+        frameActive = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        nativeMapView?.onPause()
+        super.onPause()
+    }
     override fun onStop() { nativeMapView?.onStop(); super.onStop() }
     override fun onLowMemory() { super.onLowMemory(); nativeMapView?.onLowMemory() }
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); nativeMapView?.onSaveInstanceState(outState) }
     override fun onDestroy() {
+        frameActive = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
         main.removeCallbacks(refresh)
         nativeMapView?.onDestroy()
         runCatching { webView?.destroy() }
         super.onDestroy()
+    }
+
+    private fun buildRouteCum(pts: List<LatLng>) {
+        val cum = DoubleArray(pts.size)
+        var acc = 0.0
+        for (i in 1 until pts.size) {
+            val a = pts[i - 1]; val b = pts[i]
+            val cosLat = kotlin.math.cos(Math.toRadians((a.latitude + b.latitude) * 0.5)).coerceAtLeast(0.2)
+            val dx = (b.longitude - a.longitude) * 111320.0 * cosLat
+            val dy = (b.latitude - a.latitude) * 110574.0
+            acc += kotlin.math.hypot(dx, dy)
+            cum[i] = acc
+        }
+        routeCumM = cum
+        routeTotalM = acc
+        lastPolyNearIdx = -1
+    }
+
+    private fun pointAlongRoute(distM: Double): LatLng? {
+        val pts = routeLatLngs; val cum = routeCumM
+        if (pts.size < 2 || cum.size != pts.size) return null
+        val d = distM.coerceIn(0.0, routeTotalM)
+        var lo = 0; var hi = pts.size - 2
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (cum[mid] <= d) lo = mid else hi = mid - 1
+        }
+        val segLen = (cum[lo + 1] - cum[lo]).coerceAtLeast(1e-4)
+        val t = ((d - cum[lo]) / segLen).coerceIn(0.0, 1.0)
+        val a = pts[lo]; val b = pts[lo + 1]
+        return LatLng(a.latitude + (b.latitude - a.latitude) * t, a.longitude + (b.longitude - a.longitude) * t)
+    }
+
+    private fun projectOnRoute(lat: Double, lng: Double): Triple<Double, Double, Int> {
+        val pts = routeLatLngs; val cum = routeCumM
+        if (pts.size < 2 || cum.size != pts.size) return Triple(0.0, Double.MAX_VALUE, 0)
+        val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.2)
+        var bestDistSq = Double.MAX_VALUE; var bestM = 0.0
+        var bestIdx = lastPolyNearIdx.coerceIn(0, pts.size - 2)
+        fun scan(s: Int, e: Int) {
+            for (i in s..e) {
+                val a = pts[i]; val b = pts[i + 1]
+                val ax = (a.longitude - lng) * 111320.0 * cosLat
+                val ay = (a.latitude - lat) * 110574.0
+                val bx = (b.longitude - lng) * 111320.0 * cosLat
+                val by = (b.latitude - lat) * 110574.0
+                val vx = bx - ax; val vy = by - ay
+                val lenSq = vx * vx + vy * vy
+                val t = if (lenSq > 0.01) ((-ax * vx - ay * vy) / lenSq).coerceIn(0.0, 1.0) else 0.0
+                val px = ax + vx * t; val py = ay + vy * t
+                val dSq = px * px + py * py
+                if (dSq < bestDistSq) { bestDistSq = dSq; bestM = cum[i] + (cum[i + 1] - cum[i]) * t; bestIdx = i }
+            }
+        }
+        scan((bestIdx - 25).coerceAtLeast(0), (bestIdx + 100).coerceAtMost(pts.size - 2))
+        if (bestDistSq > 45.0 * 45.0) scan(0, pts.size - 2)
+        return Triple(bestM, bestDistSq, bestIdx)
+    }
+
+    // v46：Vsync 60fps Choreographer 驱动 + 沿路线速度外推 + 临界阻尼航向，彻底告别 200ms 阶梯顿挫感
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!frameActive) return
+            val gm = googleMap
+            if (nativeReady && gm != null && !anchorLat.isNaN() && !anchorLng.isNaN()) {
+                val now = SystemClock.elapsedRealtime()
+                val dt = ((now - lastFrameMs) / 1000.0).coerceIn(0.004, 0.08)
+                lastFrameMs = now
+                val elapsed = ((now - anchorAtMs) / 1000.0).coerceIn(0.0, 1.5)
+                val targetLat: Double
+                val targetLng: Double
+                if (anchorOnRoute && anchorSpeedMps > 0.4) {
+                    val ext = pointAlongRoute(anchorRouteM + anchorSpeedMps * elapsed)
+                    if (ext != null) { targetLat = ext.latitude; targetLng = ext.longitude }
+                    else { targetLat = anchorLat; targetLng = anchorLng }
+                } else if (anchorSpeedMps > 0.4) {
+                    val rad = Math.toRadians(anchorBearing.toDouble())
+                    val cosLat = kotlin.math.cos(Math.toRadians(anchorLat)).coerceAtLeast(0.2)
+                    targetLat = anchorLat + (anchorSpeedMps * elapsed * kotlin.math.cos(rad)) / 110574.0
+                    targetLng = anchorLng + (anchorSpeedMps * elapsed * kotlin.math.sin(rad)) / (111320.0 * cosLat)
+                } else {
+                    targetLat = anchorLat; targetLng = anchorLng
+                }
+                if (smoothLat.isNaN()) {
+                    smoothLat = targetLat; smoothLng = targetLng; smoothBearing = anchorBearing; bearingVel = 0f
+                } else {
+                    val alpha = 1.0 - kotlin.math.exp(-dt / 0.10)
+                    smoothLat += (targetLat - smoothLat) * alpha
+                    smoothLng += (targetLng - smoothLng) * alpha
+                    val omega = 8.0f
+                    val dBrg = shortestDelta(smoothBearing, anchorBearing)
+                    val acc = omega * omega * dBrg - 2f * omega * bearingVel
+                    bearingVel += acc * dt.toFloat()
+                    smoothBearing = (smoothBearing + bearingVel * dt.toFloat() + 360f) % 360f
+                }
+                val cur = LatLng(smoothLat, smoothLng)
+                navMarker?.position = cur
+                navMarker?.rotation = smoothBearing
+                if (followMode && !userPanned) {
+                    gm.moveCamera(CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder().target(cur).zoom(18.1f).tilt(48f).bearing(smoothBearing).build()
+                    ))
+                }
+            }
+            Choreographer.getInstance().postFrameCallback(this)
+        }
     }
 
     private fun buildRouteJson(route: WebMotorRoute): String {
@@ -534,53 +671,37 @@ window.fitOverview = function() {
             etaText.text = "预计 %02d:%02d · %d 分钟".format(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), (g.remainingS / 60).coerceAtLeast(1))
 
             if (!g.lat.isNaN() && !g.lng.isNaN()) {
-                // 平滑插值位置与航向角（60ms 帧率持续滑行，彻底告别 1 秒一跳）
-                if (smoothLat.isNaN()) {
-                    smoothLat = g.lat; smoothLng = g.lng; smoothBearing = g.bearing
-                } else {
-                    smoothLat += (g.lat - smoothLat) * 0.28
-                    smoothLng += (g.lng - smoothLng) * 0.28
-                    smoothBearing = (smoothBearing + shortestDelta(smoothBearing, g.bearing) * 0.24f + 360f) % 360f
-                }
-                val nowMs = System.currentTimeMillis()
-                if (useNativeSdk && nativeReady) {
-                    val gm = googleMap
-                    if (gm != null && routeLatLngs.isNotEmpty()) {
-                        val cur = LatLng(smoothLat, smoothLng)
-                        navMarker?.position = cur
-                        navMarker?.rotation = smoothBearing
-                        if (followMode && !userPanned) {
-                            gm.moveCamera(CameraUpdateFactory.newCameraPosition(
-                                CameraPosition.Builder()
-                                    .target(cur)
-                                    .zoom(18.1f)
-                                    .tilt(48f)
-                                    .bearing(smoothBearing)
-                                    .build()
-                            ))
-                        }
-                        if (nowMs - lastPushAt >= 500L) {
-                            lastPushAt = nowMs
-                            var nearIdx = 0; var bestD = Double.MAX_VALUE
-                            for (i in routeLatLngs.indices) {
-                                val dl = routeLatLngs[i].latitude - g.lat
-                                val dn = routeLatLngs[i].longitude - g.lng
-                                val d = dl * dl + dn * dn
-                                if (d < bestD) { bestD = d; nearIdx = i }
-                            }
+                val nowEl = SystemClock.elapsedRealtime()
+                val posChanged = anchorLat != g.lat || anchorLng != g.lng || anchorBearing != g.bearing
+                if (posChanged || anchorLat.isNaN()) {
+                    anchorLat = g.lat
+                    anchorLng = g.lng
+                    anchorBearing = g.bearing
+                    anchorSpeedMps = if (g.paused) 0.0 else g.speed / 3.6
+                    anchorAtMs = nowEl
+                    if (routeTotalM > 10.0) {
+                        val (projM, distSq, nearIdx) = projectOnRoute(g.lat, g.lng)
+                        anchorRouteM = projM
+                        anchorOnRoute = distSq <= 28.0 * 28.0
+                        if (useNativeSdk && nativeReady && nearIdx != lastPolyNearIdx && nowEl - lastPushAt >= 800L) {
+                            lastPushAt = nowEl
+                            lastPolyNearIdx = nearIdx
                             pastPoly?.points = routeLatLngs.subList(0, nearIdx + 1)
                             val ahead = ArrayList<LatLng>(routeLatLngs.size - nearIdx + 1)
                             ahead.add(LatLng(g.lat, g.lng))
                             ahead.addAll(routeLatLngs.subList(nearIdx, routeLatLngs.size))
                             aheadPoly?.points = ahead
                         }
+                    } else {
+                        anchorOnRoute = false
                     }
-                } else if (!useNativeSdk && webReady && nowMs - lastPushAt >= 200L) {
-                    lastPushAt = nowMs
-                    webView?.evaluateJavascript("if(window.updateNav) window.updateNav($smoothLat, $smoothLng, $smoothBearing, $followMode);", null)
+                }
+                if (!useNativeSdk && webReady && nowEl - lastPushAt >= 200L) {
+                    lastPushAt = nowEl
+                    webView?.evaluateJavascript("if(window.updateNav) window.updateNav(${g.lat}, ${g.lng}, ${g.bearing}, $followMode);", null)
                 }
             }
-            main.postDelayed(this, 60)
+            main.postDelayed(this, 200)
         }
     }
 

@@ -365,6 +365,7 @@ object GoogleOverseasGuide {
         stopLocationUpdates()
         if (hadSession) RideRecorder.stop()
         if (GoogleWifi3DStreamHost.isRunning) GoogleWifi3DStreamHost.stop()
+        GoogleCaptureHost.releaseM04Host()
         route = null; tracker = null; status = "海外导航已退出"
         if (hadSession && sendCancel) { BleLink.send("#y,0"); BleLink.send("#x,0"); BleLink.send("C") }
     }

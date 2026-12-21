@@ -42,6 +42,16 @@ object MapFeeder {
     const val TYPE_ROUTE = 2
     const val TYPE_RASTER = 3                  // v2.3 高德图片地图
     const val TYPE_GHOST = 4                   // v4.5 原路线
+    const val TYPE_MAPFC = 14                  // v46：样式 16/17 M04 3D 语义建筑帧（对齐 iOS MapFeeder.TYPE_MAPFC）
+    private val THEME_M04 = setOf(MapStylePolicy.GLASS_DAY_NIGHT, MapStylePolicy.VICE_GLASS)
+    private var mfcBytes: ByteArray? = null
+    private var mfcId = 0
+    private var mfcAcked = true
+    private var mfcBusy = false
+    private var mfcLastTry = 0L
+    private var mfcAnchorX = Double.NaN
+    private var mfcAnchorY = Double.NaN
+    private var mfcBearing = Double.NaN
 
     // v2.3 地图来源
     const val SRC_AMAP = 3
@@ -143,7 +153,7 @@ object MapFeeder {
     private var preparedRouteCoords: List<DoubleArray> = emptyList()
     @Volatile var buildingEnabled=true
         private set
-    fun buildingMode()=MapStylePolicy.usesBuildings(theme) && source==SRC_AMAP && buildingEnabled && BleLink.buildingsSupported
+    fun buildingMode() = theme !in THEME_M04 && MapStylePolicy.usesBuildings(theme) && source == SRC_AMAP && buildingEnabled && BleLink.buildingsSupported
     fun setBuildingEnabled(value: Boolean) {
         buildingEnabled=value
         ctx?.getSharedPreferences(PREFS,Context.MODE_PRIVATE)?.edit()?.putBoolean("map_buildings",value)?.apply()
@@ -366,15 +376,20 @@ object MapFeeder {
         theme = t
         AmapCaptureHost.refresh()
         ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("map_theme", t)?.apply()
-        BleLink.cancelBulk(TYPE_CHUNK, TYPE_RASTER)
+        BleLink.cancelBulk(TYPE_CHUNK, TYPE_RASTER, TYPE_MAPFC)
         BleLink.send("#t,$t,1")
+        if (oldTheme in THEME_M04 && theme !in THEME_M04) {
+            BleLink.send("#mfc,0")
+            GoogleCaptureHost.releaseM04Host()
+        }
+        resetMapfc()
         if (oldTheme != theme || wasSat != satMode() || wasRouteOnly != routeOnly()) {
             clearOfflineRoute()
             requestSerial++ // In-flight captures/results must never install an old basemap.
             fetching = false
             haveChunk = false; haveConfirmedChunk = false; lastFetchFail = 0L
             chunkBytes = null; chunkBaseBytes = null; chunkAcked = true
-            BleLink.cancelBulk(TYPE_CHUNK, TYPE_RASTER)
+            BleLink.cancelBulk(TYPE_CHUNK, TYPE_RASTER, TYPE_MAPFC)
             if (routeOnly()) {
                 BleLink.cancelBulk(TYPE_GHOST)
                 status = "龙珠雷达：仅传输导航路线与位置，无底图"
@@ -489,7 +504,108 @@ object MapFeeder {
             val ahead=if (kmh>5) (if (satMode()) SAT_AHEAD else AHEAD) else 0.0
             fetchChunk(f,wanted?.x ?: (x+sin(a)*ahead),wanted?.y ?: (y+cos(a)*ahead),wanted)
         }
+        if (theme in THEME_M04) {
+            maybePushMapfc(f, x, y, hdg.toDouble(), kmh)
+        }
         checkResend()
+    }
+
+    // ================= v46：M04 3D 语义建筑帧（国内 + 海外样式 16/17，对齐 iOS） =================
+
+    private fun resetMapfc() {
+        mfcBytes = null
+        mfcAcked = true
+        mfcBusy = false
+        mfcLastTry = 0L
+        mfcAnchorX = Double.NaN
+        mfcAnchorY = Double.NaN
+        mfcBearing = Double.NaN
+    }
+
+    private fun maybePushMapfc(f: MapGeo.Frame, x: Double, y: Double, bearing: Double, kmh: Int, force: Boolean = false) {
+        if (theme !in THEME_M04 || !enabled || !BleLink.isConnected) return
+        if (mfcBusy) return
+        if (!force && BleLink.bulkPending(TYPE_MAPFC, mfcId)) return
+        val nowMs = now()
+        if (!force && nowMs - mfcLastTry < 600L) return
+        if (!force && nowMs - mfcLastTry < 6000L && !mfcAnchorX.isNaN()) {
+            val moved = kotlin.math.hypot(x - mfcAnchorX, y - mfcAnchorY)
+            var dBrg = kotlin.math.abs(bearing - mfcBearing) % 360.0
+            if (dBrg > 180.0) dBrg = 360.0 - dBrg
+            if (moved < 25.0 && dBrg < 8.0) return
+        }
+        val c = ctx ?: return
+        val isOverseas = GoogleOverseasGuide.active
+        if (isOverseas && !GoogleCaptureHost.hasManifestKey(c)) return
+        if (!isOverseas && !Keys.hasAmap(c)) return
+
+        mfcLastTry = nowMs
+        mfcBusy = true
+        mfcAnchorX = x
+        mfcAnchorY = y
+        mfcBearing = bearing
+        val leadM = (kmh / 3.6 * 2.0).coerceIn(0.0, 65.0)
+        val rad = Math.toRadians(bearing)
+        val axLead = (x + sin(rad) * leadM).roundToInt().toDouble()
+        val ayLead = (y + cos(rad) * leadM).roundToInt().toDouble()
+        val lat = f.lat(ayLead)
+        val lon = f.lng(axLead)
+
+        val onShot: (MapfcEncoder.M04Shot?, String?) -> Unit = { shot, reason ->
+            if (shot == null) {
+                mfcBusy = false
+                if (!reason.isNullOrBlank()) status = "M04 取图：$reason"
+            } else {
+                worker.execute {
+                    val meta = MapfcEncoder.Meta(
+                        tok = if (isOverseas) 2 else 1,
+                        frame = f.id,
+                        xDm = (axLead * 10.0).roundToInt(),
+                        yDm = (ayLead * 10.0).roundToInt(),
+                        lat = lat,
+                        lon = lon,
+                        bearing = shot.bearing,
+                        mmX = shot.mmX,
+                        mmY = shot.mmY,
+                        zoom = shot.zoom.toFloat(),
+                        tilt = shot.pitch.roundToInt(),
+                        route = false,
+                        w = shot.width,
+                        h = shot.height,
+                        au = shot.au,
+                        av = shot.av
+                    )
+                    val encoded = MapfcEncoder.encodeM04(
+                        plain = shot.plain,
+                        withBuildings = shot.withBuildings,
+                        w = shot.width,
+                        h = shot.height,
+                        meta = meta,
+                        hardThreshold = MapfcEncoder.BLD_HARD,
+                        baseKind = if (isOverseas) MapfcEncoder.BaseKind.GOOGLE_SEMANTIC else MapfcEncoder.BaseKind.AMAP
+                    )
+                    handler.post {
+                        mfcBusy = false
+                        if (encoded == null) {
+                            status = "M04 编码失败"
+                            return@post
+                        }
+                        mfcBytes = encoded.data
+                        mfcId = (mfcId + 1) and 0xFF
+                        mfcAcked = false
+                        status = "M04 3D 帧 #$mfcId：${encoded.data.size / 1024} KB，楼 ${encoded.bldCount} 栋，${encoded.ncol} 色"
+                        if (theme in THEME_M04) {
+                            BleLink.sendBulk(TYPE_MAPFC, mfcId, encoded.data, prio = true)
+                        }
+                    }
+                }
+            }
+        }
+        if (isOverseas) {
+            GoogleCaptureHost.captureM04(c, f, axLead, ayLead, bearing, targetMpp = 0.90, centerForward = 120.0, done = onShot)
+        } else {
+            AmapCaptureHost.captureM04(f, axLead, ayLead, bearing, targetMpp = 0.90, centerForward = 95.0, done = onShot)
+        }
     }
 
     // ================= 地图块 =================
@@ -709,6 +825,9 @@ object MapFeeder {
     /** 圆屏回复 "K,类型,编号"：这一份收齐了（蓝牙线程调用） */
     fun onAck(type: Int, id: Int) {
         handler.post {
+            if (type == TYPE_MAPFC && id == mfcId) {
+                mfcAcked = true
+            }
             if (!routeOnly() && type == chunkType && id == chunkId) {
                 if (!chunkAcked) baseDeliverySeconds = ((now() - chunkDeliveryStart) / 1000.0).coerceIn(0.2, 60.0)
                 chunkAcked = true

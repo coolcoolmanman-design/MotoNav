@@ -368,12 +368,21 @@ object MapGeo {
             if (hue < 0) hue += 360.0
         }
         if (sat > 0.12 && hue in 180.0..255.0) return PX_WATER
-        if (sat > 0.10 && hue in 60.0..170.0) return PX_PARK
+        // v46：对齐 iOS 0.16.2.199，收紧绿地色相下限 60°→82°、饱和度 0.10→0.14，避免浅黄/米灰建筑被误判成绿地
+        if (sat > 0.14 && hue in 82.0..165.0) return PX_PARK
         if (sat > 0.18 && hue in 10.0..60.0) return PX_ROAD          // 黄色、橙色的主干道
         val l = lum(c)
         if (l >= bgLum + 6) return PX_ROAD                            // 比底色亮的白色道路
         // v2.3.2 不再把深色细线（楼块轮廓、图标、描边）当成道路，它们是画面“脏”的主要来源
         return PX_BLOCK
+    }
+
+    /** 与 iOS MapGeo.classifyAmapBase 对齐：固定高德白路参照亮度 + 去噪平滑 + 细路轻微加粗，防止斜向细路断成虚线锯齿 */
+    fun classifyAmapBase(raw: IntArray, w: Int, h: Int): ByteArray {
+        val bg = AmapRasterColors.ROAD_REFERENCE_LUM
+        val colors = HashMap<Int, Int>(256)
+        val idx = ByteArray(raw.size) { i -> colors.getOrPut(raw[i]) { classifyPixel(raw[i], bg) }.toByte() }
+        return dilateRoads(cleanRaster(idx, w, h), w, h)
     }
 
     /**

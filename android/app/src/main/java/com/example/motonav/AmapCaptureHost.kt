@@ -21,6 +21,11 @@ import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.LatLngBounds
 import java.lang.ref.WeakReference
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** 单独的 SDK 渲染器，不操作规划/导航地图的相机、路线与图层。 */
 class AmapCaptureHost private constructor(private val context: Context,private val decor: ViewGroup,private val background: Boolean=false) : AmapSdkRaster.Host {
@@ -33,6 +38,9 @@ class AmapCaptureHost private constructor(private val context: Context,private v
     private var alive=true
     private var serial=0
     private var pending: ((AmapSdkRaster.Shot?,String?) -> Unit)?=null
+    private var m04Pending: ((MapfcEncoder.M04Shot?, String?) -> Unit)? = null
+    private var m04Serial = 0
+    private var m04CachedZoom = 17.5f
     private var started=0L
     private var withoutBuildings: IntArray?=null
     private var satelliteCapture=false
@@ -79,7 +87,7 @@ class AmapCaptureHost private constructor(private val context: Context,private v
     }
     override fun capture(f: MapGeo.Frame,x0: Int,y0: Int,n: Int,satellite: Boolean,style: Int,done: (AmapSdkRaster.Shot?,String?) -> Unit) {
         if (!alive || !loaded) { done(null,"高德地图初始化中，稍后自动重试"); return }
-        if (pending!=null) { done(null,"高德正在准备上一块底图"); return }
+        if (pending!=null || m04Pending!=null) { done(null,"高德正在准备上一块底图"); return }
         pending=done; satelliteCapture=satellite;captureStyle=style; box.keepScreenOn=true
         map.mapType=if(satellite)AMap.MAP_TYPE_SATELLITE else AMap.MAP_TYPE_NORMAL
         val id=++serial
@@ -174,7 +182,154 @@ class AmapCaptureHost private constructor(private val context: Context,private v
         AmapSdkRaster.state=reason ?: "高德完整底图已取到，正在准备圆屏数据"
         done(shot,reason)
     }
-    override fun cancelCapture() { finish(null,"高德取图已暂停，保留当前地图") }
+    override fun cancelCapture() {
+        finish(null,"高德取图已暂停，保留当前地图")
+        finishM04(null, "M04 取图已取消")
+    }
+
+    /** v46：国内样式 16/17 M04 3D 语义双截图（530×530 @ 901mm/px，18°微倾，对齐 iOS AmapCaptureHost.captureM04）。 */
+    fun captureM04(
+        f: MapGeo.Frame,
+        ax: Double,
+        ay: Double,
+        bearing: Double,
+        targetMpp: Double = 0.90,
+        centerForward: Double = 95.0,
+        done: (MapfcEncoder.M04Shot?, String?) -> Unit
+    ) {
+        if (!alive || !loaded) { done(null, "高德地图初始化中"); return }
+        if (m04Pending != null) { done(null, "高德正在取上一帧 M04"); return }
+        if (pending != null) finish(null, "让位给 M04 3D 底图")
+        m04Pending = done
+        val id = ++m04Serial
+        val side = 530
+        val tilt = 18.0f
+        if (size != side) {
+            size = side
+            view.layoutParams = FrameLayout.LayoutParams(size, size)
+            setPreview(preview)
+        }
+        box.keepScreenOn = true
+        map.mapType = AMap.MAP_TYPE_NORMAL
+        map.showMapText(false)
+        map.showIndoorMap(false)
+        map.isTrafficEnabled = false
+        map.showBuildings(false)
+
+        val rad = Math.toRadians(bearing)
+        val cx = ax + sin(rad) * centerForward
+        val cy = ay + cos(rad) * centerForward
+        val centerLatLng = LatLng(f.lat(cy), f.lng(cx))
+        val brg = ((bearing % 360.0 + 360.0) % 360.0).toFloat()
+
+        fun screenPt(forward: Double, lateral: Double): android.graphics.Point {
+            val north = forward * cos(rad) - lateral * sin(rad)
+            val east = forward * sin(rad) + lateral * cos(rad)
+            return map.projection.toScreenLocation(LatLng(f.lat(ay + north), f.lng(ax + east)))
+        }
+
+        fun takeM04Shot(plain: IntArray?, au: Int, av: Int, mmX: Int, mmY: Int, zoom: Float, tries: Int) {
+            if (!alive || id != m04Serial || m04Pending == null) return
+            if (tries > 6) { finishM04(null, "M04 高德截图超时"); return }
+            map.getMapScreenShot(object : AMap.OnMapScreenShotListener {
+                override fun onMapScreenShot(bitmap: Bitmap?) {}
+                override fun onMapScreenShot(bitmap: Bitmap?, status: Int) {
+                    handler.post {
+                        try {
+                            if (!alive || id != m04Serial || m04Pending == null) return@post
+                            if (status != 1 || bitmap == null || bitmap.width < side || bitmap.height < side) {
+                                handler.postDelayed({ takeM04Shot(plain, au, av, mmX, mmY, zoom, tries + 1) }, 400L)
+                                return@post
+                            }
+                            val px = IntArray(side * side)
+                            if (bitmap.width == side && bitmap.height == side) {
+                                bitmap.getPixels(px, 0, side, 0, 0, side, side)
+                            } else {
+                                val scaled = Bitmap.createScaledBitmap(bitmap, side, side, true)
+                                scaled.getPixels(px, 0, side, 0, 0, side, side)
+                                if (scaled !== bitmap) scaled.recycle()
+                            }
+                            if (plain == null) {
+                                map.showBuildings(true)
+                                handler.postDelayed({ takeM04Shot(px, au, av, mmX, mmY, zoom, 0) }, 380L)
+                            } else {
+                                finishM04(
+                                    MapfcEncoder.M04Shot(
+                                        plain = plain,
+                                        withBuildings = px,
+                                        width = side,
+                                        height = side,
+                                        au = au,
+                                        av = av,
+                                        mmX = mmX,
+                                        mmY = mmY,
+                                        bearing = bearing,
+                                        pitch = tilt.toDouble(),
+                                        zoom = zoom.toDouble()
+                                    ),
+                                    null
+                                )
+                            }
+                        } catch (e: Throwable) {
+                            finishM04(null, e.message ?: "M04 截图异常")
+                        } finally {
+                            if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+                        }
+                    }
+                }
+            })
+        }
+
+        fun calibrate(zoom: Float, calibTries: Int) {
+            if (!alive || id != m04Serial || m04Pending == null) return
+            val carPt = screenPt(0.0, 0.0)
+            val right = screenPt(0.0, 50.0)
+            val left = screenPt(0.0, -50.0)
+            val fwd = screenPt(25.0, 0.0)
+            val back = screenPt(-25.0, 0.0)
+            val dxPx = hypot((right.x - left.x).toDouble(), (right.y - left.y).toDouble()).coerceAtLeast(1.0)
+            val dyPx = hypot((fwd.x - back.x).toDouble(), (fwd.y - back.y).toDouble()).coerceAtLeast(1.0)
+            val mmX = (100_000.0 / dxPx).roundToInt()
+            val mmY = (50_000.0 / dyPx).roundToInt()
+            val targetMm = targetMpp * 1000.0
+            val err = mmX.toDouble() / targetMm
+            if (abs(err - 1.0) > 0.025 && calibTries < 3) {
+                val nextZoom = (zoom + (ln(err) / ln(2.0)).toFloat()).coerceIn(15.5f, 18.8f)
+                m04CachedZoom = nextZoom
+                map.moveCamera(CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder().target(centerLatLng).zoom(nextZoom).tilt(tilt).bearing(brg).build()
+                ))
+                handler.postDelayed({ calibrate(nextZoom, calibTries + 1) }, 260L)
+                return
+            }
+            if (mmX < (targetMm * 0.72).roundToInt() || mmX > (targetMm * 1.32).roundToInt()) {
+                finishM04(null, "M04 比例尺异常($mmX)")
+                return
+            }
+            m04CachedZoom = zoom
+            val au = carPt.x.coerceIn(16, side - 16)
+            val av = carPt.y.coerceIn(16, side - 16)
+            takeM04Shot(null, au, av, mmX.coerceIn(100, 5000), mmY.coerceIn(100, 5000), zoom, 0)
+        }
+
+        val initZoom = m04CachedZoom
+        map.moveCamera(CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder().target(centerLatLng).zoom(initZoom).tilt(tilt).bearing(brg).build()
+        ))
+        handler.postDelayed({ calibrate(initZoom, 0) }, 260L)
+        handler.postDelayed({
+            if (id == m04Serial && m04Pending != null) finishM04(null, "M04 双截图超时")
+        }, 12_000L)
+    }
+
+    private fun finishM04(shot: MapfcEncoder.M04Shot?, reason: String?) {
+        val done = m04Pending ?: return
+        m04Pending = null
+        m04Serial++
+        box.keepScreenOn = false
+        runCatching { map.showBuildings(false) }
+        done(shot, reason)
+    }
     private fun destroy() {
         if (!alive) return
         alive=false; AmapSdkRaster.detach(this)
@@ -213,6 +368,19 @@ class AmapCaptureHost private constructor(private val context: Context,private v
             return current
         }
         fun togglePreview() { current?.let { it.setPreview(!preview) } }
+        fun captureM04(
+            f: MapGeo.Frame,
+            ax: Double,
+            ay: Double,
+            bearing: Double,
+            targetMpp: Double = 0.90,
+            centerForward: Double = 95.0,
+            done: (MapfcEncoder.M04Shot?, String?) -> Unit
+        ) {
+            val host = current ?: ensureBackground() as? AmapCaptureHost
+            if (host == null) { done(null, "高德渲染器未就绪"); return }
+            host.captureM04(f, ax, ay, bearing, targetMpp, centerForward, done)
+        }
         fun refresh() {
             val activity=activityRef.get()
             if(activity==null) {
