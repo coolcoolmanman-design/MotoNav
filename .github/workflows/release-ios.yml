@@ -47,6 +47,8 @@ jobs:
             grep -E "error:" /tmp/xcbuild.log | sort -u | head -15 | while IFS= read -r l; do echo "::error::${l:0:380}"; done
             exit 1
           fi
+      - name: Normalize and verify IPA bundle ids
+        run: python3 scripts/fix-ipa-bundleid.py output/ios/*.ipa
       - name: Verify iOS data and BLE behavior
         run: |
           swiftc -O ios/MotoNav/MapGeo.swift ios/MotoNav/RasterProcessing.swift ios/MotoNav/RouteMapPlan.swift ios/tests/maps/main.swift -o /tmp/maps
