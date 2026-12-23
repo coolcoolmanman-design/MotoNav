@@ -761,7 +761,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.16.2.222;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.NWW8R88N2N;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = "MotoNav/MotoNav-Bridging-Header.h";
@@ -844,7 +844,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.16.2.222;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.NWW8R88N2N.share;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -869,7 +869,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.16.2.222;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.NWW8R88N2N.share;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -897,7 +897,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.16.2.222;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.NWW8R88N2N;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_OBJC_BRIDGING_HEADER = "MotoNav/MotoNav-Bridging-Header.h";
@@ -922,7 +922,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.16.2.222;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.NWW8R88N2N.widget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -947,7 +947,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.16.2.222;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.NWW8R88N2N.widget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.widget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
