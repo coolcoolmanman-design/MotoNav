@@ -60,7 +60,10 @@ struct ContentView: View {
     @State private var ovSelected = 0
     @State private var ovBusy = false
     @State private var ovMsg = ""
-    @State private var ovPicking: Int = 0               // 0=无 / 1=选起点 / 2=选终点
+    @State private var ovPicking: Int = 0               // 0=无（点选默认设终点）/ 1=选起点 / 2=选终点
+    // 0.16.2.220（审核 H6）：海外规划代际保护（照 IndependentPlanner 的 generation+cancel）
+    @State private var ovPlanGeneration = 0
+    @State private var ovPlanTask: Task<Void, Never>?
     /// musicA.41：圆屏设置四分页（壁纸 / 六槽 / 音乐 / 方向·亮度）
     @State private var roundSettingsTab = 0
     @Environment(\.horizontalSizeClass) private var hSizeClass
@@ -672,8 +675,9 @@ struct ContentView: View {
                 get: { settings.overseasNav },
                 set: { v in
                     settings.overseasNav = v
+                    ovInvalidatePlan()
                     ovStart = nil; ovStartName = "我的位置"; ovEnd = nil
-                    ovRoutes = []; ovSelected = 0; ovMsg = ""; ovPicking = 0
+                    ovMsg = ""; ovPicking = 0
                     query = ""; search.clear(); hideKeyboard()
                 }
             )) {
@@ -695,188 +699,429 @@ struct ContentView: View {
     }
 
     // MARK: - 首页海外导航卡片（独立于高德 navi 状态）
+    // 0.16.2.220（UI 1-5/9-11/13）：与国内卡同一 hero 结构（MOTONAV 品牌带 +
+    // 设备图 + 大标题），数据源 chip 可直接切换；起终点整体容器（绿点→虚线→
+    // 红点 + 交换钮）；偏好开关纵向列表行；方案行选中态浅蓝底+描边；
+    // 街景移到方案列表下方且预留骨架高度，规划/开始按钮位置稳定。
     private func overseasHomeCard(coverCompact: Bool = false) -> some View {
-        let provider = settings.overseasProvider.label
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "globe").foregroundColor(ContentView.cyan)
-                Text("海外导航").font(.headline).foregroundColor(AppTheme.text)
-                Spacer()
-                Text("数据源：\(provider)").font(.caption).foregroundColor(ContentView.sub)
-            }
-            // 起点 / 终点两个独立输入框
-            Button {
-                ovPicking = 1; query = ""; search.clear(); hideKeyboard()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "location.fill").foregroundColor(ContentView.cyan)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("起点").font(.caption2).foregroundColor(ContentView.sub)
-                        Text(ovStartName).foregroundColor(AppTheme.text)
+        let dark = settings.appearance == 2 || (settings.appearance == 0 && colorScheme == .dark)
+        return ZStack(alignment: .topLeading) {
+            loomingHomeCardFace(dark: dark)
+            VStack(alignment: .leading, spacing: AppTheme.spaceM) {
+                // hero：与国内 homeHeroCopyBand 同构，标题换海外文案
+                HStack(alignment: .top, spacing: AppTheme.spaceS) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("MOTONAV · OVERSEAS")
+                            .font(.system(size: 13, weight: .black))
+                            .foregroundColor(AppTheme.accent)
+                            .accessibilityHidden(true)
+                        Text("海外导航\n今天，骑向哪里？")
+                            .font(.system(size: 24, weight: .bold))
+                            .foregroundColor(AppTheme.text)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer()
-                    if ovPicking == 1 { Text("选择中").font(.caption2).foregroundColor(Color.orange) }
+                    Spacer(minLength: 0)
                 }
-                .padding(10).background(RoundedRectangle(cornerRadius: 12).fill(ContentView.bg.opacity(0.92)))
-            }.buttonStyle(.plain)
-            Button {
-                ovPicking = 2; query = ""; search.clear(); hideKeyboard()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "mappin.circle.fill").foregroundColor(Self.pink)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("终点").font(.caption2).foregroundColor(ContentView.sub)
-                        Text(ovEnd?.name ?? "搜索目的地").foregroundColor(ovEnd == nil ? ContentView.sub : AppTheme.text)
-                    }
-                    Spacer()
-                    if ovPicking == 2 { Text("选择中").font(.caption2).foregroundColor(Color.orange) }
-                }
-                .padding(10).background(RoundedRectangle(cornerRadius: 12).fill(ContentView.bg.opacity(0.92)))
-            }.buttonStyle(.plain)
+                .frame(minHeight: 72, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("MOTONAV 海外导航。今天，骑向哪里？")
 
-            // 搜索框（复用 SearchService，海外态自动走 Apple/Google）
-            HStack(spacing: 10) {
-                TextField(ovPicking == 1 ? "搜索起点" : ovPicking == 2 ? "搜索目的地" : "搜索地点、地址", text: $query)
-                    .textFieldStyle(.plain).padding(12)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(ContentView.bg.opacity(0.92)))
-                    .foregroundColor(AppTheme.text)
-                    .submitLabel(.search)
-                    .onSubmit { search.search(query) }
-                    .onChange(of: query) { if $0.isEmpty { search.clear() } }
-                GlassButton(title: "搜索", icon: "magnifyingglass", style: .tinted, tint: Self.pink, compact: true) {
-                    hideKeyboard(); search.search(query)
-                }
-            }
-            if !search.status.isEmpty { Text(search.status).font(.footnote).foregroundColor(ContentView.sub) }
-            ForEach(search.results.prefix(8)) { p in
-                Button { ovPickPlace(p) } label: {
-                    HStack(alignment: .center, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(p.name).foregroundColor(AppTheme.text)
-                            Text(p.address).font(.caption).foregroundColor(ContentView.sub).lineLimit(1)
+                // 数据源 chip：切换入口放这里，不藏设置页（UI-1）
+                HStack(spacing: AppTheme.spaceS) {
+                    ForEach([OverseasProvider.apple, OverseasProvider.google], id: \.rawValue) { provider in
+                        let selected = settings.overseasProvider == provider
+                        Button {
+                            guard !selected else { return }
+                            settings.setOverseasProvider(provider)
+                            ovInvalidatePlan()
+                            ovMsg = ""
+                            search.clear()
+                        } label: {
+                            Text(provider.label)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(selected ? Color.white : AppTheme.text)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 36)
+                                .background(Capsule().fill(selected ? AppTheme.accent : AppTheme.secondaryFill))
+                                .frame(minHeight: AppTheme.minTouch)
+                                .contentShape(Rectangle())
                         }
-                        Spacer(minLength: 4)
-                        if let d = distanceTo(p) { Text(d).font(.caption).foregroundColor(ContentView.cyan) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("数据源 \(provider.label)")
+                        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                    Spacer(minLength: 0)
                 }
-                Divider().background(ContentView.stroke)
-            }
 
-            // 0.16.2.190：海外「最近去过」常驻——只显示海外历史（国内历史归国内导航卡片），
-            // 点选进当前选中的起点/终点框；搜索结果非空时让位。
-            if search.results.isEmpty && !history.placesOV.isEmpty {
-                Text("最近去过").font(.caption).foregroundColor(ContentView.sub).padding(.top, 4)
-                ForEach(history.placesOV.prefix(6)) { p in
+                // 起终点整体容器（UI-2）：左列绿点→虚线→红点，右侧交换钮 44×44，
+                // 选中框 accent 描边 2pt + accentSoft 底，框高统一 56
+                ZStack(alignment: .trailing) {
+                    VStack(spacing: 0) {
+                        ovEndpointRow(isStart: true)
+                        Divider().padding(.leading, 44)
+                        ovEndpointRow(isStart: false)
+                    }
+                    .background(RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                        .fill(AppTheme.sunken))
+                    .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                        .stroke(AppTheme.stroke.opacity(0.5), lineWidth: 1))
+                    Button {
+                        ovSwapEndpoints()
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(AppTheme.accent)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(ContentView.card))
+                            .overlay(Circle().stroke(AppTheme.stroke.opacity(0.5), lineWidth: 1))
+                            .frame(width: AppTheme.minTouch, height: AppTheme.minTouch)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                    .accessibilityLabel("交换起点和终点")
+                }
+
+                // 搜索框（复用 SearchService，海外态自动走 Apple/Google）
+                HStack(spacing: 10) {
+                    TextField(ovPicking == 1 ? "搜索起点" : "搜索目的地、地址", text: $query)
+                        .textFieldStyle(.plain).padding(12)
+                        .frame(minHeight: 48)
+                        .background(RoundedRectangle(cornerRadius: AppTheme.radiusControl).fill(AppTheme.sunken))
+                        .foregroundColor(AppTheme.text)
+                        .submitLabel(.search)
+                        .onSubmit { search.search(query) }
+                        .onChange(of: query) { if $0.isEmpty { search.clear() } }
+                        .disabled(ovBusy)
+                    GlassButton(title: "搜索", icon: "magnifyingglass", style: .tinted, tint: Self.pink, compact: true) {
+                        hideKeyboard(); search.search(query)
+                    }
+                }
+                if !search.status.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.circle").foregroundColor(AppTheme.warningText)
+                        Text(search.status).font(.footnote).foregroundColor(AppTheme.warningText)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                // 搜索空状态（UI-10）：图标 + 引导 + 示例 chip
+                if search.results.isEmpty, !query.isEmpty, search.status.isEmpty {
+                    VStack(alignment: .leading, spacing: AppTheme.spaceS) {
+                        Label("没找到，试试带城市名", systemImage: "magnifyingglass")
+                            .font(.footnote).foregroundColor(ContentView.sub)
+                        HStack(spacing: AppTheme.spaceS) {
+                            ForEach(["东京 银座", "京都站", "首尔 明洞"], id: \.self) { example in
+                                GlassChip(title: example, compact: true) {
+                                    query = example
+                                    search.search(example)
+                                }
+                            }
+                        }
+                    }
+                }
+                ForEach(search.results.prefix(8)) { p in
                     Button { ovPickPlace(p) } label: {
                         HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(p.name).foregroundColor(AppTheme.text)
-                                if !p.address.isEmpty { Text(p.address).font(.caption).foregroundColor(ContentView.sub).lineLimit(1) }
+                                Text(p.address).font(.caption).foregroundColor(ContentView.sub).lineLimit(1)
                             }
                             Spacer(minLength: 4)
                             if let d = distanceTo(p) { Text(d).font(.caption).foregroundColor(ContentView.cyan) }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, minHeight: AppTheme.minTouch, alignment: .leading)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
-                    Divider().background(ContentView.stroke)
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(p.name)，\(p.address)")
+                    Divider().background(ContentView.stroke.opacity(0.5))
                 }
-                GlassChip(title: "清除记录", foreground: ContentView.sub, compact: true) { history.clear() }
-            }
 
-            // 0.16.2.214：海外算路偏好（不走高速 / 不走收费路 / Google 摩托车模式）
-            HStack(spacing: 12) {
-                Toggle("不走高速", isOn: $settings.avoidHighway)
-                    .font(.caption).foregroundColor(AppTheme.text).tint(Self.pink)
-                Toggle("不走收费路", isOn: $settings.avoidTolls)
-                    .font(.caption).foregroundColor(AppTheme.text).tint(Self.cyan)
-            }
-            if settings.overseasProvider == .google {
-                Toggle("摩托车模式（TWO_WHEELER，不支持地区自动回退驾车）", isOn: $settings.overseasTwoWheeler)
-                    .font(.caption).foregroundColor(AppTheme.text).tint(Self.pink)
-            }
-
-            // 0.16.2.214：选定海外目的地后，支持 Apple Look Around 实景街景免费预览（iOS 16+，无覆盖自动隐藏）
-            if let end = ovEnd {
-                OverseasLookAroundCard(lat: end.lat, lng: end.lng, name: end.name)
-            }
-
-            // 规划按钮
-            GlassButton(title: ovBusy ? "规划中…" : "规划海外路线", icon: "map", style: .prominent, tint: Self.pink, enabled: !ovBusy && ovEnd != nil) {
-                planOverseas()
-            }
-            if !ovMsg.isEmpty { Text(ovMsg).font(.footnote).foregroundColor(ContentView.sub) }
-
-            // 0.16.2.184：规划完先在卡片里看地图预览，再选方案；和国内规划页的体验一致。
-            if ovRoutes.indices.contains(ovSelected) {
-                OverseasMotorMap(route: ovRoutes[ovSelected], position: nil, overview: true)
-                    .frame(height: 230)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(ContentView.stroke, lineWidth: 1))
-            }
-
-            // 方案列表（首页内选方案，不跳规划页）
-            if !ovRoutes.isEmpty {
-                Text("已找到 \(ovRoutes.count) 条路线").font(.caption).foregroundColor(ContentView.sub)
-                ForEach(ovRoutes.indices, id: \.self) { i in
-                    Button { ovSelected = i } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: i == ovSelected ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(i == ovSelected ? ContentView.cyan : ContentView.sub)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text("方案 \(i + 1) · \(Int(ovRoutes[i].seconds / 60)) 分钟")
-                                        .foregroundColor(AppTheme.text)
-                                    if ovRoutes[i].hasTolls {
-                                        Text("含收费")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundColor(.orange)
-                                            .padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(Capsule().fill(Color.orange.opacity(0.16)))
-                                    }
-                                    if !ovRoutes[i].trafficSegments.isEmpty {
-                                        Text("实时路况")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundColor(ContentView.cyan)
-                                            .padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(Capsule().fill(ContentView.cyan.opacity(0.16)))
-                                    }
+                // 海外「最近去过」：只显示海外历史；无历史时给引导（UI-10）
+                if search.results.isEmpty && history.placesOV.isEmpty && ovEnd == nil {
+                    Label("选一个海外目的地开始规划，选过的地点会出现在这里", systemImage: "clock.arrow.circlepath")
+                        .font(.footnote).foregroundColor(ContentView.sub)
+                }
+                if search.results.isEmpty && !history.placesOV.isEmpty {
+                    Text("最近去过").font(.caption).foregroundColor(ContentView.sub).padding(.top, 4)
+                    ForEach(history.placesOV.prefix(6)) { p in
+                        Button { ovPickPlace(p) } label: {
+                            HStack(alignment: .center, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(p.name).foregroundColor(AppTheme.text)
+                                    if !p.address.isEmpty { Text(p.address).font(.caption).foregroundColor(ContentView.sub).lineLimit(1) }
                                 }
-                                let kmText = String(format: "%.1f 公里", (ovRoutes[i].cum.last ?? 0) / 1000)
-                                Text(ovRoutes[i].routeName.isEmpty ? kmText : "\(kmText) · \(ovRoutes[i].routeName)")
-                                    .font(.caption).foregroundColor(ContentView.sub)
-                                    .lineLimit(1)
-                                if let adv = ovRoutes[i].advisories.first, !adv.isEmpty {
-                                    Text(adv)
-                                        .font(.caption2).foregroundColor(.orange.opacity(0.9))
-                                        .lineLimit(2)
-                                }
+                                Spacer(minLength: 4)
+                                if let d = distanceTo(p) { Text(d).font(.caption).foregroundColor(ContentView.cyan) }
                             }
-                            Spacer()
-                        }.padding(.vertical, 6)
-                    }.buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, minHeight: AppTheme.minTouch, alignment: .leading)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("最近去过 \(p.name)")
+                        Divider().background(ContentView.stroke.opacity(0.5))
+                    }
+                    GlassChip(title: "清除记录", foreground: ContentView.sub, compact: true) { history.clear() }
                 }
-                HStack(spacing: 12) {
-                    GlassButton(title: "开始导航", icon: "location.fill", style: .prominent, tint: Self.pink) {
-                        ovStartNav(simulate: false)
+
+                // 偏好开关纵向列表行（UI-5）：图标 + 标题 + 副标题 + Switch，行高 ≥52
+                VStack(spacing: 0) {
+                    ovPreferenceRow(icon: "arrow.triangle.branch", tint: AppTheme.accent,
+                                    title: "不走高速", subtitle: "优先地面道路",
+                                    isOn: $settings.avoidHighway)
+                    Divider().padding(.leading, 52)
+                    ovPreferenceRow(icon: "banknote", tint: AppTheme.amber,
+                                    title: "不走收费路", subtitle: "避开收费站与收费路段",
+                                    isOn: $settings.avoidTolls)
+                    if settings.overseasProvider == .google {
+                        Divider().padding(.leading, 52)
+                        ovPreferenceRow(icon: "gauge", tint: AppTheme.green,
+                                        title: "摩托车路线", subtitle: "不支持的地区自动改驾车",
+                                        isOn: $settings.overseasTwoWheeler)
                     }
-                    GlassButton(title: "模拟导航", icon: "play.fill", style: .tinted, tint: AppTheme.accent) {
-                        ovStartNav(simulate: true)
+                }
+                .background(RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                    .fill(AppTheme.sunken))
+
+                // 规划按钮（UI-4/10）：街景已移到方案下方，不再顶走按钮；
+                // 规划中按钮内 ProgressView 且禁用起终点框
+                Button {
+                    planOverseas()
+                } label: {
+                    HStack(spacing: 8) {
+                        if ovBusy { ProgressView().tint(.white) }
+                        Image(systemName: "map")
+                        Text(ovBusy ? "规划中…" : "规划海外路线")
                     }
+                    .font(.headline)
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(Capsule().fill(Self.pink))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(ovBusy || ovEnd == nil)
+                .opacity(ovBusy || ovEnd == nil ? 0.45 : 1)
+                .accessibilityLabel(ovBusy ? "正在规划海外路线" : "规划海外路线")
+                if !ovMsg.isEmpty { Text(ovMsg).font(.footnote).foregroundColor(ContentView.sub) }
+
+                // 规划完先看地图预览，再选方案
+                if ovRoutes.indices.contains(ovSelected) {
+                    OverseasMotorMap(route: ovRoutes[ovSelected], position: nil, overview: true)
+                        .frame(height: 230)
+                        .clipShape(RoundedRectangle(cornerRadius: AppTheme.radiusCard, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusCard, style: .continuous)
+                            .stroke(ContentView.stroke.opacity(0.5), lineWidth: 1))
+                }
+
+                // 方案列表（UI-3）：选中态 accentSoft 底 + 2pt 描边，行高 ≥64 整行可点；
+                // 时长用 durText（59 秒不再显示 0 分钟），时长/距离分列对齐
+                if !ovRoutes.isEmpty {
+                    Text("已找到 \(ovRoutes.count) 条路线").font(.caption).foregroundColor(ContentView.sub)
+                    ForEach(ovRoutes.indices, id: \.self) { i in
+                        let selected = i == ovSelected
+                        Button { ovSelected = i } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 22))
+                                    .foregroundColor(selected ? AppTheme.accent : ContentView.sub)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(NaviBridge.durText(ovRoutes[i].seconds))
+                                            .font(.headline).foregroundColor(AppTheme.text)
+                                            .monospacedDigit()
+                                        if i == 0 {
+                                            Text("推荐")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(AppTheme.warningText)
+                                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(Capsule().fill(Color.orange.opacity(0.16)))
+                                        }
+                                        if ovRoutes[i].hasTolls {
+                                            Text("含收费")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(AppTheme.warningText)
+                                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(Capsule().fill(Color.orange.opacity(0.16)))
+                                        }
+                                        if !ovRoutes[i].trafficSegments.isEmpty {
+                                            Text("实时路况")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundColor(ContentView.cyan)
+                                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                                .background(Capsule().fill(ContentView.cyan.opacity(0.16)))
+                                        }
+                                    }
+                                    let kmText = String(format: "%.1f 公里", (ovRoutes[i].cum.last ?? 0) / 1000)
+                                    Text(ovRoutes[i].routeName.isEmpty ? kmText : "\(kmText) · \(ovRoutes[i].routeName)")
+                                        .font(.caption).foregroundColor(ContentView.sub)
+                                        .lineLimit(1).monospacedDigit()
+                                    if let adv = ovRoutes[i].advisories.first, !adv.isEmpty {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "exclamationmark.triangle.fill")
+                                                .font(.caption2).foregroundColor(AppTheme.warningText)
+                                            Text(adv).font(.caption).foregroundColor(AppTheme.warningText)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                                .fill(selected ? AppTheme.accentSoft : AppTheme.sunken))
+                            .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                                .stroke(selected ? AppTheme.accent : Color.clear, lineWidth: 2))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("方案 \(i + 1)，\(NaviBridge.durText(ovRoutes[i].seconds))，\(String(format: "%.1f 公里", (ovRoutes[i].cum.last ?? 0) / 1000))\(selected ? "，已选中" : "")")
+                        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+                    }
+                    // 开始导航按钮固定在方案列表正下方（预览图方向）
+                    HStack(spacing: 12) {
+                        GlassButton(title: "开始导航", icon: "location.fill", style: .prominent, tint: Self.pink) {
+                            ovStartNav(simulate: false)
+                        }
+                        GlassButton(title: "模拟导航", icon: "play.fill", style: .tinted, tint: AppTheme.accent) {
+                            ovStartNav(simulate: true)
+                        }
+                    }
+                }
+
+                // 街景移到最下方（UI-4）：加载/失败高度变化不再顶走规划与开始按钮
+                if let end = ovEnd {
+                    OverseasLookAroundCard(lat: end.lat, lng: end.lng, name: end.name)
                 }
             }
+            .padding(AppTheme.spaceL)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(ContentView.card))
+    }
+
+    /// 起/终点行（UI-2）：绿/红点 + 虚线连接 + 选中描边
+    private func ovEndpointRow(isStart: Bool) -> some View {
+        let picking = ovPicking == (isStart ? 1 : 2)
+        return Button {
+            ovPicking = isStart ? 1 : 2; query = ""; search.clear(); hideKeyboard()
+        } label: {
+            HStack(spacing: 12) {
+                VStack(spacing: 0) {
+                    Circle()
+                        .fill(isStart ? AppTheme.green : AppTheme.red)
+                        .frame(width: 10, height: 10)
+                    if isStart {
+                        // 绿点到红点的虚线
+                        Rectangle()
+                            .fill(Color.clear)
+                            .frame(width: 1, height: 18)
+                            .overlay(
+                                VStack(spacing: 3) {
+                                    ForEach(0..<4, id: \.self) { _ in
+                                        Circle().fill(ContentView.sub.opacity(0.6)).frame(width: 2, height: 2)
+                                    }
+                                }
+                            )
+                    }
+                }
+                .frame(width: 20)
+                Text(isStart ? "起点" : "终点")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(ContentView.sub)
+                Text(isStart ? ovStartName : (ovEnd?.name ?? "搜索目的地"))
+                    .font(.body.weight(.semibold))
+                    .foregroundColor(!isStart && ovEnd == nil ? ContentView.sub : AppTheme.text)
+                    .lineLimit(1)
+                Spacer(minLength: 44)
+                if picking {
+                    Text("选择中").font(.caption.weight(.semibold)).foregroundColor(AppTheme.accent)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 56)
+            .background(RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                .fill(picking ? AppTheme.accentSoft : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                .stroke(picking ? AppTheme.accent : Color.clear, lineWidth: 2))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(ovBusy)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(isStart ? "起点，\(ovStartName)" : "终点，\(ovEnd?.name ?? "未选择")")
+        .accessibilityHint("点按后在下方搜索选择")
+    }
+
+    /// 交换起终点（UI-2）：起点为当前定位时交换后终点变当前定位需先有定位，
+    /// 无定位时提示而不是把终点清掉。
+    private func ovSwapEndpoints() {
+        guard let end = ovEnd else { ovMsg = "先选择终点再交换"; return }
+        if let start = ovStart {
+            ovStart = end; ovStartName = end.name
+            ovEnd = start
+        } else if let loc = LocationService.shared.location,
+                  abs(loc.timestamp.timeIntervalSinceNow) < 60 {
+            ovStart = end; ovStartName = end.name
+            ovEnd = MotorPoint(lat: loc.coordinate.latitude, lng: loc.coordinate.longitude, name: "我的位置")
+        } else {
+            ovMsg = "当前位置尚未就绪，无法交换（起点是当前定位）"
+            LocationService.shared.start()
+            return
+        }
+        ovPicking = 0
+        ovInvalidatePlan()
+        ovMsg = ""
+    }
+
+    /// 偏好开关列表行（UI-5）
+    private func ovPreferenceRow(icon: String, tint: Color, title: String, subtitle: String,
+                                 isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(tint)
+                .frame(width: 32, height: 32)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(0.14)))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.body.weight(.semibold)).foregroundColor(AppTheme.text)
+                Text(subtitle).font(.caption).foregroundColor(ContentView.sub)
+            }
+            Spacer(minLength: 0)
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .tint(AppTheme.green)
+                .accessibilityLabel(title)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 52)
+    }
+
+    /// 0.16.2.220（H6）：起终点/区域/数据源变化时作废在途规划，
+    /// 旧 Task 完成不许覆盖新状态（旧版会出现「终点是 B、路线去 A」）。
+    private func ovInvalidatePlan(clearRoutes: Bool = true) {
+        ovPlanGeneration += 1
+        ovPlanTask?.cancel()
+        ovPlanTask = nil
+        ovBusy = false
+        if clearRoutes { ovRoutes = []; ovSelected = 0 }
     }
 
     private func ovPickPlace(_ p: SearchService.Place) {
         let mp = MotorPoint(lat: p.lat, lng: p.lng, name: p.name)
+        // 0.16.2.220（H6）：ovPicking=0（没点起终点框直接搜索）时默认设终点，
+        // 旧版点选结果既不设起点也不设终点、只清搜索记历史，结果被吞。
         if ovPicking == 1 { ovStart = mp; ovStartName = p.name }
-        else if ovPicking == 2 { ovEnd = mp }
+        else { ovEnd = mp }
         ovPicking = 0; query = ""; search.clear(); hideKeyboard()
+        ovInvalidatePlan()
+        ovMsg = ""
         History.shared.add(p)
     }
 
@@ -884,20 +1129,28 @@ struct ContentView: View {
         guard let end = ovEnd else { ovMsg = "请先选择目的地"; return }
         let start: MotorPoint
         if let s = ovStart { start = s }
-        else if let loc = LocationService.shared.location, loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 100 {
+        else if let loc = LocationService.shared.location,
+                loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 100,
+                abs(loc.timestamp.timeIntervalSinceNow) < 15 {
+            // 0.16.2.220（H6）：起点定位加新鲜度检查，不用几公里外的旧缓存算路
             start = MotorPoint(lat: loc.coordinate.latitude, lng: loc.coordinate.longitude, name: "我的位置")
-        } else { ovMsg = "当前位置尚未就绪，请搜索选择起点"; LocationService.shared.start(); return }
-        ovBusy = true; ovMsg = "正在规划海外路线…"; ovRoutes = []
+        } else { ovMsg = "当前位置尚未就绪，请等待定位或搜索选择起点"; LocationService.shared.start(); return }
+        ovInvalidatePlan()
+        let generation = ovPlanGeneration
+        ovBusy = true; ovMsg = "正在规划海外路线…"
         let req = MotorRequest(start: start, end: end)
-        Task { @MainActor in
+        ovPlanTask = Task { @MainActor in
+            defer { if ovPlanGeneration == generation { ovPlanTask = nil } }
             do {
                 let rs = try await MotorRoutes.load(req)
-                self.ovRoutes = rs; self.ovSelected = 0
-                self.ovMsg = rs.isEmpty ? "未找到路线，换个目的地试试" : "选一条路线开始导航"
+                guard ovPlanGeneration == generation, !Task.isCancelled else { return }
+                ovRoutes = rs; ovSelected = 0
+                ovMsg = rs.isEmpty ? "未找到路线，换个目的地试试" : "选一条路线开始导航"
             } catch {
-                self.ovMsg = error.localizedDescription
+                guard ovPlanGeneration == generation, !Task.isCancelled else { return }
+                if !(error is CancellationError) { ovMsg = error.localizedDescription }
             }
-            self.ovBusy = false
+            if ovPlanGeneration == generation { ovBusy = false }
         }
     }
 
@@ -1161,8 +1414,9 @@ struct ContentView: View {
         // 海外导航已改为首页独立卡片（overseasHomeCard）；choose 仅服务国内态的历史记录点选。
         // 防御：万一海外态经此路径，填入海外终点框，不再跳摩托车规划页。
         if Settings.shared.overseasNav {
+            ovInvalidatePlan()
             ovEnd = MotorPoint(lat: p.lat, lng: p.lng, name: p.name)
-            ovRoutes = []; ovMsg = ""; ovPicking = 0
+            ovMsg = ""; ovPicking = 0
             query = p.name; shareStatus = ""
             History.shared.add(p)
             return
@@ -1253,7 +1507,7 @@ struct ContentView: View {
                         (r.restored ? "" : "（高德没能原样还原，可能和分享的稍有不同）")
                     let name = r.endName.isEmpty ? "分享的目的地" : r.endName
                     dest = SearchService.Place(name: name, address: "高德分享的\(r.kind)路线", lat: r.endLat, lng: r.endLng)
-                    History.shared.add(SearchService.Place(name: name, address: "", lat: r.endLat, lng: r.endLng))
+                    History.shared.add(SearchService.Place(name: name, address: "", lat: r.endLat, lng: r.endLng), overseas: false)   // 高德分享必为国内
                     query = name
                     search.clear()
                     if r.kind == "自行车" {
@@ -2241,6 +2495,7 @@ struct OverseasLookAroundCard: View {
     @State private var googleDate: String = ""
     @State private var statusNote: String = ""
     @State private var showFullGoogle = false
+    @State private var loading = true   // 0.16.2.220（UI-4）：骨架占位，高度不跳变
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -2254,8 +2509,8 @@ struct OverseasLookAroundCard: View {
                 LookAroundSceneView(scene: scene)
                     .frame(height: 126)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(ContentView.stroke, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                        .stroke(ContentView.stroke.opacity(0.5), lineWidth: 1))
             } else if let img = googleImage {
                 HStack(spacing: 5) {
                     Image(systemName: "binoculars.fill").font(.caption2).foregroundColor(ContentView.cyan)
@@ -2293,13 +2548,27 @@ struct OverseasLookAroundCard: View {
                         }
                     }
                 }
+            } else if loading {
+                // 骨架占位 126pt（与街景图同高），加载完成不顶走下方内容
+                RoundedRectangle(cornerRadius: AppTheme.radiusControl, style: .continuous)
+                    .fill(AppTheme.sunken)
+                    .frame(height: 126)
+                    .overlay(
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在加载目的地街景…").font(.footnote).foregroundColor(ContentView.sub)
+                        }
+                    )
+                    .accessibilityLabel("正在加载目的地街景")
             } else if !statusNote.isEmpty {
                 Text(statusNote)
-                    .font(.caption2)
+                    .font(.caption)
                     .foregroundColor(ContentView.sub)
             }
         }
-        .task(id: "\(lat),\(lng),\(Settings.shared.googleKeyInUse.prefix(6))") {
+        .task(id: "\(lat),\(lng)") {   // 0.16.2.220（L10）：task id 不含 Key 前缀，避免进日志
+            loading = true
+            defer { loading = false }
             appleSceneObj = nil
             googleImage = nil
             googleDate = ""
@@ -2321,7 +2590,15 @@ struct OverseasLookAroundCard: View {
                 return
             }
             let locStr = String(format: "%.6f,%.6f", lat, lng)
-            guard let metaURL = URL(string: "https://maps.googleapis.com/maps/api/streetview/metadata?location=\(locStr)&radius=80&source=outdoor&key=\(key)") else { return }
+            // 0.16.2.220（L10）：URLComponents 拼参，Key 不进手写 URL 字符串/日志
+            var metaComp = URLComponents(string: "https://maps.googleapis.com/maps/api/streetview/metadata")
+            metaComp?.queryItems = [
+                .init(name: "location", value: locStr),
+                .init(name: "radius", value: "80"),
+                .init(name: "source", value: "outdoor"),
+                .init(name: "key", value: key),
+            ]
+            guard let metaURL = metaComp?.url else { return }
             do {
                 var metaReq = URLRequest(url: metaURL)
                 metaReq.timeoutInterval = 10
@@ -2342,7 +2619,18 @@ struct OverseasLookAroundCard: View {
                     return
                 }
                 let dateStr = (j["date"] as? String) ?? ""
-                guard let imgURL = URL(string: "https://maps.googleapis.com/maps/api/streetview?size=640x320&scale=2&fov=95&location=\(locStr)&radius=80&source=outdoor&return_error_code=true&key=\(key)") else { return }
+                var imgComp = URLComponents(string: "https://maps.googleapis.com/maps/api/streetview")
+                imgComp?.queryItems = [
+                    .init(name: "size", value: "640x320"),
+                    .init(name: "scale", value: "2"),
+                    .init(name: "fov", value: "95"),
+                    .init(name: "location", value: locStr),
+                    .init(name: "radius", value: "80"),
+                    .init(name: "source", value: "outdoor"),
+                    .init(name: "return_error_code", value: "true"),
+                    .init(name: "key", value: key),
+                ]
+                guard let imgURL = imgComp?.url else { return }
                 var imgReq = URLRequest(url: imgURL)
                 imgReq.timeoutInterval = 12
                 let (imgData, imgResp) = try await URLSession.shared.data(for: imgReq)

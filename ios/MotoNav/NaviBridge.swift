@@ -97,6 +97,7 @@ final class NaviBridge: NSObject, ObservableObject {
     private var destLat = Double.nan, destLng = Double.nan
     private var planSeq = 0
     private var lastRouteDoneAt = Date.distantPast
+    private var lastRouteDoneSeq = -1   // 0.16.2.220（L1）routeDone 代际去重
     // iOS v0.3 巡航
     @Published var cruising = false
     @Published var cruiseRaw = "（还没收到巡航数据）"
@@ -450,10 +451,11 @@ final class NaviBridge: NSObject, ObservableObject {
             if !emulate { RideRecorder.shared.start("导航") }
             info = emulate ? "模拟导航中" : "导航中"
             tick?.invalidate()
-            tick = Timer.scheduledTimer(withTimeInterval: NaviBridge.TICK, repeats: true) { [weak self] _ in
+            tick = Timer(timeInterval: NaviBridge.TICK, repeats: true) { [weak self] _ in
                 guard let self = self, self.arrival.acceptsGuidance(token) else { return }
                 self.onTick()
             }
+            if let tick { RunLoop.main.add(tick, forMode: .common) }   // 0.16.2.220（L4）滚动地图时 tick 不暂停
             // 腾讯红绿灯读秒：受设置页「腾讯红绿灯读秒」开关控制（关闭时可彻底隔离为 100% 纯高德单定位源）
             if Settings.shared.tencentLightEnabled,
                let o = routeOptions.first(where: { $0.id == selectedRouteID }) {
@@ -542,6 +544,9 @@ final class NaviBridge: NSObject, ObservableObject {
         tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil; lastNaviPos = nil; lastStrongFixAt = .distantPast
         curDir = ""; curAngle = nil; angleKey = ""; lastRouteKey = ""
         baseDist = 0; speedMps = 0
+        // 0.16.2.220（审核 M3）：清车速与定位时间戳。旧版不清：新导航开始瞬间
+        // 显示上一趟车速；lastLocAt 旧值让手机 GPS 绕过 2.5s 门槛立刻接管。
+        speedKmhNow = 0; uiSpeed = 0; lastLocAt = .distantPast; phoneTrackPos = nil
         naviInfoPrevRawDist = -1; naviInfoPrevStep = -1; naviInfoPrevAt = .distantPast
         naviInfoSpeedMps = nil; naviInfoSpeedAt = .distantPast; naviInfoSmoothedSpeedMps = 0
         shownDir = ""; shownDist = -1; lastSent = ""
@@ -996,7 +1001,8 @@ final class NaviBridge: NSObject, ObservableObject {
         BleLink.shared.send("#z,1")
         LocationService.shared.setPrecise(true)               // 位置用手机定位（锁屏也继续）
         cruiseTick?.invalidate()
-        cruiseTick = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.onCruiseTick() }
+        cruiseTick = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in self?.onCruiseTick() }
+        if let cruiseTick { RunLoop.main.add(cruiseTick, forMode: .common) }   // 0.16.2.220（L4）
         return nil
     }
 
@@ -1276,9 +1282,18 @@ extension NaviBridge {
     func mnRouteSuccessNew(_ m: AMapNaviDriveManager, type: Int) { routeDone() }
 
     private func routeDone() {
-        // 高德新旧两种“算路成功”回调可能都来一次：只处理第一次
-        if Date().timeIntervalSince(lastRouteDoneAt) < 0.5 { return }
-        lastRouteDoneAt = Date()
+        // 0.16.2.220（审核 L1）：去重改代际判定。旧版 0.5s 时间窗会吞掉
+        // 恰在窗内成功的偏航重算。规则：同一 planSeq 且非导航中、且已处理过
+        // 本次规划结果时才算新旧回调重复；导航中（重算）每次都处理，
+        // 但 0.15s 内的紧邻重复回调仍合并（新旧两种回调是同帧连发）。
+        let now = Date()
+        if navigating {
+            if now.timeIntervalSince(lastRouteDoneAt) < 0.15 { return }
+        } else if lastRouteDoneSeq == planSeq, !calculating, routeReady {
+            return
+        }
+        lastRouteDoneAt = now
+        lastRouteDoneSeq = planSeq
         if navigating {                              // 导航中的重新规划（偏航、拥堵、按分享路线回去）
             setRerouting(false)
             ShareGuide.shared.onCalcDone(ok: true)
@@ -1411,9 +1426,10 @@ extension NaviBridge {
 
         baseDist = rawSegmentDist
         baseAt = infoAt
-        // 0.16.2.219：不再用剩余里程差分在 mnNaviInfo 里写车速/发 #v。
-        // 该差值在弱定位/换路段/重算时会跳变，实测推出 0→26/30/62km/h 假速度；
-        // 车速只由 mnLocation 强定位 / 新鲜手机 GPS 兜底 / 强定位位移产生。
+        // 0.16.2.219/220：mnNaviInfo 不直接写车速/发 #v（里程差分在弱定位/
+        // 换路段/重算时会跳变，实测推出假速度）。差分只喂 naviInfoSpeedMps，
+        // 作为 mnLocation 原生速度为 0 且强定位新鲜（<4s）时的最后一档兜底
+        // （见 mnLocation「里程差分」分支，上限 120）——注释与代码一致（L2）。
         pushNav(dir, max(0, Int((Double(rawSegmentDist) - speedMps * leadS()).rounded())), real: true)
         updateTexts(dir: dir, curRoad: n.currentRoadName ?? "", nextRoad: n.nextRoadName ?? "",
                     remainM: n.routeRemainDistance, remainS: n.routeRemainTime, lights: n.routeRemainTrafficLightCount)
@@ -1447,8 +1463,20 @@ extension NaviBridge {
         let netTag = l.isNetworkNavi ? "网络" : "卫星"
         if weakFix {
             gpsLog("高德弱定位丢弃 spd=\(max(0, l.speed))km/h acc=\(Int(acc))m \(matchTag)/\(netTag) sig=\(m.gpsSignalStrength.rawValue) 坐标=\(coord)")
+            // 0.16.2.220（审核 M3）：双弱定位（高德弱 + 手机 GPS 也接不上）超过
+            // 3s 时主动发 #v,0 + #x,1，圆屏车速不冻结在最后值（如 60）不动。
+            // 手机 GPS 新鲜时由 onPhoneNavLocation 接管，不在这里清。
+            let phoneFresh = LocationService.shared.location.map { abs($0.timestamp.timeIntervalSince(now)) <= 3.0 } ?? false
+            if navigating, !emulating, !phoneFresh, now.timeIntervalSince(lastLocAt) > 3 {
+                if speedKmhNow != 0 || uiSpeed != 0 {
+                    speedKmhNow = 0; speedMps = 0; uiSpeed = 0
+                }
+                if lastSpeedMsg != "#v,0" { lastSpeedMsg = "#v,0"; BleLink.shared.send("#v,0") }
+                setGpsWeak(true)
+            }
             return
         }
+        setGpsWeak(false)   // 0.16.2.220（M3）：强定位恢复即清弱信号标记
         var kmh = max(0, l.speed)
         var via = "原生"
         if kmh == 0 && !emulating {
@@ -1461,9 +1489,11 @@ extension NaviBridge {
                     let dt = now.timeIntervalSince(prev.at)
                     if dt >= 2.0 && dt <= 6.5 {
                         let d = Self.distM(prev.lat, prev.lng, Double(c.latitude), Double(c.longitude))
-                        let floorM = max(4.0, acc * 0.3)
+                        // 0.16.2.220（审核 M4）：噪声地板 max(8, acc×0.8)、上限 160，
+                        // 静止抖动不再推出几十 km/h 假速度
+                        let floorM = max(8.0, acc * 0.8)
                         if d >= floorM && d < 180 {
-                            let inst = min(150.0, d / dt * 3.6)
+                            let inst = min(160.0, d / dt * 3.6)
                             kmh = speedKmhNow > 0 ? Int((inst * 0.5 + Double(speedKmhNow) * 0.5).rounded()) : Int(inst.rounded())
                             via = "位移"; resolved = true
                         } else if d < floorM {

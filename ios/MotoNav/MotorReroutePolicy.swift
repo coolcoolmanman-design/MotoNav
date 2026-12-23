@@ -3,6 +3,13 @@ import Foundation
 /// Monotonic, accuracy-aware confirmation and a bounded lease for one recalculation.
 struct MotorReroutePolicy {
     static let requestTimeout: TimeInterval = 12
+    // 0.16.2.220（审核 H4）：重算超时按 provider 放宽。海外算路单请求超时
+    // Google 20s / OSRM 20s / Apple 系统决定，旧 watchdog 12s 必然先超时宣布
+    // 保留原路线、请求却还在跑。海外给 45s（覆盖 TWO_WHEELER 失败→DRIVE
+    // 串行两轮的常见耗时），国内高德维持 12s。
+    static var rerouteTimeout: TimeInterval {
+        Settings.shared.overseasNav ? 45 : requestTimeout
+    }
     static func threshold(accuracy: Double) -> Double { max(25, min(80, accuracy * 1.6)) }
     private(set) var pending: UUID?
     private var startedAt = 0.0, nextAllowed = -Double.infinity
@@ -10,7 +17,7 @@ struct MotorReroutePolicy {
 
     mutating func reset() { self = MotorReroutePolicy() }
     mutating func observe(offset: Double, accuracy: Double, now: Double) -> Bool {
-        guard offset.isFinite, offset >= 0, accuracy.isFinite, (0...50).contains(accuracy), now.isFinite else {
+        guard offset.isFinite, offset >= 0, accuracy.isFinite, (0...60).contains(accuracy), now.isFinite else {   // 0.16.2.220（H5）：与 onFix/tracker 统一 60m 门槛
             firstOff = nil; count = 0; return false
         }
         if let previous = lastFix {
@@ -30,7 +37,7 @@ struct MotorReroutePolicy {
         return id
     }
     func expired(now: Double) -> UUID? {
-        guard let id = pending, now.isFinite, now - startedAt >= Self.requestTimeout else { return nil }
+        guard let id = pending, now.isFinite, now - startedAt >= Self.rerouteTimeout else { return nil }
         return id
     }
     @discardableResult mutating func finish(_ id: UUID, now: Double, success: Bool) -> Bool {

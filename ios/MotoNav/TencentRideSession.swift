@@ -455,9 +455,12 @@ extension TencentRideSession: TNKRideNavDelegate {
             let heading = location.matchedCourse >= 0 ? location.matchedCourse
                 : (location.location.course >= 0 ? location.location.course : self.currentHeading)
             let now = Date()
-            let acc = max(5.0, location.location.horizontalAccuracy)
+            // 0.16.2.220（审核 M4）：acc<0 是无效定位，旧版 max(5, acc) 把它
+            // 当成 5m 强定位。acc<0 一律弱定位；有效时才做 5m 下限钳制。
+            let rawAcc = location.location.horizontalAccuracy
+            let acc = max(5.0, rawAcc)
             // 0.16.2.218：TNKLocation 精度 >60m 视为弱定位，直接忽略位置/速度（防跳点）
-            let goodFix = acc <= 60
+            let goodFix = rawAcc >= 0 && acc <= 60
             var derivedKmh: Int? = nil
             if goodFix {
                 // 位移推速窗口 2.0~6.5s + 精度噪声地板 + EMA 平滑
@@ -465,7 +468,7 @@ extension TencentRideSession: TNKRideNavDelegate {
                     let dt = now.timeIntervalSince(self.speedAnchorAt)
                     if dt >= 2.0 && dt <= 6.5 {
                         let dist = Self.coordDistM(anchor, coord)
-                        let floorM = max(3.5, acc * 0.3)
+                        let floorM = max(8.0, acc * 0.8)   // 0.16.2.220（M4）噪声地板与全仓统一
                         if dist >= floorM && dist < 200 {
                             let inst = min(160.0, dist / dt * 3.6)
                             self.smoothedKmh = self.smoothedKmh > 0.5 ? (inst * 0.5 + self.smoothedKmh * 0.5) : inst

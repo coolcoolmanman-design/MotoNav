@@ -69,18 +69,45 @@ struct PlacePickerView: View {
                     TextField("搜索地点或地址",text:$query).submitLabel(.search).onSubmit{search.search(query)}
                     GlassChip(title: "搜索", icon: "magnifyingglass", tint: ContentView.pink, foreground: ContentView.pink, compact: true){search.search(query)}
                 }
-                if !search.status.isEmpty { Text(search.status).font(.caption) }
+                if !search.status.isEmpty {
+                    HStack(spacing:6){
+                        Image(systemName:"exclamationmark.circle").foregroundColor(AppTheme.warningText)
+                        Text(search.status).font(.footnote).foregroundColor(AppTheme.warningText)
+                    }
+                }
                 ForEach(search.results) { p in
                     Button {
                         choose(MotorPoint(lat:p.lat,lng:p.lng,name:p.name));dismiss()
                     } label: {
-                        VStack(alignment:.leading,spacing:4){Text(p.name);Text(p.address).font(.caption).foregroundColor(.secondary)}
+                        VStack(alignment:.leading,spacing:4){
+                            Text(p.name).foregroundColor(AppTheme.text)
+                            Text(p.address).font(.caption).foregroundColor(ContentView.sub)
+                        }.frame(maxWidth:.infinity,minHeight:AppTheme.minTouch,alignment:.leading)
                     }
+                    .accessibilityElement(children:.combine)
+                    .accessibilityLabel("\(p.name)，\(p.address)")
                 }
+                // 0.16.2.220（UI-10）：无查询显示历史 + 占位引导，不再白屏；
+                // 有查询无结果给空状态文案
                 if search.results.isEmpty && query.isEmpty {
-                    ForEach(History.shared.placesOV) { p in
-                        Button(p.name){choose(MotorPoint(lat:p.lat,lng:p.lng,name:p.name));dismiss()}
+                    if History.shared.placesOV.isEmpty {
+                        VStack(alignment:.leading,spacing:8){
+                            Image(systemName:"mappin.and.ellipse").font(.title2).foregroundColor(ContentView.sub)
+                            Text("搜索海外地点，或从最近去过里选").font(.footnote).foregroundColor(ContentView.sub)
+                            Text("试试带城市名，如「东京 银座」").font(.caption).foregroundColor(ContentView.sub)
+                        }.padding(.vertical,12)
+                    } else {
+                        Text("最近去过").font(.caption).foregroundColor(ContentView.sub)
+                        ForEach(History.shared.placesOV) { p in
+                            Button{choose(MotorPoint(lat:p.lat,lng:p.lng,name:p.name));dismiss()} label:{
+                                HStack{Text(p.name).foregroundColor(AppTheme.text);Spacer()}
+                                    .frame(maxWidth:.infinity,minHeight:AppTheme.minTouch,alignment:.leading)
+                            }
+                        }
                     }
+                } else if search.results.isEmpty && !query.isEmpty && search.status.isEmpty {
+                    Label("没找到，试试带城市名",systemImage:"magnifyingglass")
+                        .font(.footnote).foregroundColor(ContentView.sub)
                 }
             }.navigationTitle(title).toolbar{ToolbarItem(placement:.cancellationAction){Button("取消"){dismiss()}}}
         }
@@ -116,8 +143,19 @@ struct IndependentPlannerView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
-                    Picker("出行方式",selection:$mode){ForEach(IndependentMode.allCases){Text($0.rawValue).tag($0)}}.pickerStyle(.segmented)
-                        .onChange(of:mode){_ in model.invalidate();model.message=""}
+                    // 0.16.2.220（UI-12）：海外态隐藏摩托车/非机动车分段
+                    // （海外源只有机动车算路，非机动车必失败）
+                    if !settings.overseasNav {
+                        Picker("出行方式",selection:$mode){ForEach(IndependentMode.allCases){Text($0.rawValue).tag($0)}}.pickerStyle(.segmented)
+                            .onChange(of:mode){_ in model.invalidate();model.message=""}
+                    } else {
+                        HStack(spacing:8){
+                            Image(systemName:"globe").foregroundColor(AppTheme.accent)
+                            Text("海外导航 · \(settings.overseasProvider.label)").font(.headline).foregroundColor(AppTheme.text)
+                            Spacer()
+                        }
+                        .accessibilityElement(children:.combine)
+                    }
                     CardView {
                         // 起终点选择行：透明玻璃条（控制层浮在卡片上）
                         Button{pick=0}label:{
@@ -141,10 +179,14 @@ struct IndependentPlannerView: View {
                         // 摩托车 / 非机动车同一套途经点控件（最多 3 个）；非机动车走分段骑行算路后拼接
                         ForEach(model.vias.indices,id:\.self){i in HStack{Text("途经 \(i+1)：\(model.vias[i].name)").font(.caption).foregroundColor(ContentView.sub);Spacer();GlassChip(title: "移除", icon: "trash", tint: AppTheme.red, foreground: AppTheme.red, compact: true){model.vias.remove(at:i);model.invalidate()}}}
                         if model.vias.count<3 {GlassChip(title: "添加途经点", icon: "plus", tint: ContentView.cyan, foreground: ContentView.cyan, compact: true){pick=2}}
-                        GlassButton(title: model.busy ? "正在规划…" : "规划\(mode.rawValue)路线", icon: "arrow.triangle.swap", style: .prominent, tint: ContentView.pink, enabled: !model.busy && model.end != nil) { model.plan(mode) }
+                        if settings.overseasNav && settings.overseasProvider == .apple && !model.vias.isEmpty {
+                            Text("Apple 地图逐段规划途经点，每段取第一条路线").font(.caption).foregroundColor(ContentView.sub)
+                        }
+                        GlassButton(title: model.busy ? "正在规划…" : (settings.overseasNav ? "规划海外路线" : "规划\(mode.rawValue)路线"), icon: "arrow.triangle.swap", style: .prominent, tint: ContentView.pink, enabled: !model.busy && model.end != nil) { model.plan(settings.overseasNav ? .motorcycle : mode) }
                     }
                     if !model.message.isEmpty {Text(model.message).font(.footnote).foregroundColor(ContentView.sub)}
-                    if mode == .motorcycle {GlassChip(title: "高德登录／验证", icon: "person.badge.key", tint: ContentView.cyan, compact: true){login=true}}
+                    // UI-12：海外态不显示高德登录入口
+                    if !settings.overseasNav && mode == .motorcycle {GlassChip(title: "高德登录／验证", icon: "person.badge.key", tint: ContentView.cyan, compact: true){login=true}}
                     if let route=model.routes.indices.contains(model.selected) ? model.routes[model.selected] : nil {
                         Group {
                             if settings.overseasNav {
@@ -152,24 +194,63 @@ struct IndependentPlannerView: View {
                             } else {
                                 MotorMap(route:route,position:nil,overview:true)
                             }
-                        }.frame(height:260).clipShape(RoundedRectangle(cornerRadius:18))
+                        }.frame(height:260).clipShape(RoundedRectangle(cornerRadius:AppTheme.radiusCard,style:.continuous))
                         ForEach(Array(model.routes.enumerated()),id:\.offset){i,r in
+                            let selected = model.selected == i
                             Button{model.selected=i}label:{
-                                HStack{
-                                    Image(systemName:model.selected==i ? "checkmark.circle.fill" : "circle")
-                                    VStack(alignment:.leading,spacing:4){Text("方案 \(i+1) · \(NaviBridge.durText(r.seconds))").bold();Text(NaviBridge.distText(r.totalMeters)).font(.subheadline)}
-                                    Spacer()
-                                }.padding(14).background(RoundedRectangle(cornerRadius:14).fill(ContentView.card))
+                                HStack(spacing:12){
+                                    Image(systemName:selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size:22))
+                                        .foregroundColor(selected ? AppTheme.accent : ContentView.sub)
+                                    VStack(alignment:.leading,spacing:3){
+                                        HStack(spacing:6){
+                                            Text("方案 \(i+1) · \(NaviBridge.durText(r.seconds))").font(.headline).foregroundColor(AppTheme.text).monospacedDigit()
+                                            if r.hasTolls {
+                                                Text("含收费").font(.caption2.weight(.semibold)).foregroundColor(AppTheme.warningText)
+                                                    .padding(.horizontal,6).padding(.vertical,2)
+                                                    .background(Capsule().fill(Color.orange.opacity(0.16)))
+                                            }
+                                            if !r.trafficSegments.isEmpty {
+                                                Text("实时路况").font(.caption2.weight(.semibold)).foregroundColor(ContentView.cyan)
+                                                    .padding(.horizontal,6).padding(.vertical,2)
+                                                    .background(Capsule().fill(ContentView.cyan.opacity(0.16)))
+                                            }
+                                        }
+                                        Text(r.routeName.isEmpty ? NaviBridge.distText(r.totalMeters) : "\(NaviBridge.distText(r.totalMeters)) · \(r.routeName)")
+                                            .font(.caption).foregroundColor(ContentView.sub).lineLimit(1).monospacedDigit()
+                                        if let adv = r.advisories.first, !adv.isEmpty {
+                                            HStack(spacing:4){
+                                                Image(systemName:"exclamationmark.triangle.fill").font(.caption2).foregroundColor(AppTheme.warningText)
+                                                Text(adv).font(.caption).foregroundColor(AppTheme.warningText).lineLimit(2)
+                                            }
+                                        }
+                                    }
+                                    Spacer(minLength:0)
+                                }
+                                .padding(.horizontal,14).padding(.vertical,10)
+                                .frame(maxWidth:.infinity,minHeight:64,alignment:.leading)
+                                .background(RoundedRectangle(cornerRadius:AppTheme.radiusControl,style:.continuous)
+                                    .fill(selected ? AppTheme.accentSoft : ContentView.card))
+                                .overlay(RoundedRectangle(cornerRadius:AppTheme.radiusControl,style:.continuous)
+                                    .stroke(selected ? AppTheme.accent : Color.clear,lineWidth:2))
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityElement(children:.combine)
+                            .accessibilityLabel("方案 \(i+1)，\(NaviBridge.durText(r.seconds))，\(NaviBridge.distText(r.totalMeters))\(selected ? "，已选中" : "")")
+                            .accessibilityAddTraits(selected ? [.isButton,.isSelected] : .isButton)
                         }
                         HStack(spacing: 12) {
                             GlassButton(title:"开始导航", icon: "location.fill", style: .prominent, tint: ContentView.pink, enabled: !model.busy){begin(route,false)}
                             GlassButton(title:"模拟导航", icon: "play.fill", style: .tinted, tint: AppTheme.accent, enabled: !model.busy){begin(route,true)}
                         }
                     }
-                    Text(mode == .motorcycle ? "路线由高德摩托车网页服务规划；登录或验证过期时按上方入口处理。" : "使用高德 iOS SDK 非机动车规划，路线不会交给驾车导航引擎。").font(.caption).foregroundColor(ContentView.sub)
+                    Text(settings.overseasNav
+                         ? "路线由\(settings.overseasProvider.label)规划；沿途红绿灯/限速/加油站来自 OpenStreetMap。"
+                         : (mode == .motorcycle ? "路线由高德摩托车网页服务规划；登录或验证过期时按上方入口处理。" : "使用高德 iOS SDK 非机动车规划，路线不会交给驾车导航引擎。"))
+                        .font(.caption).foregroundColor(ContentView.sub)
                 }.padding(16)
-            }            .background(ContentView.bg).navigationTitle("\(mode.rawValue)路线")
+            }            .background(ContentView.bg).navigationTitle(settings.overseasNav ? "海外路线" : "\(mode.rawValue)路线")
                 .toolbar{ToolbarItem(placement:.cancellationAction){Button("返回首页"){dismiss()}}}
         }.foregroundColor(AppTheme.text).tint(ContentView.pink)
         .sheet(isPresented:Binding(get:{pick != nil},set:{if !$0{pick=nil}})){
@@ -212,6 +293,10 @@ struct IndependentNavigationView: View {
     /// 跟车头向上；用户捏合/拖动后暂停，约 7 秒空闲自动恢复（类高德）
     @State private var follow=true
     @State private var resumeWork: DispatchWorkItem?
+    // 0.16.2.220（UI-13）：关键数字跟随动态字号缩放，不写死字号
+    @ScaledMetric(relativeTo: .largeTitle) private var turnFontSize: CGFloat = 40
+    @ScaledMetric(relativeTo: .title) private var speedFontSize: CGFloat = 32
+    @ScaledMetric(relativeTo: .largeTitle) private var arrowFontSize: CGFloat = 48
     private static let followIdleSeconds: TimeInterval = 7
     var body: some View {
         ZStack(alignment:.top){
@@ -242,93 +327,153 @@ struct IndependentNavigationView: View {
                 }.ignoresSafeArea()
             }
             VStack(spacing:12){
-                HStack(alignment:.center,spacing:18){
-                    Image(systemName:arrow).font(.system(size:48,weight:.bold)).foregroundColor(ContentView.pink).frame(width:58)
-                    VStack(alignment:.leading,spacing:6){
-                        Text(NaviBridge.distText(guide.turnMetres)).font(.system(size:30,weight:.heavy))
-                        Text(guide.instruction).font(.headline).lineLimit(2)
-                        if settings.overseasNav, !guide.currentRoad.isEmpty, !guide.instruction.contains(guide.currentRoad) {
-                            Text(guide.currentRoad).font(.subheadline.weight(.semibold)).foregroundColor(ContentView.cyan).lineLimit(1)
+                // 0.16.2.220（UI-6）：转向卡合并「之后」与加油站为卡内一行小字，
+                // 不再三条堆叠吃地图；箭头 48pt 与距离同基线，距离 40pt monospacedDigit
+                VStack(alignment:.leading,spacing:8){
+                    HStack(alignment:.center,spacing:16){
+                        Image(systemName:arrow)
+                            .font(.system(size:arrowFontSize,weight:.bold))
+                            .foregroundColor(ContentView.pink)
+                            .frame(width:58)
+                            .accessibilityHidden(true)
+                        VStack(alignment:.leading,spacing:4){
+                            Text(NaviBridge.distText(guide.turnMetres))
+                                .font(.system(size:turnFontSize,weight:.heavy))
+                                .monospacedDigit()
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                            Text(guide.instruction).font(.headline).lineLimit(2)
+                            if settings.overseasNav, !guide.currentRoad.isEmpty, !guide.instruction.contains(guide.currentRoad) {
+                                Text(guide.currentRoad).font(.subheadline.weight(.semibold)).foregroundColor(ContentView.cyan).lineLimit(1)
+                            }
                         }
-                        Text(guide.status).font(.caption).foregroundColor(ContentView.sub)
-                    };Spacer(minLength:0)
-                }.padding(18).liquidGlass(RoundedRectangle(cornerRadius: 24))
-                // 0.16.2.186：海外态「之后」下一转向预告条（Apple Maps 风格；国内态不显示）
-                if settings.overseasNav, !guide.nextInstruction.isEmpty, !guide.overview {
-                    HStack(spacing:8){
-                        Text("之后").font(.caption.weight(.semibold)).foregroundColor(AppTheme.text)
-                        Text("\(NaviBridge.distText(guide.nextTurnMetres))后 · \(guide.nextInstruction)").font(.caption)
-                            .foregroundColor(ContentView.sub).lineLimit(1)
                         Spacer(minLength:0)
-                    }.padding(.horizontal,14).padding(.vertical,8)
-                        .liquidGlass(RoundedRectangle(cornerRadius: 14))
+                    }
+                    // 状态行只在异常时显示（偏航/弱信号/重算），正常导航不占一行
+                    if guide.status.contains("偏离") || guide.status.contains("弱") || guide.status.contains("重算") || guide.status.contains("失败") {
+                        HStack(spacing:6){
+                            Image(systemName:"exclamationmark.triangle.fill").font(.caption).foregroundColor(AppTheme.warningText)
+                            Text(guide.status).font(.caption.weight(.semibold)).foregroundColor(AppTheme.warningText).lineLimit(1)
+                        }
+                    }
+                    if settings.overseasNav, !guide.overview,
+                       (!guide.nextInstruction.isEmpty || !osm.nextFuelText.isEmpty) {
+                        Divider()
+                        HStack(spacing:6){
+                            if !guide.nextInstruction.isEmpty {
+                                Text("之后 \(NaviBridge.distText(guide.nextTurnMetres)) · \(guide.nextInstruction)")
+                                    .font(.footnote).foregroundColor(ContentView.sub).lineLimit(1)
+                            }
+                            if !guide.nextInstruction.isEmpty && !osm.nextFuelText.isEmpty {
+                                Text("·").font(.footnote).foregroundColor(ContentView.sub)
+                            }
+                            if !osm.nextFuelText.isEmpty {
+                                Image(systemName:"fuelpump.fill").font(.caption).foregroundColor(ContentView.cyan)
+                                Text(osm.nextFuelText).font(.footnote).foregroundColor(AppTheme.text).lineLimit(1)
+                            }
+                            Spacer(minLength:0)
+                        }
+                        .accessibilityElement(children:.combine)
+                    }
                 }
-                if settings.overseasNav, !osm.nextFuelText.isEmpty, !guide.overview {
-                    HStack(spacing:6){
-                        Image(systemName: "fuelpump.fill").font(.caption2).foregroundColor(ContentView.cyan)
-                        Text(osm.nextFuelText).font(.caption).foregroundColor(AppTheme.text).lineLimit(1)
-                        Spacer(minLength:0)
-                    }.padding(.horizontal,14).padding(.vertical,7)
-                        .liquidGlass(RoundedRectangle(cornerRadius: 14))
-                }
+                .padding(18)
+                .liquidGlass(RoundedRectangle(cornerRadius: AppTheme.radiusHUD, style: .continuous))
+                .accessibilityElement(children:.combine)
+                .accessibilityLabel("\(NaviBridge.distText(guide.turnMetres))，\(guide.instruction)")
                 Spacer()
+                // 底部卡：速度 / 剩余 / ETA 一行三列 + 控制行（钮高 48，戴手套可按）
                 VStack(spacing:12){
-                    HStack{
-                        Text("\(guide.speed)").font(.system(size:32,weight:.bold))+Text(" km/h").font(.caption)
+                    HStack(alignment:.firstTextBaseline,spacing:12){
+                        VStack(alignment:.leading,spacing:1){
+                            Text("\(guide.speed)").font(.system(size:speedFontSize,weight:.bold)).monospacedDigit()
+                            Text("km/h").font(.caption).foregroundColor(ContentView.sub)
+                        }
                         Spacer()
-                        VStack(alignment:.trailing){Text("剩余 \(NaviBridge.distText(guide.remaining))").bold();Text("约 \(NaviBridge.durText(guide.remainingSeconds))").font(.caption)}
+                        VStack(alignment:.center,spacing:1){
+                            Text(NaviBridge.distText(guide.remaining)).font(.title3.weight(.bold)).monospacedDigit()
+                            Text("剩余").font(.caption).foregroundColor(ContentView.sub)
+                        }
+                        Spacer()
+                        VStack(alignment:.trailing,spacing:1){
+                            Text(NaviBridge.durText(guide.remainingSeconds)).font(.title3.weight(.bold)).monospacedDigit()
+                            if settings.overseasNav {
+                                let etaText: String = {
+                                    let fm = DateFormatter()
+                                    fm.dateFormat = "HH:mm"
+                                    return fm.string(from: Date().addingTimeInterval(TimeInterval(guide.remainingSeconds)))
+                                }()
+                                Text("预计 \(etaText) 到达").font(.caption).foregroundColor(ContentView.sub).monospacedDigit()
+                            } else {
+                                Text("预计用时").font(.caption).foregroundColor(ContentView.sub)
+                            }
+                        }
                     }
-                    if !metadata.status.isEmpty {Text(metadata.status).font(.caption2).foregroundColor(ContentView.sub)}
-                    // 0.16.2.186：海外态 ETA 行（到达时刻 + 数据源徽标）
-                    if settings.overseasNav {
-                        let etaText: String = {
-                            let fm = DateFormatter()
-                            fm.dateFormat = "HH:mm"
-                            return fm.string(from: Date().addingTimeInterval(TimeInterval(guide.remainingSeconds)))
-                        }()
-                        Text("预计 \(etaText) 到达 · 数据源 \(settings.overseasProvider == .google ? "Google" : "Apple")")
-                            .font(.caption2).foregroundColor(ContentView.sub)
-                    }
-                    HStack(spacing:10){
-                        GlassChip(title: guide.overview ? "回到跟随" : "看全程", icon: guide.overview ? "location.fill" : "map", tint: ContentView.cyan, foreground: ContentView.cyan, compact: true, frosted: true){
+                    .accessibilityElement(children:.combine)
+                    .accessibilityLabel("速度 \(guide.speed) 公里每小时，剩余 \(NaviBridge.distText(guide.remaining))，约 \(NaviBridge.durText(guide.remainingSeconds))")
+                    if !metadata.status.isEmpty {Text(metadata.status).font(.caption).foregroundColor(ContentView.sub)}
+                    HStack(spacing:12){
+                        navControlButton(title: guide.overview ? "回到跟随" : "看全程",
+                                         icon: guide.overview ? "location.fill" : "map") {
                             guide.overview.toggle()
                             if !guide.overview { resumeFollowNow() }
                         }
-                        Spacer()
-                        GlassChip(title: settings.voiceMuted ? "取消静音" : "静音", icon: settings.voiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", tint: settings.voiceMuted ? AppTheme.pink : nil, foreground: settings.voiceMuted ? AppTheme.pink : nil, compact: true, frosted: true){settings.voiceMuted.toggle();if settings.voiceMuted{Speech.shared.stopNow()}}
-                        Spacer()
-                        GlassChip(title: "返回设置", icon: "gearshape", compact: true, frosted: true){dismiss()}
+                        navControlButton(title: settings.voiceMuted ? "取消静音" : "静音",
+                                         icon: settings.voiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                         tinted: settings.voiceMuted) {
+                            settings.voiceMuted.toggle()
+                            if settings.voiceMuted { Speech.shared.stopNow() }
+                        }
+                        navControlButton(title: "返回设置", icon: "gearshape") { dismiss() }
                     }
                     if guide.simulation {
-                        HStack(spacing:10){
-                            GlassChip(title: guide.paused ? "继续" : "暂停", icon: guide.paused ? "play.fill" : "pause.fill", tint: AppTheme.pink, foreground: AppTheme.pink, compact: true, frosted: true){guide.paused.toggle()}
-                            Spacer()
-                            GlassChip(title: "\(guide.speed) km/h", icon: "speedometer", compact: true, frosted: true){guide.speed=guide.speed==60 ? 120 : guide.speed==120 ? 180 : 60}
+                        HStack(spacing:12){
+                            navControlButton(title: guide.paused ? "继续" : "暂停",
+                                             icon: guide.paused ? "play.fill" : "pause.fill", tinted: true) {
+                                guide.paused.toggle()
+                            }
+                            navControlButton(title: "\(guide.speed) km/h", icon: "speedometer") {
+                                guide.speed = guide.speed == 60 ? 120 : guide.speed == 120 ? 180 : 60
+                            }
                         }
                     }
-                    // 半透明退出条（与 NaviScreen 长按退出同材质思路）
                     Button{confirmExit=true} label:{
                         Label("结束导航", systemImage: "stop.fill")
                             .font(.headline)
                             .foregroundColor(AppTheme.red)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 46)
+                            .frame(height: 48)
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .background(Color.clear.liquidGlass(Capsule(), tint: AppTheme.red.opacity(0.12), interactive: true))
-                }.padding(18).liquidGlass(RoundedRectangle(cornerRadius: 24))
+                    .accessibilityLabel("结束导航")
+                }.padding(18).liquidGlass(RoundedRectangle(cornerRadius: AppTheme.radiusHUD, style: .continuous))
             }.padding(16)
             if guide.arrived {
                 VStack(spacing:18){
                     Text("已到达目的地").font(.title.bold()).foregroundColor(AppTheme.text)
                     GlassChip(title: "返回首页", icon: "house.fill", tint: ContentView.pink, foreground: ContentView.pink, frosted: true){guide.arrived=false;dismiss()}
                 }
-                .padding(30).liquidGlass(RoundedRectangle(cornerRadius: 24)).frame(maxHeight:.infinity)
+                .padding(30).liquidGlass(RoundedRectangle(cornerRadius: AppTheme.radiusHUD, style: .continuous)).frame(maxHeight:.infinity)
             }
         }.foregroundColor(AppTheme.text).tint(ContentView.pink)
         .alert("结束导航？",isPresented:$confirmExit){Button("结束",role:.destructive){guide.stop();guide.arrived=false;dismiss()};Button("继续导航",role:.cancel){}}
         .onDisappear { resumeWork?.cancel(); resumeWork = nil }
+    }
+    /// 导航页控制钮（UI-6/7）：高 48pt，整钮可点，戴手套可按
+    private func navControlButton(title: String, icon: String, tinted: Bool = false,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(tinted ? AppTheme.pink : AppTheme.text)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .background(Color.clear.liquidGlass(Capsule(), tint: tinted ? AppTheme.pink.opacity(0.16) : nil, interactive: true))
+        .accessibilityLabel(title)
     }
     private func userBrokeFollow() {
         guard !guide.overview else { return }

@@ -187,6 +187,7 @@ final class WebMotorSession: ObservableObject {
     private var routeTolerance = 25.0
     private var roadSent = "", footerSent = ""
     private var lastBleSpeed = "", lastBleTurn = "", lastBleTrip = "", lastBleWeak = "", lastBleTraffic = ""
+    private var weakSentAt = 0.0   // 0.16.2.220（M10）：#x,1 去重，弱信号时不再每秒发
     private var lastMapFeedAt: TimeInterval = 0
     private var startedAt = Date(), tripMeters = 0.0, tripMax = 0, previousFix: CLLocation?
     private var viaProgress: [Double] = [], nextVia = 0, lastFix: Date?
@@ -229,7 +230,8 @@ final class WebMotorSession: ObservableObject {
             WebRouteMetadata.shared.load(route)
         }
         let sessionToken=token
-        watchdog=Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in
+        // 0.16.2.220（L4）：.common mode，滚动/拖动地图时 watchdog 不暂停
+        watchdog=Timer(timeInterval:1,repeats:true) { [weak self] _ in
             guard let self=self,self.running,self.token==sessionToken,!self.simulation else { return }
             if let id=self.reroutePolicy.expired(now:ProcessInfo.processInfo.systemUptime) {
                 self.rerouteTask?.cancel()
@@ -243,15 +245,28 @@ final class WebMotorSession: ObservableObject {
                     WebRouteMetadata.shared.push(route:route,progress:self.progress,fresh:false,speed:0)
                 }
                 if Date().timeIntervalSince(self.lastFix ?? self.startedAt)>10 {
-                    self.status="GPS 信号弱，等待新定位";BleLink.shared.send("#x,1")
+                    self.status="GPS 信号弱，等待新定位"
+                    // 0.16.2.220（M10）：#x,1 只在状态变化/每 10s 补发一次，
+                    // 不再每秒与地图 bulk 抢带宽
+                    let nowU = ProcessInfo.processInfo.systemUptime
+                    if self.lastBleWeak != "#x,1" || nowU - self.weakSentAt >= 10 {
+                        self.lastBleWeak = "#x,1"; self.weakSentAt = nowU
+                        BleLink.shared.send("#x,1")
+                    }
+                    // 0.16.2.220（M3 同类）：弱定位持续时车速归零，不冻结在最后值
+                    if self.speed != 0 {
+                        self.speed = 0
+                        if self.lastBleSpeed != "#v,0" { self.lastBleSpeed = "#v,0"; BleLink.shared.send("#v,0") }
+                    }
                 }
             }
         }
+        if let watchdog { RunLoop.main.add(watchdog, forMode: .common) }
         // 轨迹 Tab：模拟导航不写入行程（含网页非机动车/摩托车模拟）
         RideRecorder.shared.setRecordingEnabled(!simulate)
         if simulate {
             let generation = token
-            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 guard let self = self, self.running, self.token == generation else { return }
                 let now=ProcessInfo.processInfo.systemUptime
                 let dt=min(2,max(0,self.simulationTick.map{now-$0} ?? 0.25));self.simulationTick=now
@@ -261,10 +276,15 @@ final class WebMotorSession: ObservableObject {
                 if let match=self.tracker?.update(p,accuracy:3,now:ProcessInfo.processInfo.systemUptime) {self.confirmedArrival=match.arrived}
                 self.render(p, off: 0)
             }
+            if let timer { RunLoop.main.add(timer, forMode: .common) }
         } else { RideRecorder.shared.start("网页路线导航"); LocationService.shared.setPrecise(true) }
         render(route.points[0], off: 0)
     }
     func stop(sendCancel:Bool=true) {
+        // 0.16.2.220（审核 M10）：没在跑就直接返回。旧版无条件清屏蔽/熄屏：
+        // start 内部先 stop、高德导航中误调 stop 会清掉其他会话状态、
+        // 让正在导航的手机熄屏（isIdleTimerDisabled=false）。
+        guard running else { return }
         // ui.5：会话结束丢弃导航瞬时帧，避免重连/队列尾帧把圆屏拉回「剩余 0」导航页。
         // 到达分支在 stop() 之后才发 #O 与 A,0，顺序正确。
         BleLink.shared.dropNavigationTransient()
@@ -284,19 +304,38 @@ final class WebMotorSession: ObservableObject {
         return MotorPoint(lat: a.lat+(b.lat-a.lat)*ratio,lng: a.lng+(b.lng-a.lng)*ratio)
     }
     func onFix(_ l: CLLocation) {
-        guard running, !simulation, l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 60, abs(l.timestamp.timeIntervalSinceNow) < 15,
-              lastFix == nil || l.timestamp > lastFix! else { return }
+        guard running, !simulation else { return }
+        // 0.16.2.220（审核 H5）：精度超门槛/过期帧不再整帧静默吞掉——
+        // 至少让 watchdog 知道「有帧但弱」，状态文案说清，不误报无 GPS。
+        guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 60, abs(l.timestamp.timeIntervalSinceNow) < 15,
+              lastFix == nil || l.timestamp > lastFix! else {
+            if !rerouting { status = "GPS 信号弱（精度 \(Int(max(0, l.horizontalAccuracy))) 米），等待更好定位" }
+            return
+        }
         let g = MapGeo.wgsToGcj(l.coordinate.latitude,l.coordinate.longitude),point=MotorPoint(lat:g.lat,lng:g.lng)
         guard let match=tracker?.update(point,accuracy:l.horizontalAccuracy,now:ProcessInfo.processInfo.systemUptime) else{return}
         lastFix = l.timestamp;confirmedArrival=match.arrived
         if let previous = previousFix { let d = l.distance(from: previous); if d < 300 { tripMeters += d } }
-        let measuredSpeed=l.speed.isFinite ? min(250,max(0,l.speed*3.6)) : 0
+        // 0.16.2.220（审核 H5）：多普勒无效（l.speed=-1，真机常见）时用
+        // LocationService 位移推速兜底，海外车速不再恒 0（.219 在高德链路
+        // 修掉的问题，海外链路原样存在）。推速也无样本时才归零。
+        let measuredSpeed: Double
+        if LocationService.hasValidDopplerSpeed(l) {
+            measuredSpeed = min(250, max(0, l.speed * 3.6))
+        } else if LocationService.shared.derivedSpeedKmh >= 0,
+                  Date().timeIntervalSince(LocationService.shared.derivedSpeedAt) < 6 {
+            measuredSpeed = Double(min(200, LocationService.shared.derivedSpeedKmh))
+        } else {
+            measuredSpeed = 0
+        }
         previousFix = l; tripMax = max(tripMax,Int(measuredSpeed))
         speed = Int(measuredSpeed)
         if l.course>=0,l.speed>0.3 {realHeading=l.course}
         let now = ProcessInfo.processInfo.systemUptime
         routeTolerance = MotorReroutePolicy.threshold(accuracy: l.horizontalAccuracy)
-        if match.offset <= routeTolerance { progress = max(progress, match.progress) }
+        // 0.16.2.220（M8）：tracker 已做小幅回退确认，这里直接采信其 progress，
+        // 不再 max() 只进不退（GPS 前跳后剩余距离永久偏小）。
+        if match.offset <= routeTolerance { progress = match.progress }
         let shouldReplan = reroutePolicy.observe(offset: match.offset, accuracy: l.horizontalAccuracy, now: now)
         if !rerouting {
             status=match.offset>routeTolerance ? "已偏离路线 · 距路线 \(Int(match.offset)) 米" : "\(route?.request.bicycle == true ? "非机动车" : "摩托车")导航 · 定位精度 \(Int(l.horizontalAccuracy)) 米"
@@ -311,7 +350,10 @@ final class WebMotorSession: ObservableObject {
         if shouldReplan, !rerouting { replan(point) }
     }
     private func replan(_ point: MotorPoint) {
-        guard running, !simulation, let route = route,
+        // 0.16.2.220（H4）：旧重算请求未结束禁止新一轮并发（watchdog 超时后
+        // rerouting 已复位但底层请求可能还在收尾，靠 rerouteTask 是否存在把关；
+        // finishReroute/超时路径都会清掉它）。
+        guard running, !simulation, let route = route, rerouteTask == nil,
               let requestID = reroutePolicy.begin(now: ProcessInfo.processInfo.systemUptime) else { return }
         let generation = token
         replanStartedAt = ProcessInfo.processInfo.systemUptime
@@ -320,6 +362,7 @@ final class WebMotorSession: ObservableObject {
         WebRouteMetadata.shared.stop(); OverseasOsmMetadata.shared.stop(); metadataSuspended = true; BleLink.shared.send("#y,1")
         var request = route.request; request.start = point; request.vias = Array(request.vias.dropFirst(nextVia))
         rerouteTask = Task { @MainActor [weak self] in
+            defer { if self?.token == generation { self?.rerouteTask = nil } }
             guard let self = self, self.running, self.token == generation, self.reroutePolicy.pending == requestID, !Task.isCancelled else { return }
             do {
                 let routes = try await MotorRoutes.load(request)
@@ -339,7 +382,10 @@ final class WebMotorSession: ObservableObject {
                 self.finishReroute(requestID, success: true)
             } catch {
                 if self.token == generation, self.reroutePolicy.pending == requestID {
-                    self.status = "重算失败，保留原路线：\(error.localizedDescription)"
+                    // 取消（watchdog 超时/会话结束）不报「重算失败」吓用户
+                    if !(error is CancellationError) {
+                        self.status = "重算失败，保留原路线：\(error.localizedDescription)"
+                    }
                     self.finishReroute(requestID, success: false)
                 }
             }
@@ -348,7 +394,9 @@ final class WebMotorSession: ObservableObject {
     private func finishReroute(_ id: UUID, success: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         guard reroutePolicy.finish(id, now: now, success: success) else { return }
-        rerouting = false; rerouteTask = nil; BleLink.shared.send("#y,0")
+        rerouting = false; BleLink.shared.send("#y,0")
+        // 0.16.2.220（H4）：不在这里清 rerouteTask——watchdog 超时取消后底层
+        // 请求可能还在收尾，Task 自己结束时才清，期间 replan 不并发新请求。
     }
     private func nearestAlong(_ p: MotorPoint) -> Double {
         guard let route = route else { return 0 }
@@ -359,6 +407,7 @@ final class WebMotorSession: ObservableObject {
         guard running, let route = route else { return }
         position = p
         while stepIndex < route.steps.count-1 && progress+2 >= cum[route.steps[stepIndex].end] { stepIndex += 1 }
+        while stepIndex > 0 && progress+2 < cum[route.steps[stepIndex-1].end] { stepIndex -= 1 }   // 0.16.2.220（M8）：progress 回退时 step 同步退
         let step = route.steps[stepIndex]
         let fraction=min(1,max(0,(cum[step.end]-progress)/max(0.001,cum[step.end]-cum[min(step.start,step.end)])))
         let distance=step.distance>0 ? Int((Double(step.distance)*fraction).rounded()) : max(0,Int(cum[step.end]-progress))
@@ -392,9 +441,12 @@ final class WebMotorSession: ObservableObject {
         // 0.16.2.214：Google Routes v2 实时路况分段 → 圆屏 #u 绿/黄/红拥堵彩线
         if overseas {
             var tm = "#u"
+            // 0.16.2.220（M2）：按 BLE 实际可写长度截断（优先保留前方路段，
+            // trafficSegments 本就按沿程升序），不再写死 480 字符超 MTU 被截断丢弃
+            let uCap = max(60, min(480, BleLink.shared.maxWrite - 8))
             for sg in route.trafficSegments {
                 let part = ",\(sg.startM),\(sg.endM),\(sg.status)"
-                if tm.count + part.count > 480 { break }
+                if tm.utf8.count + part.utf8.count > uCap { break }
                 tm += part
             }
             if tm != lastBleTraffic { lastBleTraffic = tm; BleLink.shared.send(tm) }

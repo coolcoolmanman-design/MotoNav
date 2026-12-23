@@ -46,6 +46,11 @@ import Foundation
 //   iOS v0.7.1 Bundle ID 从示例用的 com.example.motonav 换成 com.example.motonav（分享扩展 com.example.motonav.share）。
 //             手机上会变成一个新 App：设置、Key、最近去过都要重新来；高德 key 要绑新的 Bundle ID
 //   iOS v0.7.2 搜索失败时把高德的错误代码翻译成大白话：key 和 Bundle ID 对不上（1008/1009）、key 无效、次数用完、没权限
+//   iOS 0.16.2.220 审核修复（2026-12-23 报告）：海外转向错位一段、边界框误判国家、
+//             Apple 源途经点逐段拼接、偏航重算超时按 provider 放宽、海外车速位移兜底、
+//             海外规划/搜索代际保护、腾讯读秒代际校验、OSM 沿线分段增量查询；
+//             海外 UI 与国内卡拉齐（hero/数据源 chip/起终点容器/开关列表行/方案选中态/
+//             导航页合并/触控 44/对比度/圆角三档/空状态/深色/无障碍）。
 // 显示用版本号（首页脚注、关于页、统计上报）：直接取 Info.plist 的 CFBundleShortVersionString，
 // 它由工程 MARKETING_VERSION 写入，而 MARKETING_VERSION 必须与根目录 RELEASE_VERSION 一致（CI 会校验）。
 // 0.16.2.26 那次就是这里手写常量没跟着改，包内是 0.16.2.26、首页/关于页还停在 0.16.2.25 —— 改成就地读取，以后不会再漏。
