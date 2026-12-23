@@ -60,3 +60,14 @@ jobs:
           name: optionb-firmware-musicA211
           path: /tmp/optb_dist/*
           retention-days: 14
+
+      - name: Upload assets to musicA.211 draft release
+        if: github.ref == 'refs/heads/fix/review-20261223-firmware'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release upload fw-dualmode-musicA.211 \
+            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.211.bin \
+            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.211.tar.gz \
+            --clobber
