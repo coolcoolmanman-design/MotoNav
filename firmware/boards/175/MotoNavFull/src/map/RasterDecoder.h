@@ -25,6 +25,9 @@ int8_t viceNX[64], viceNY[64];
 int32_t viceOffsets[2][32];
 uint16_t viceCoverage[9][257];
 bool rasterViceFine = false;
+bool rasterLegacyOk = false;   // parseRasterLegacy 本次是否成功提交（失败保留旧图时 rasterValid 仍为 true）
+static bool viceDecodedNew = false;      // 本包 Vice 几何已解码并换入 rasterBuf
+static bool viceBufferClobbered = false; // 原地解码失败已覆盖旧缓冲，旧图不可恢复
 uint8_t viceBaseShift = 13;
 uint8_t rasterViceVersion = 0;
 const uint16_t *vicePatchData = nullptr;
@@ -71,53 +74,81 @@ static inline uint8_t viceCoverageAngle(float nx, float ny) {
 }
 
 
+// 审核 #13：先申请新缓冲并完整解码/校验，成功才释放正在显示的旧缓冲并换上；
+// 申请或解码失败保留旧地图（调用方随后走 4 位旧格式解同一包，仍失败也不动旧图）。
+// 仅当新缓冲申请不到且旧缓冲尺寸恰好够时才原地解码（旧 Vice 图会被覆盖，
+// 但同包的 4 位回退仍可生成可用底图）。
 void parseViceGeometry(const uint8_t *p, uint32_t len, uint32_t pos, int bw, int bh) {
-  rasterViceValid = false;
-  vicePatchCount = 0; vicePatchData = nullptr;
-  if (pos <= len && len - pos >= 8 && p[pos] == 'V' && p[pos + 1] == 'C' && p[pos + 2] == 'E' &&
-      p[pos + 3] >= 1 && p[pos + 3] <= 3) {
-    uint8_t version = p[pos + 3];
-    uint32_t packed = (uint32_t)rd32(p + pos + 4);
-    uint32_t header = version == 3 ? 12 : 8;
-    if (len - pos < header) return;
-    uint16_t patchCount = version == 3 ? rdu16(p + pos + 8) : 0;
-    if (patchCount > 2047 || (version == 3 && rdu16(p + pos + 10) != 0)) return;
-    size_t cellsBytes = (size_t)bw * bh * 512;
-    size_t needed = cellsBytes + (size_t)patchCount * 8;
-    if (packed == len - pos - header && needed <= RASTER_BUF_BYTES * 4 + 2047 * 8) {
-      if (rasterAllocatedBytes != needed) {
-        free(rasterBuf);
-        rasterBuf = (uint8_t *)ps_malloc(needed);
-        rasterAllocatedBytes = rasterBuf ? needed : 0;
-      }
-      rasterVice = (uint16_t *)rasterBuf;
-      if (!viceInflater) viceInflater = motonavSharedInflater();   // musicA.114 共享解压器
-      if (rasterVice && rasterAllocatedBytes == needed && viceInflater) {
-        tinfl_init(viceInflater);
-        size_t inBytes = packed, outBytes = needed;
-        tinfl_status result = tinfl_decompress(viceInflater, p + pos + header, &inBytes,
-            (uint8_t *)rasterVice, (uint8_t *)rasterVice, &outBytes,
-            TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-        rasterViceValid = result == TINFL_STATUS_DONE && inBytes == packed && outBytes == needed;
-        const uint16_t *vertices = (const uint16_t *)(rasterBuf + cellsBytes);
-        if (rasterViceValid) {
-          for (uint32_t i = 0; i < (uint32_t)patchCount * 4; i++) {
-            uint16_t v = vertices[i];
-            if ((v & 15) + ((v >> 4) & 15) + ((v >> 8) & 15) + (v >> 12) != 15) {
-              rasterViceValid = false; break;
-            }
-          }
-        }
-        if (rasterViceValid) {
-          rasterViceVersion = version;
-          rasterViceFine = version >= 2;
-          viceBaseShift = rasterViceFine ? 14 : 13;
-          vicePatchCount = patchCount; vicePatchData = patchCount ? vertices : nullptr;
-        }
-      }
+  viceDecodedNew = false; viceBufferClobbered = false;
+  if (pos > len || len - pos < 8 || p[pos] != 'V' || p[pos + 1] != 'C' || p[pos + 2] != 'E' ||
+      p[pos + 3] < 1 || p[pos + 3] > 3) {
+    rasterViceValid = false;
+    vicePatchCount = 0; vicePatchData = nullptr; rasterVice = nullptr;
+    return;
+  }
+  uint8_t version = p[pos + 3];
+  uint32_t packed = (uint32_t)rd32(p + pos + 4);
+  uint32_t header = version == 3 ? 12 : 8;
+  uint16_t patchCount = 0;
+  bool headerOk = len - pos >= header;
+  if (headerOk && version == 3) {
+    patchCount = rdu16(p + pos + 8);
+    if (patchCount > 2047 || rdu16(p + pos + 10) != 0) headerOk = false;
+  }
+  size_t cellsBytes = (size_t)bw * bh * 512;
+  size_t needed = cellsBytes + (size_t)patchCount * 8;
+  if (!headerOk || packed != len - pos - header || needed > RASTER_BUF_BYTES * 4 + 2047 * 8) {
+    rasterViceValid = false;
+    vicePatchCount = 0; vicePatchData = nullptr; rasterVice = nullptr;
+    return;
+  }
+  if (!viceInflater) viceInflater = motonavSharedInflater();   // musicA.114 共享解压器
+  if (!viceInflater) {
+    rasterViceValid = false;
+    vicePatchCount = 0; vicePatchData = nullptr; rasterVice = nullptr;
+    return;
+  }
+  uint8_t *newBuf = (uint8_t *)ps_malloc(needed);
+  bool inPlace = false;
+  if (!newBuf && rasterBuf && rasterAllocatedBytes == needed) { newBuf = rasterBuf; inPlace = true; }
+  if (!newBuf) {                       // 申请不到：旧地图原样保留，调用方走 4 位回退
+    rasterViceValid = false;
+    vicePatchCount = 0; vicePatchData = nullptr; rasterVice = nullptr;
+    return;
+  }
+  tinfl_init(viceInflater);
+  size_t inBytes = packed, outBytes = needed;
+  tinfl_status result = tinfl_decompress(viceInflater, p + pos + header, &inBytes,
+      newBuf, newBuf, &outBytes,
+      TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+  bool ok = result == TINFL_STATUS_DONE && inBytes == packed && outBytes == needed;
+  const uint16_t *vertices = (const uint16_t *)(newBuf + cellsBytes);
+  if (ok) {
+    for (uint32_t i = 0; i < (uint32_t)patchCount * 4; i++) {
+      uint16_t v = vertices[i];
+      if ((v & 15) + ((v >> 4) & 15) + ((v >> 8) & 15) + (v >> 12) != 15) { ok = false; break; }
     }
   }
-  if (!rasterViceValid) rasterVice = nullptr;
+  if (!ok) {
+    if (!inPlace) free(newBuf);        // 旧缓冲未动，旧地图继续显示
+    else { rasterValid = false; viceBufferClobbered = true; }  // 原地解码已覆盖旧图，靠调用方 4 位回退重建
+    rasterViceValid = false;
+    vicePatchCount = 0; vicePatchData = nullptr; rasterVice = nullptr;
+    return;
+  }
+  if (!inPlace) {                      // 新图确认可用后才释放旧缓冲
+    free(rasterBuf);
+    rasterBuf = newBuf;
+    rasterAllocatedBytes = needed;
+  }
+  rasterVice = (uint16_t *)rasterBuf;
+  rasterViceValid = true;
+  viceDecodedNew = true;
+  rasterViceVersion = version;
+  rasterViceFine = version >= 2;
+  viceBaseShift = rasterViceFine ? 14 : 13;
+  vicePatchCount = patchCount;
+  vicePatchData = patchCount ? (const uint16_t *)(rasterBuf + cellsBytes) : nullptr;
 }
 
 void prepareVicePalette(const uint16_t *pal) {
@@ -135,8 +166,8 @@ void prepareVicePalette(const uint16_t *pal) {
 }
 
 void parseRasterLegacy(const uint8_t *p, uint32_t len) {
-  rasterValid = false;
-  rasterViceValid = false;
+  // 审核 #13：校验/申请全部通过、真正覆盖缓冲前不清有效标志，坏包/申请失败保留旧地图。
+  rasterLegacyOk = false;
   if (len < 16) return;
   int frame = rdu16(p);
   int32_t x0 = rd32(p + 2), y0 = rd32(p + 6);
@@ -164,16 +195,40 @@ void parseRasterLegacy(const uint8_t *p, uint32_t len) {
     i += run;
   }
   if (i != n) return;
+  // 保存旧 Vice 状态：新包 Vice 与 4 位回退都失败且旧缓冲未被动过时恢复旧图。
+  const bool oldViceValid = rasterViceValid;
+  uint16_t *oldVice = rasterVice;
+  const uint16_t *oldPatchData = vicePatchData;
+  const uint16_t oldPatchCount = vicePatchCount;
+  const uint8_t oldViceVersion = rasterViceVersion;
+  const bool oldViceFine = rasterViceFine;
+  const uint8_t oldViceShift = viceBaseShift;
+  viceDecodedNew = false; viceBufferClobbered = false;
   if (!hasPal) parseViceGeometry(p, len, pos, bw, bh);
-  if (!rasterViceValid) {
+  if (!viceDecodedNew) {
     // 不带扩展的地图、卫星图或扩展解码失败，回到原来的 4 位格式。
+    // 审核 #13：先申请成功再释放旧缓冲；申请不到但旧缓冲够大则复用，
+    // 旧缓冲太小则放弃本包并恢复旧图状态，不先 free 正在显示的缓冲。
     if (!rasterBuf || rasterAllocatedBytes != RASTER_BUF_BYTES) {
-      free(rasterBuf);
-      rasterBuf = (uint8_t *)ps_malloc(RASTER_BUF_BYTES);
-      rasterAllocatedBytes = rasterBuf ? RASTER_BUF_BYTES : 0;
+      uint8_t *newBuf = (uint8_t *)ps_malloc(RASTER_BUF_BYTES);
+      if (newBuf) {
+        free(rasterBuf);
+        rasterBuf = newBuf;
+        rasterAllocatedBytes = RASTER_BUF_BYTES;
+      } else if (!rasterBuf || rasterAllocatedBytes < RASTER_BUF_BYTES) {
+        if (!viceBufferClobbered) {
+          rasterViceValid = oldViceValid; rasterVice = oldVice;
+          vicePatchData = oldPatchData; vicePatchCount = oldPatchCount;
+          rasterViceVersion = oldViceVersion; rasterViceFine = oldViceFine;
+          viceBaseShift = oldViceShift;
+        }
+        return;
+      }
     }
+    rasterValid = false;               // 即将覆盖缓冲，先清标志防半成品被画
+    rasterViceValid = false;
+    vicePatchCount = 0; vicePatchData = nullptr;
     rasterVice = nullptr;
-    if (!rasterBuf) return;
     memset(rasterBuf, 0, legacyBytes);
     pos = dataStart; i = 0;
     int x = 0, y = 0;
@@ -199,6 +254,7 @@ void parseRasterLegacy(const uint8_t *p, uint32_t len) {
   rasHasPal = hasPal;
   if (hasPal) memcpy(rasPal, palNew, sizeof(rasPal));
   rasterValid = true;
+  rasterLegacyOk = true;
   rasterAt = millis();
   rasInstallCnt++;                       // musicA.210：原地解码（无双缓冲）也计数，RAST ins 不再恒为 0
 }
@@ -272,13 +328,13 @@ bool parseRaster(const uint8_t *p, uint32_t len) {
     if (len-next.dataEnd<8 || p[next.dataEnd]!='V' || p[next.dataEnd+1]!='C' || p[next.dataEnd+2]!='E') return false;
     rasterBackValid=false;
     parseRasterLegacy(p,len);
-    return rasterValid;
+    return rasterLegacyOk;   // 失败保留旧图时 rasterValid 仍 true，不能据此 ACK
   }
   if (!rasterBackBuf) rasterBackBuf=(uint8_t *)ps_malloc(RASTER_BUF_BYTES);
   if (!rasterBackBuf) {
     rasterBackValid=false;
     parseRasterLegacy(p,len);
-    return rasterValid;
+    return rasterLegacyOk;   // 失败保留旧图时 rasterValid 仍 true，不能据此 ACK
   }
   RasterHeader old=currentRasterHeader();
   const bool keep=canKeepRaster(old,next);
@@ -506,12 +562,21 @@ void parseBadge(const uint8_t *p, uint32_t len) {
   if (!badgeSlots[slot]) badgeSlots[slot] = (uint16_t *)ps_malloc((size_t)BADGE_PX * BADGE_PX * 2);
   if (!badgeInflater) badgeInflater = motonavSharedInflater();   // musicA.114 共享解压器
   if (!badgeSlots[slot] || !badgeInflater) return;
+  // 审核 #6：先解备用缓冲，全部成功才提交，失败保留旧图；备用申请不到时
+  // 覆盖前先清有效标志，失败至少不显示新旧拼接图。
+  uint16_t *scratch = (uint16_t *)ps_malloc(need);
+  uint16_t *dst = scratch ? scratch : badgeSlots[slot];
+  if (!scratch) { badgeSlotOk[slot] = false; badgeRecomputeCount(count); }
   tinfl_init(badgeInflater);
   size_t inBytes = len - (uint32_t)hdr, outBytes = need;
   tinfl_status st = tinfl_decompress(badgeInflater, p + hdr, &inBytes,
-      (uint8_t *)badgeSlots[slot], (uint8_t *)badgeSlots[slot], &outBytes,
+      (uint8_t *)dst, (uint8_t *)dst, &outBytes,
       TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-  if (st != TINFL_STATUS_DONE || inBytes != len - (uint32_t)hdr || outBytes != need) return;
+  if (st != TINFL_STATUS_DONE || inBytes != len - (uint32_t)hdr || outBytes != need) {
+    if (scratch) free(scratch);
+    return;
+  }
+  if (scratch) { memcpy(badgeSlots[slot], scratch, need); free(scratch); }
   badgeSlotW[slot] = w; badgeSlotH[slot] = h; badgeSlotOk[slot] = true;
   if (ver == 1) badgeIndex = 0;
   else if (badgeCount == 0) badgeIndex = slot;
@@ -541,16 +606,24 @@ void parseBg(const uint8_t *p, uint32_t len) {
   static tinfl_decompressor *bgInflater = nullptr;
   if (!bgInflater) bgInflater = motonavSharedInflater();   // musicA.114 共享解压器
   if (!bgCustom || !bgInflater) return;
+  // 审核 #6：先解备用缓冲，全部成功才提交，失败保留旧壁纸；备用申请不到时
+  // 覆盖前先清有效标志，失败至少不显示新旧拼接图。
+  uint16_t *scratch = (uint16_t *)ps_malloc(need);
+  uint16_t *dst = scratch ? scratch : bgCustom;
+  if (!scratch) bgCustomOn = false;
   tinfl_init(bgInflater);
   size_t inBytes = len - (uint32_t)BGR_HDR, outBytes = need;
   tinfl_status st = tinfl_decompress(bgInflater, p + BGR_HDR, &inBytes,
-      (uint8_t *)bgCustom, (uint8_t *)bgCustom, &outBytes,
+      (uint8_t *)dst, (uint8_t *)dst, &outBytes,
       TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
   // musicA.18 修复：App zlibForFirmware 末尾手动补 4 字节 adler32，tinfl 不消费尾巴，
   // 因此允许恰好剩 4 字节（旧条件 inBytes == 全长 恒不成立 → 背景永远被丢弃）。
-  if (st != TINFL_STATUS_DONE || outBytes != need) return;
   uint32_t left = (uint32_t)(len - (uint32_t)BGR_HDR - inBytes);
-  if (left != 0 && left != 4) return;                      // 0=无 adler；4=App 的 zlib 尾
+  if (st != TINFL_STATUS_DONE || outBytes != need || (left != 0 && left != 4)) {
+    if (scratch) free(scratch);
+    return;                                                // left: 0=无 adler；4=App 的 zlib 尾
+  }
+  if (scratch) { memcpy(bgCustom, scratch, need); free(scratch); }
   bgCustomOn = true;
   invalidateInfographCache();   // FO-209：新 type8（含 Infograph BASE）使色轨缓存失效
   bgFlashCached = true;
@@ -625,8 +698,12 @@ void parseCsp(const uint8_t *p, uint32_t len) {
 
 // ===== FO-225b / musicA.75：封面流队列 bulk type 12 =====
 // 'C''F''Q' ver=1 count + count×{ slot(u8), zlen(u16 LE), zlib(RGB565 LE 64²) }
-// 允许只发 1~2 个 slot（切歌后增量刷新，省 BLE）；解压失败也回 ACK，App 侧重发兜底。
+// 允许只发 1~2 个 slot（切歌后增量刷新，省 BLE）。
+// 审核 #12：先完整校验全部条目、逐槽解备用缓冲，全部成功才原子提交；
+// 任一槽失败不改任何显示状态，cfqLastOk=false，BulkReceiver 据此回 NACK 不 ACK。
+bool cfqLastOk = false;
 void parseCoverQueue(const uint8_t *p, uint32_t len) {
+  cfqLastOk = false;
   if (len < CFQ_HDR || p[0] != 'C' || p[1] != 'F' || p[2] != 'Q' || p[3] != 1) {
     Serial.printf("[CFQ] bad header len=%u\n", (unsigned)len);
     return;
@@ -636,14 +713,17 @@ void parseCoverQueue(const uint8_t *p, uint32_t len) {
   if (count < 1 || count > CFQ_SLOTS) return;
   // FO-225g：手机自动切歌（#CFN 已起前进吸附）时解进 cfPending 缓冲、保持现状继续滑动；
   // 普通队列（含手动切歌后手机重发）解进 cfCovers 并做硬归位（原有行为）。
-  bool autoMode = cfAdvanceAuto && cfSnap;
+  // 审核 #11：autoMode 必须仍在样式 7，离开样式后残留的吸附状态不得再缓冲/提交。
+  bool autoMode = cfAdvanceAuto && cfSnap && musicStyle == 7;
   uint16_t **dstCov = autoMode ? cfPending : cfCovers;
   bool *dstOk = autoMode ? cfPendingSlotOk : cfSlotOk;
   static tinfl_decompressor *cfqInflater = nullptr;
   if (!cfqInflater) cfqInflater = motonavSharedInflater();   // musicA.114 共享解压器
   if (!cfqInflater) return;
+  // 第一遍：完整校验条目边界与槽位，不动任何显示状态。
+  struct CfqEntry { int slot; uint32_t off; uint32_t zlen; bool skip; };
+  CfqEntry entries[CFQ_SLOTS];
   uint32_t off = CFQ_HDR;
-  bool changed = false;
   for (int i = 0; i < count; i++) {
     if (off + CFQ_ENTRY > len) { Serial.printf("[CFQ] short entry i=%d\n", i); return; }
     int slot = (int)p[off];
@@ -660,29 +740,52 @@ void parseCoverQueue(const uint8_t *p, uint32_t len) {
     // musicA.210：只有封面流（样式 7）用 slot 0/2 的「上一首/下一张」；其它样式只用 slot 1 的当前封。
     // 每张 64×64 RGB565 = 8 KB，三张 24 KB；PSRAM 只剩 ~11 KB 时会把 M04 帧解码的余量吃光。
     // 切回样式 7 时手机端 Settings 会主动重发整包（CoverQueueBridge.resend），不会丢封面。
-    if (musicStyle != 7 && slot != 1) { off += zlen; continue; }
+    entries[i] = {slot, off, zlen, (musicStyle != 7 && slot != 1)};
+    off += zlen;
+  }
+  // 第二遍：逐槽解备用缓冲；任一失败整包放弃，旧封面与槽位标志原样保留。
+  uint16_t *scratch[CFQ_SLOTS] = {nullptr, nullptr, nullptr};
+  bool present[CFQ_SLOTS] = {false, false, false};
+  bool ok = true;
+  for (int i = 0; i < count && ok; i++) {
+    if (entries[i].skip) continue;
+    int slot = entries[i].slot;
+    if (!scratch[slot]) scratch[slot] = (uint16_t *)ps_malloc(CFQ_RAW);
+    if (!scratch[slot]) { ok = false; break; }
     if (!dstCov[slot]) dstCov[slot] = (uint16_t *)ps_malloc(CFQ_RAW);
-    if (!dstCov[slot]) return;
+    if (!dstCov[slot]) { ok = false; break; }
     tinfl_init(cfqInflater);
-    size_t inBytes = zlen, outBytes = CFQ_RAW;
-    uint8_t *dst = (uint8_t *)dstCov[slot];
-    tinfl_status st = tinfl_decompress(cfqInflater, p + off, &inBytes,
+    size_t inBytes = entries[i].zlen, outBytes = CFQ_RAW;
+    uint8_t *dst = (uint8_t *)scratch[slot];
+    tinfl_status st = tinfl_decompress(cfqInflater, p + entries[i].off, &inBytes,
         dst, dst, &outBytes,
         TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-    off += zlen;
     // FO-225c：inBytes 不再要求等于 zlen（tinfl 可能在读完 adler32 前就 DONE），
     // 只认 DONE + 恰好 8192B，避免真 zlib 流被误判失败而整包静默丢弃。
     if (st != TINFL_STATUS_DONE || outBytes != CFQ_RAW) {
       Serial.printf("[CFQ] slot=%d FAIL zlen=%u st=%d in=%u out=%u\n",
-                    slot, (unsigned)zlen, (int)st, (unsigned)inBytes, (unsigned)outBytes);
-      dstOk[slot] = false;
-      continue;
+                    slot, (unsigned)entries[i].zlen, (int)st, (unsigned)inBytes, (unsigned)outBytes);
+      ok = false;
+      break;
     }
-    dstOk[slot] = true;
-    changed = true;
-    Serial.printf("[CFQ] slot=%d ok zlen=%u\n", slot, (unsigned)zlen);
+    present[slot] = true;
+    Serial.printf("[CFQ] slot=%d ok zlen=%u\n", slot, (unsigned)entries[i].zlen);
   }
-  if (!changed) return;
+  if (!ok) {
+    for (int s2 = 0; s2 < CFQ_SLOTS; s2++) if (scratch[s2]) free(scratch[s2]);
+    return;
+  }
+  // 全部成功：原子提交（主循环内顺序执行，渲染不会看到半提交状态）。
+  bool changed = false;
+  for (int s2 = 0; s2 < CFQ_SLOTS; s2++) {
+    if (!present[s2]) continue;
+    memcpy(dstCov[s2], scratch[s2], CFQ_RAW);
+    dstOk[s2] = true;
+    changed = true;
+  }
+  for (int s2 = 0; s2 < CFQ_SLOTS; s2++) if (scratch[s2]) free(scratch[s2]);
+  cfqLastOk = true;
+  if (!changed) return;                 // 全部槽位被样式门控跳过：算成功，无需重绘
   if (autoMode) {                       // FO-225g：缓冲进 pending，等吸附收尾整体提交
     cfPendingReady = true;
     Serial.printf("[CFQ] buffered auto-advance slots ok=%d%d%d\n",
@@ -700,6 +803,9 @@ void parseCoverQueue(const uint8_t *p, uint32_t len) {
 // musicA.210：离开封面流样式时，把 slot 0/2 的 8 KB 槽（含 pending 备份）还给 PSRAM。
 // slot 1（当前封）保留——音乐页背景（MusicBg）和车机封面都用它。
 void releaseCoverQueueExtras() {
+  // 审核 #11：离开封面流统一取消手势/吸附/自动前进，防吸附在新样式上继续画或误发切歌。
+  cfSnap = false; cfGesture = false; cfAdvanceAuto = false;
+  cfPendingReady = false; cfPhase = 0.0f; cfShift = 0; cfSwallowTap = false;
   bool freed = false;
   for (int s = 0; s < CFQ_SLOTS; s++) {
     if (s == 1) continue;

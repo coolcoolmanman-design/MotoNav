@@ -145,8 +145,11 @@ void drawMapFrame() {
   // 跳过这次整屏填充，省掉第二遍 466² 写入；没有位图时仍按原路径铺底。
   // musicA.163：P3D（高德原生 3D 底图）可用时，即使没有普通瓦片也要走底图绘制
 
-  if (!t3dActive || (!useRaster && !p3dOn && !mfcOn)) gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
-  if (useRaster || p3dOn || mfcOn) drawRasterMap(cx, cy, sc, cs, sn);   // v2.5 天地图图片地图；musicA.185 mfcOn→语义帧
+  // 样式16/17 有 M04 但无合格栅格（rasOK=false）时融合路径不跑，M04 只写圆内行段，
+  // 必须先整屏填底色，否则圆外四角残留上一帧。
+  if (!t3dActive || (!useRaster && !p3dOn && !mfcOn) || (mfcOn && isGlassStyle() && !rasOK))
+    gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
+  if (useRaster || p3dOn || mfcOn) drawRasterMap(cx, cy, sc, cs, sn, rasOK);   // v2.5 天地图图片地图；musicA.185 mfcOn→语义帧；rasOK=栅格帧号/年龄合格
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
   float lx = cx - mapOx, ly = cy - mapOy;

@@ -70,21 +70,36 @@ bool parseCross(const uint8_t *b, uint32_t n, int gen) {
   const int ph = full ? CROSS_H : CROSS_PH;
   const int totalPx = pw * ph;
 
-  for (int i = 0; i < 16; i++) pal[i] = rdu16(b + 6 + i * 2);
-
-  uint32_t p = CROSS_HDR;
-  int k = 0;
-  while (p < n && k < totalPx) {
-    uint8_t v = b[p++];
-    int run = (v >> 4) + 1;
-    if ((v >> 4) == 15) { if (p >= n) return false; run = 16 + (int)b[p++]; }
-    if (k + run > totalPx) { Serial.printf("[CROSS] parse: RLE 溢出 k=%d run=%d\n", k, run); return false; }
-    uint8_t c = v & 15;
-    if (c >= (ver == 1 ? 16 : CROSS_PAL_N)) c = 0;      // 越界颜色兜到底色，别去读调色板外
-    memset(dst + k, c, run);
-    k += run;
+  // 审核 #6：先完整校验 RLE（不写显示缓冲、不动调色板），确认整图可解后再提交，
+  // 失败时旧图原样保留，不会出现新旧拼接图。
+  {
+    uint32_t p = CROSS_HDR;
+    int k = 0;
+    while (p < n && k < totalPx) {
+      uint8_t v = b[p++];
+      int run = (v >> 4) + 1;
+      if ((v >> 4) == 15) { if (p >= n) return false; run = 16 + (int)b[p++]; }
+      if (k + run > totalPx) { Serial.printf("[CROSS] parse: RLE 溢出 k=%d run=%d\n", k, run); return false; }
+      k += run;
+    }
+    if (k != totalPx) { Serial.printf("[CROSS] parse: 像素不足 %d/%d\n", k, totalPx); return false; }
   }
-  if (k != totalPx) { Serial.printf("[CROSS] parse: 像素不足 %d/%d\n", k, totalPx); return false; }
+  uint16_t palNew[16];
+  for (int i = 0; i < 16; i++) palNew[i] = rdu16(b + 6 + i * 2);
+  {
+    uint32_t p = CROSS_HDR;
+    int k = 0;
+    while (p < n && k < totalPx) {
+      uint8_t v = b[p++];
+      int run = (v >> 4) + 1;
+      if ((v >> 4) == 15) run = 16 + (int)b[p++];       // 校验已保证不越界
+      uint8_t c = v & 15;
+      if (c >= (ver == 1 ? 16 : CROSS_PAL_N)) c = 0;    // 越界颜色兜到底色，别去读调色板外
+      memset(dst + k, c, run);
+      k += run;
+    }
+  }
+  memcpy(pal, palNew, sizeof(palNew));
 
   lastCrossGen = gen;                 // #CXH 时据此判断「隐藏的是哪一代」
   if (full) {

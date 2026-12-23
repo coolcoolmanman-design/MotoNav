@@ -36,6 +36,9 @@ static inline bool p3dReject(const char *why, uint32_t len) {
 
 // 解码一帧。失败返回 false，保留上一帧。
 bool parseP3D(const uint8_t *p, uint32_t len) {
+  // P3D 已禁用且 bulk type13 不再预分配缓冲：手机若仍推帧，静默计数丢弃，
+  // 不解码、不逐帧打日志。恢复 P3D 时先恢复 bulks[13] 按需分配再删此门控。
+  if (!p3dModeOn()) { p3dRejCnt++; return false; }
   if (len < 32 || p[0] != 'P' || p[1] != '3' || p[2] != 'D' || p[3] != '1') return p3dReject("magic", len);
   if (len > P3D_PACK_MAX) return p3dReject("pack-big", len);
   const uint8_t flags = p[5];
@@ -87,9 +90,12 @@ bool parseP3D(const uint8_t *p, uint32_t len) {
   p3dFrame = rdu16(p + 6);
   p3dAt = millis();
   p3dCnt++;
+#if FPS_SERIAL_DIAGNOSTICS
+  // 逐帧 rx 日志只在诊断开关开时打（量产关 FPS_SERIAL_DIAGNOSTICS 即静默，只留计数）
   Serial.printf("[P3D] rx #%u slot=%d sc=%.2f brg=%.1f anchor=%ld,%ld %luB\n", (unsigned)p3dFrame, slot,
                 (double)sc, (double)p3dBearing, (long)p3dAnchorX, (long)p3dAnchorY, (unsigned long)len);
-  if (p3dCnt == 1) {                       // musicA.173: one-shot dump of the first decoded frame
+#endif
+  if (p3dCnt == 1 && FPS_SERIAL_DIAGNOSTICS) {   // musicA.173: one-shot dump of the first decoded frame（仅诊断）
     Serial.printf("[P3D] DUMP-BEGIN slot=%d frame=%u sc=%.4f brg=%.1f w=%d h=%d\n",
                   slot, (unsigned)p3dFrame, (double)sc, (double)p3dBearing, w, h);
     for (int ci = 0; ci < 16; ci++) Serial.printf("[P3D] PAL %02d %04X\n", ci, pal[ci]);

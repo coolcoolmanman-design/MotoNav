@@ -324,7 +324,10 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
 }
 
 uint32_t rasMsAcc = 0;                     // v5.7 统计：底图用时
-void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
+// rasOK：MapFrame 算好的栅格合格标志（帧号对齐或 sticky 覆盖/年龄合格）。
+// 融合与样式18 回退只认 rasOK，不再只看 rasterValid，避免拿过期/错坐标系栅格作底。
+// 默认 false：其它调用方没传时按无合格栅格降级（填底色+M04），不误用旧栅格。
+void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK = false) {
   unsigned long t0 = millis();
   RM.fb = gfx->getFramebuffer();
   if (rasHasPal) {                                     // v6.1 卫星图：用照片自带的颜色（夜间压暗）
@@ -344,7 +347,7 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isGlassStyle() && t3dActive && rasterValid && rasMpp > 0.0f && mfcPrepareCtx(RM.fb, RM.cx, RM.cy, true)) {
+  if (isGlassStyle() && t3dActive && rasOK && rasterValid && rasMpp > 0.0f && mfcPrepareCtx(RM.fb, RM.cx, RM.cy, true)) {
     // musicA.198：样式16/17 单遍融合渲染（M04 3D 建筑 + 全屏 1200m 鸟瞰底图 + 16px 羽化，一趟写完）
     t3dPrepare(cx, cy, sc, cs, sn, false);
     mfcCtx.sc = sc;
@@ -355,8 +358,9 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   } else if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
     // musicA.195：样式18 晨昏双景前台有可用 M04 3D 语义帧时已双核画完
   } else if (themeIdx == ST_MAPFC) {
-    // 样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片
-    if (rasterValid) parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
+    // 样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片；栅格须 rasOK（帧号/年龄合格），
+    // 不合格宁可留 MapFrame 已填的底色，也不画上一趟导航的旧瓦片。
+    if (rasOK && rasterValid) parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
   } else if (p3dModeOn()) {                            // musicA.168：原生 3D 底图开着，只画 P3D（无帧时铺底色）
     p3dDrawScreen(RM.fb);
   } else if (t3dActive) {                              // musicA.195：样式16/17 退后台自动落回这里，100% 保留原有 3D 斜俯视效果！

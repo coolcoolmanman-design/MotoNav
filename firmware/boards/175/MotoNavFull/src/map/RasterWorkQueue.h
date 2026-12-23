@@ -22,8 +22,8 @@ bool queueRasterWork(const uint8_t *p,uint32_t len,int id) {
     // musicA.194：PSRAM 紧张申请不到第二份 720KB 备用缓冲时，直接原地解进开机已分配的 rasterBuf（零额外 PSRAM）
     rasterBackValid=false;
     parseRasterLegacy(p,len);
-    Serial.printf("[RAS] inplace ok=%d frame=%u\n",(int)rasterValid,(unsigned)rasterFrame);
-    return rasterValid;
+    Serial.printf("[RAS] inplace ok=%d frame=%u\n",(int)rasterLegacyOk,(unsigned)rasterFrame);
+    return rasterLegacyOk;   // musicA.211：失败保留旧图时 rasterValid 仍 true，不能据此 ACK
   }
   RasterHeader old=currentRasterHeader();
   pendingRasterKeep=canKeepRaster(old,next);

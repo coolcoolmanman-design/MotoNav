@@ -215,11 +215,14 @@ void setup() {
     Serial.printf("[FS] center sprites restored=%d\n", nCsp);
   }
   mediaFlashLoading = false;
-  if (wifi3dMode) {
-    wifi3dStart();
+  if (wifi3dMode && wifi3dStart()) {
     idlePowerOffReset(&idlePowerOffTimer, millis());
     Serial.println(String("MotoNav Wi-Fi 3D Stream ready, firmware ") + FW_VERSION);
     return;
+  }
+  if (wifi3dMode) {   // critical alloc / AP / task failure: fall back to BLE, don't half-enter Wi-Fi
+    wifi3dMode = false;
+    Serial.println("[WIFI3D] start failed, continuing in BLE mode");
   }
   applyFace(faceId);                                   // v7.12.10 待机页可换表盘：按保存的 faceId 选背景
   drawWaiting(WAIT_NOLINK);
@@ -391,15 +394,53 @@ void loop() {
   if (!rxq) return;                          // musicA.117：PSRAM 队列未分配（不应发生）
   for (int i = 0; i < 30; i++) {
     bool got = false;
+    int claim = -1;
     portENTER_CRITICAL(&mux);
     if (rxTail != rxHead) {
-      local.len = rxq[rxTail].len;
-      memcpy(local.data, rxq[rxTail].data, local.len);
-      rxTail = (rxTail + 1) % RXQ_SLOTS;
-      got = true;
+      int occ = (rxHead - rxTail + RXQ_SLOTS) % RXQ_SLOTS;
+      if (occ <= RXQ_SLOTS / 2) {
+        // Claim by index only and copy outside: with the queue at most half
+        // full, a producer would need >24 arrivals during the ~us copy to
+        // wrap onto the claimed slot. Near-full bursts keep the bounded
+        // in-critical copy below.
+        claim = rxTail;
+        rxTail = (rxTail + 1) % RXQ_SLOTS;
+      } else {
+        local.len = rxq[rxTail].len;
+        if (local.len > RXQ_MAX) local.len = RXQ_MAX;
+        memcpy(local.data, rxq[rxTail].data, local.len);
+        rxTail = (rxTail + 1) % RXQ_SLOTS;
+        got = true;
+      }
     }
     portEXIT_CRITICAL(&mux);
+    if (claim >= 0) {
+      local.len = rxq[claim].len;
+      if (local.len > RXQ_MAX) local.len = RXQ_MAX;
+      memcpy(local.data, rxq[claim].data, local.len);
+      got = true;
+    }
     if (!got) break;
+    if (local.len == 0) continue;
+    // Defensive bulk-header validation at the call site: drop only the
+    // structurally impossible fragments BulkReceiver itself silently rejects
+    // (bad type/parts/seq/zero total). Coverage, off/len consistency and
+    // ACK/NACK ("K,type,id" / "N,type,id" via pendingAck) stay owned by
+    // BulkReceiver -- e.g. an off>=total fragment must reach it so the
+    // generation is poisoned and NACKed, not silently swallowed here.
+    if (local.data[0] == 'M') {
+      bool bulkOk = false;
+      if (local.len >= 15) {
+        int type = local.data[1];
+        int parts = local.data[3] | (local.data[4] << 8);
+        int seq = local.data[5] | (local.data[6] << 8);
+        uint32_t total = (uint32_t)local.data[7] | ((uint32_t)local.data[8] << 8) |
+                         ((uint32_t)local.data[9] << 16) | ((uint32_t)local.data[10] << 24);
+        bulkOk = type >= 1 && type <= 14 && parts >= 1 && parts <= 4096 &&
+                 seq < parts && total > 0;
+      }
+      if (!bulkOk) continue;
+    }
     handleMessage(local.data, local.len);
   }
 
@@ -411,7 +452,9 @@ void loop() {
   // 放在消息处理之后：BLE 不能被阻塞，同时要能立刻感知导航帧把屏保踢掉。
   // 屏保期间只保留触摸唤醒和 PWR 键，其余绘制全部跳过，帧率全给眼睛动画。
   {
-    const bool svBusy = sliding || dragging || powerMenuOn || callOn || pairOn ||
+    // Wi-Fi mode disables the screensaver outright: its branch returns early
+    // and would starve wifi3dLoopTick() (idle fallback / exit / frames).
+    const bool svBusy = wifi3dMode || sliding || dragging || powerMenuOn || callOn || pairOn ||
                         fxOn || inNav || page != 0 || screenOff || touchDown;
     if (svBusy) svActAt = millis();
     if (saverActive) {

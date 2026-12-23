@@ -11,6 +11,7 @@ int fbCur = 0;                    // 画布当前用的是哪一块
 SemaphoreHandle_t flushReq = nullptr, flushDone = nullptr;
 uint16_t *volatile flushSrc = nullptr;
 volatile uint32_t flushMsAcc = 0, flushCnt = 0;
+volatile bool flushEverOk = false;   // 永不清零：flushCnt 每 2 秒被统计清零，不能拿它判「快刷从未成功」
 volatile int flushBandY = 0, flushBandH = 0;      // musicA.143：>0 = 本帧按圆形分带只推 [Y, Y+H) 这些行；0 = 整屏（旧路径）
 static bool bandPrevOk = false;                   // musicA.143：fbBuf[fbCur^1] 的内容 == 屏幕上现在显示的内容（只有连续的地图帧才成立）
 static uint8_t bandCnt = 0;
@@ -63,6 +64,11 @@ void saveRotIfDue() {
 }
 
 bool fastFlushInit() {
+  if (fastDev && fastBuf[0] && fastBuf[1]) return true;   // 已装好，不重复 add device
+  // 事务式：先清掉上次部分失败的残留（device/单块 buf），失败时整体回滚到
+  // fastDev=nullptr + fastBuf 全空，调用方自然降级慢速推屏，不留半成品状态。
+  if (fastDev) { spi_bus_remove_device(fastDev); fastDev = nullptr; }
+  for (int i = 0; i < 2; i++) { if (fastBuf[i]) { heap_caps_free(fastBuf[i]); fastBuf[i] = nullptr; } }
   spi_device_interface_config_t dc;
   memset(&dc, 0, sizeof(dc));
   dc.command_bits = 8;
@@ -81,7 +87,10 @@ bool fastFlushInit() {
       Serial.printf("[FAST] buf%d alloc fail, internal free=%u largest=%u\n", i,
                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-      fastDev = nullptr; return false;
+      // 回滚：释放已申请的那块 + 注销 SPI device，避免泄漏与重复 add
+      for (int j = 0; j < 2; j++) { if (fastBuf[j]) { heap_caps_free(fastBuf[j]); fastBuf[j] = nullptr; } }
+      spi_bus_remove_device(fastDev); fastDev = nullptr;
+      return false;
     }
   }
   return true;
@@ -91,6 +100,11 @@ bool fastFlushInit() {
 static inline uint32_t rgbSpread(uint16_t c) { return ((uint32_t)c | ((uint32_t)c << 16)) & 0x07E0F81Fu; }
 
 void __attribute__((optimize("O3"))) fastPush(const uint16_t *fb) {
+  if (!fb) return;
+  if (!fastDev || !fastBuf[0] || !fastBuf[1]) {   // 快刷未装好/部分失败：降级屏幕库同步推
+    panel->draw16bitRGBBitmap(0, 0, fb, LCD_WIDTH, LCD_HEIGHT);
+    return;
+  }
   panel->startWrite();
   panel->writeAddrWindow(0, 0, LCD_WIDTH, LCD_HEIGHT);   // 设置写入区域（整屏）+ 写显存命令
   panel->endWrite();
@@ -219,7 +233,7 @@ bool fastPushRectSrc(const uint16_t *src, int x, int y, int w, int h) {   // mus
   panel->writeAddrWindow(x, y, w, h);              // 设写入区域（+ 显存写命令）
   panel->endWrite();
 
-  if (!fastDev) {                                  // 没启用快速刷屏：逐行交给屏幕库
+  if (!fastDev || !fastBuf[0] || !fastBuf[1]) {    // 没启用/部分失败：逐行交给屏幕库
     for (int r = 0; r < h; r++)
       panel->draw16bitRGBBitmap(x, y + r, (uint16_t *)src + (y + r) * LCD_WIDTH + x, w, 1);
     return true;
@@ -291,7 +305,7 @@ static bool fastPushCircleBands(const uint16_t *src, int y0, int y1) {
 void flushSync();                                  // 定义在本文件后面
 void flushRect(int x, int y, int w, int h) {
   bandPrevOk = false;                              // musicA.143：屏幕内容不再等于上一块缓冲
-  if (!fbBuf[1]) { gfx->flush(); return; }
+  if (!fbBuf[1] || !flushReq || !flushDone) { gfx->flush(); return; }   // 管线未装好：同步推
   if (!fastPushRect(x, y, w, h)) flushSync();
 }
 
@@ -306,9 +320,12 @@ void flushTask(void *arg) {
     uint32_t t0 = millis();
     const int bandH = flushBandH, bandY = flushBandY;
     flushBandH = 0; flushBandY = 0;               // musicA.148：带用完即清，绝不允许粘到下一帧
-    if (fastDev && bandH > 0) { if (!fastPushCircleBands(flushSrc, bandY, bandY + bandH)) fastPush(flushSrc); }   // musicA.143：圆内 + 只推变化的行
-    else if (fastDev) fastPush(flushSrc);
-    else panel->draw16bitRGBBitmap(0, 0, flushSrc, LCD_WIDTH, LCD_HEIGHT);
+    if (flushSrc) {
+      if (fastDev && bandH > 0) { if (!fastPushCircleBands(flushSrc, bandY, bandY + bandH)) fastPush(flushSrc); }   // musicA.143：圆内 + 只推变化的行
+      else if (fastDev) fastPush(flushSrc);
+      else panel->draw16bitRGBBitmap(0, 0, flushSrc, LCD_WIDTH, LCD_HEIGHT);
+      flushEverOk = true;
+    }
     flushMsAcc += millis() - t0; flushCnt++;
     crumb(101);
     xSemaphoreGive(flushDone);
@@ -318,18 +335,21 @@ void flushTask(void *arg) {
 
 // v2.6 等刷屏完成；超过 3 秒还没完成，说明快速刷屏在这块板子上不工作：关掉它并重启
 void flushWait() {
+  if (!flushDone) return;   // 管线初始化失败已降级同步 flush，不该走到这里；防御空信号量
   if (xSemaphoreTake(flushDone, pdMS_TO_TICKS(3000)) == pdTRUE) return;
   // musicA.143：只有「一次都没推成功过」才判定快速刷屏在这块板子上不可用并重启关掉它。
   // 运行中偶发卡住 > 3 秒（核心 0 被高优先级任务占满、蓝牙 / WiFi 突发）只记录，继续等 —— 否则会无故重启，
   // 并且把快速刷屏永久关掉（之后每帧都慢一大截）。
-  if (fastFlushOn && flushCnt == 0) { crumbWhoSet(CRUMB_WHO_FASTFLUSH); saveAndRestart("fastf", 0, true); }
+  // 判据用永不清零的 flushEverOk：flushCnt 每 2 秒被 updateStats 清零，统计窗口后
+  // 一帧卡超 3 秒会被误判「从未成功」而永久关快刷。
+  if (fastFlushOn && !flushEverOk) { crumbWhoSet(CRUMB_WHO_FASTFLUSH); saveAndRestart("fastf", 0, true); }
   Serial.printf("[FLUSH] stall >3s (cnt=%u), still waiting\n", (unsigned)flushCnt);
   xSemaphoreTake(flushDone, portMAX_DELAY);
 }
 
 // 异步刷屏：把刚画好的这一块交给核心 0 推到屏幕，画布换到另一块继续画下一帧
 void flushAsync() {
-  if (!fbBuf[1]) { gfx->flush(); return; }
+  if (!fbBuf[1] || !flushReq || !flushDone) { gfx->flush(); return; }   // 管线未装好：同步推
   flushWait();                                    // 等上一帧推完
   flushSrc = fbBuf[fbCur];
   flushBandY = 0; flushBandH = 0;                 // 默认整屏（旧路径）
@@ -361,7 +381,7 @@ void flushAsync() {
 // 同步刷屏（普通画面用，等推完再返回）
 void flushSync() {
   bandPrevOk = false;                             // musicA.143
-  if (!fbBuf[1]) { gfx->flush(); return; }
+  if (!fbBuf[1] || !flushReq || !flushDone) { gfx->flush(); return; }   // 管线未装好：同步推
   flushWait();
   flushSrc = fbBuf[fbCur];
   // musicA.148 修「导航结束后上半部冻屏 + 划页看起来没反应」：
@@ -376,15 +396,30 @@ void flushSync() {
 
 void initDoubleBuffer() {
   fbBuf[0] = gfx->getFramebuffer();
+  if (!fbBuf[0]) { Serial.println("[FAST] fbBuf[0] null -> no double buffer"); return; }
   fbBuf[1] = (uint16_t *)heap_caps_aligned_alloc(16, LCD_WIDTH * LCD_HEIGHT * 2, MALLOC_CAP_SPIRAM);
   if (!fbBuf[1]) { Serial.println("[FAST] fbBuf[1] alloc fail -> no double buffer"); return; }
   memcpy(fbBuf[1], fbBuf[0], LCD_WIDTH * LCD_HEIGHT * 2);
-  if (fastFlushOn) fastFlushInit();                // v2.6 快速刷屏
+  if (fastFlushOn) fastFlushInit();                // v2.6 快速刷屏（失败自回滚，flushTask 走慢路径）
   Serial.printf("[FAST] on=%d fb1=%p dev=%p int_free=%u largest=%u\n", fastFlushOn ? 1 : 0, fbBuf[1], fastDev,
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
   flushReq = xSemaphoreCreateBinary();
   flushDone = xSemaphoreCreateBinary();
-  xSemaphoreGive(flushDone);
-  xTaskCreatePinnedToCore(flushTask, "flush", 4096, nullptr, 2, nullptr, 0);
+  // 事务式回滚：信号量/任务任一创建失败，释放 fbBuf[1] 并置空，
+  // flushAsync/flushSync/flushRect 见 fbBuf[1]==nullptr 自动降级 gfx->flush() 同步推，
+  // 不留「有双缓冲却没人推」的半成品状态（flushWait 永久阻塞/空信号量崩溃）。
+  bool ok = flushReq && flushDone;
+  if (ok) {
+    xSemaphoreGive(flushDone);
+    ok = xTaskCreatePinnedToCore(flushTask, "flush", 4096, nullptr, 2, nullptr, 0) == pdPASS;
+  }
+  if (!ok) {
+    Serial.println("[FAST] flush sem/task create fail -> sync flush fallback");
+    if (flushReq) { vSemaphoreDelete(flushReq); flushReq = nullptr; }
+    if (flushDone) { vSemaphoreDelete(flushDone); flushDone = nullptr; }
+    heap_caps_free(fbBuf[1]); fbBuf[1] = nullptr;
+    fbCur = 0;
+    gfx->setFramebuffer(fbBuf[0]);
+  }
 }

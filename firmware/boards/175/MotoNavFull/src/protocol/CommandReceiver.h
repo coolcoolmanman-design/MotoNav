@@ -4,6 +4,11 @@
 #include <string.h>
 void resetNavState() {
   cancelPendingRaster();
+  // 审核 #7：断连/导航结束清 M04 与栅格有效标志，防重连后画上一趟导航的旧地图；
+  // 路口图同理清掉，防下一趟导航开头闪出上个路口的图。
+  mfcCur.have = false; mfcOld.have = false;
+  rasterValid = false; rasterBackValid = false; rasterViceValid = false;
+  crossOn = false; crossPrevOn = false;
   trafficLightFrame.clear();trafficLightLab.clear();
   if (idlePowerOffNavigationActive(true, inNav, cruiseOn, navDir == "A"))
     idlePowerOffReset(&idlePowerOffTimer, millis());
@@ -54,11 +59,15 @@ void handleText(const String &m) {
     return;
   }
   if (m.startsWith("#TL,") || m.startsWith("#TLS,")) {
+#if FPS_SERIAL_DIAGNOSTICS
     Serial.printf("TL WIRE at=%lu %s\n",millis(),m.c_str());
+#endif
     bool accepted=trafficLightLab.receive(m.c_str(), millis());
+#if FPS_SERIAL_DIAGNOSTICS
     Serial.printf("TL JUNCTION RX accepted=%d source=%d count=%u left=%d straight=%d right=%d other=%d\n",
       accepted,trafficLightLab.source,trafficLightLab.count(millis()),trafficLightLab.phases[0].valid(millis()),
       trafficLightLab.phases[1].valid(millis()),trafficLightLab.phases[2].valid(millis()),trafficLightLab.phases[3].valid(millis()));
+#endif
     return;
   }
   if (m.startsWith("#LY,")) {
@@ -521,7 +530,13 @@ void handleText(const String &m) {
         musicStyle = (uint8_t)id;
         musicChromeReady = false;
         musicDirty = true;
-        if (musicStyle != 7) releaseCoverQueueExtras();   // musicA.210：离开封面流释放 slot 0/2
+        // 审核 #11：切样式（进/出封面流）统一取消手势/吸附/自动前进，
+        // 防吸附在新样式上继续画、收尾误发切歌命令。
+        cfSnap = false; cfGesture = false; cfAdvanceAuto = false;
+        cfPendingReady = false;
+        cfPendingSlotOk[0] = cfPendingSlotOk[1] = cfPendingSlotOk[2] = false;
+        cfPhase = 0.0f; cfShift = 0; cfSwallowTap = false;
+        if (musicStyle != 7) { releaseCoverQueueExtras(); cfReleaseResident(); }   // 离开封面流释放 slot 0/2 + 常驻缓冲
         Serial.printf("[MS] style=%d\n", id);
       }
     }

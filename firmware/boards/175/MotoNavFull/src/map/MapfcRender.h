@@ -17,17 +17,23 @@ static uint32_t mfcPalKeyOld = 0;
 static void *mfcAlloc(size_t n) { return ps_malloc(n); }
 static void mfcFree(void *p) { free(p); }
 
+// PSRAM 预算：手机实际帧 530×530 fmt3 = 280,900B/帧，双帧 561,800B。
+// 旧版按协议上限 MAPFC_MAX_PX（640×512=327,680B）预留，双帧多占约 93.6KB 常驻。
+// 改按实际尺寸预留；万一手机发更大帧，mapfc_store 会先申请新缓冲再释放旧的扩容，
+// 申请失败保留旧槽位、丢弃该帧，不影响当前显示帧。
+#define MFC_FRAME_PX (530 * 530)
+
 // 开机时预分配双帧 PSRAM 缓冲（与 mapInit 同阶段），运行期原地解压缩+指针交换，彻底杜绝运行期 PSRAM 不足/碎片导致 [MFC] store fail。
 void mfcInitBufs() {
   // musicA.210：M04 帧解码改用开机常驻的共享 tinfl，不再每帧申请 11 KB PSRAM（[MFC] store fail 根因）
   mapfc_set_inflater(motonavSharedInflater());
   if (!mfcCur.px) {
-    mfcCur.px = (uint8_t *)ps_malloc(MAPFC_MAX_PX);
-    mfcCur.cap = mfcCur.px ? MAPFC_MAX_PX : 0;
+    mfcCur.px = (uint8_t *)ps_malloc(MFC_FRAME_PX);
+    mfcCur.cap = mfcCur.px ? MFC_FRAME_PX : 0;
   }
   if (!mfcOld.px) {
-    mfcOld.px = (uint8_t *)ps_malloc(MAPFC_MAX_PX);
-    mfcOld.cap = mfcOld.px ? MAPFC_MAX_PX : 0;
+    mfcOld.px = (uint8_t *)ps_malloc(MFC_FRAME_PX);
+    mfcOld.cap = mfcOld.px ? MFC_FRAME_PX : 0;
   }
   Serial.printf("[MFC] init bufs cur=%p(%u) old=%p(%u) psram_free=%u\n",
                 (void *)mfcCur.px, (unsigned)mfcCur.cap,
@@ -37,9 +43,23 @@ void mfcInitBufs() {
 
 // 收满一帧 type14：校验头、直接原地解压进 mfcOld 槽，成功后与 mfcCur 交换（零运行时 malloc/free）。
 bool parseMapfc(const uint8_t *p, uint32_t len) {
+  // 共享 tinfl 开机分配失败不能锁死：motonavSharedInflater() 在为空时每次调用都重试
+  // 分配，这里发现还没装上就再试一次装进 mapfc，避免退回每帧临时申请 11KB 的旧路径。
+  static bool mfcInflaterOk = false;
+  if (!mfcInflaterOk) {
+    void *inf = motonavSharedInflater();
+    if (inf) { mapfc_set_inflater(inf); mfcInflaterOk = true; }
+  }
   mapfc_head_t h;
   if (!mapfc_head(p, len, &h)) { Serial.printf("[MFC] bad head len=%u\n", len); return false; }
   if (!mapfc_classy(h.fmt)) { Serial.printf("[MFC] fmt=%d not classy\n", h.fmt); return false; }
+  if (!mfcOld.px) {
+    // 开机预分配失败（或首帧交换后旧槽为空）时按实际帧尺寸重试补齐双缓冲，
+    // 成功后走正常双帧路径；仍失败才退化单帧。
+    size_t need = mapfc_bytes(&h);
+    mfcOld.px = (uint8_t *)ps_malloc(need);
+    mfcOld.cap = mfcOld.px ? need : 0;
+  }
   if (!mfcOld.px && mfcCur.px) {
     // 极端内存紧张时退化为单帧原地解压
     if (!mapfc_store(&mfcCur, &h, millis(), mfcAlloc, mfcFree)) {
@@ -54,17 +74,26 @@ bool parseMapfc(const uint8_t *p, uint32_t len) {
                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
       return false;
     }
+    // 旧帧只在与新帧同坐标系/同样式（tok+frame 一致，mapfc_push 的 keep 条件）时才保留补边；
+    // 不一致（切样式/换坐标系/重连新会话）直接作废旧帧，px 缓冲留作下一帧解码槽。
+    // 旧帧 t_ms 保持它自己接收的时刻，不刷新成新帧时间，年龄判断才真实。
+    const bool keepOld = mfcCur.have && mapfc_classy(mfcCur.h.fmt) &&
+                         mfcCur.h.tok == h.tok && mfcCur.h.frame == h.frame;
     mapfc_t tmp = mfcCur;
     mfcCur = mfcOld;
     mfcOld = tmp;
-    if (mfcOld.have) mfcOld.t_ms = mfcCur.t_ms;
+    if (!keepOld) mfcOld.have = false;
   }
   mfcAt = millis();
   mfcFrameId = h.frame;
   mfcPalKeyCur = 0;
   mfcPalKeyOld = 0;
-  Serial.printf("[MFC] ok fmt=%d %ux%u au=%u,%u mm=%u,%u brg=%.1f ncol=%u\n",
-                h.fmt, h.w, h.h, h.au, h.av, h.mmx, h.mmy, h.brg_x10 / 10.0f, h.ncol);
+  // 逐帧日志节流：高频推流时每帧格式化打印挤占渲染预算，只留首帧与每 60 帧抽样；
+  // 失败日志（bad head/store fail）是状态变化，照常打。
+  static uint32_t mfcOkCnt = 0;
+  if ((mfcOkCnt++ % 60) == 0)
+    Serial.printf("[MFC] ok #%u fmt=%d %ux%u au=%u,%u mm=%u,%u brg=%.1f ncol=%u\n",
+                  (unsigned)mfcOkCnt, h.fmt, h.w, h.h, h.au, h.av, h.mmx, h.mmy, h.brg_x10 / 10.0f, h.ncol);
   return true;
 }
 
@@ -311,7 +340,12 @@ static void __attribute__((optimize("O3"))) mfcRows(int y0, int y1, int step) {
 bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   if (!mfcUsableAt(cx, cy)) return false;
   mfcBuildPalFor(&mfcCur, mfcPalCur, &mfcPalKeyCur);
-  const bool hasOld = mfcOld.have && mfcOld.px && (millis() - mfcOld.t_ms < 25000UL);
+  // 补边旧帧必须与当前帧同 tok/frame（同坐标系同样式），年龄从旧帧自身接收时间算；
+  // 不一致宁可露底色也不拿错位旧帧补边。
+  const bool hasOld = mfcOld.have && mfcOld.px &&
+                      mfcOld.h.tok == mfcCur.h.tok && mfcOld.h.frame == mfcCur.h.frame &&
+                      mapfc_classy(mfcOld.h.fmt) &&
+                      (millis() - (unsigned long)mfcOld.t_ms < 25000UL);
   if (hasOld) mfcBuildPalFor(&mfcOld, mfcPalOld, &mfcPalKeyOld);
 
   const mapfc_head_t *h = &mfcCur.h;

@@ -916,7 +916,7 @@ void musicTick() {
   // FO-225b：跟手拖动期间只有 cfDrawFrame 推局部帧，别让 500ms 进度刷新 / 播控高亮
   // 触发整页重绘而把卡组弹回 phase=0；吸附动画同理独占音乐页。
   if (cfGesture) return;
-  if (cfSnap && page == 2 && !callOn && !pairOn && !sliding) { cfSnapTick(); return; }
+  if (cfSnap && musicStyle == 7 && page == 2 && !callOn && !pairOn && !sliding) { cfSnapTick(); return; }   // musicA.211：吸附仅封面流样式
   if (page != 2 || callOn || pairOn || sliding) return;
   if (inNav && !cruiseOn && navDir != "S" && navDir.length() && navDist > 0 && navDist < 200 && millis() - pageAt > 3000) {
     showPageAnimated(0, -1, 0);

@@ -163,7 +163,7 @@ static uint16_t vicePatchColor(uint16_t cell, int fx, int fy);
 static bool viceReadColor(int x, int y, int fx, int fy, uint16_t &color);
 static uint16_t viceJoinColor(uint16_t color, int x, int y, int qx, int qy);
 void rasterViceRows(int y0, int y1, int step);
-void drawRasterMap(float cx, float cy, float sc, float cs, float sn);
+void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK);   // musicA.211：rasOK=栅格帧号/年龄合格
 void parseRoute(const uint8_t *p, uint32_t len);
 static float segLen(int k);
 void routePt(float u, float &x, float &y);
