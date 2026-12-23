@@ -134,6 +134,8 @@ jobs:
           for ipa in output/ios/*.ipa; do
             zip -d "$ipa" "Payload/MotoNav.app/Watch/*" >/dev/null 2>&1 || true
           done
+      - name: Normalize and verify IPA bundle ids
+        run: python3 scripts/fix-ipa-bundleid.py output/ios/*.ipa
       - name: Verify iOS data and BLE behavior
         run: |
           swiftc -O ios/MotoNav/MapGeo.swift ios/MotoNav/RasterProcessing.swift ios/MotoNav/RouteMapPlan.swift ios/tests/maps/main.swift -o /tmp/maps
