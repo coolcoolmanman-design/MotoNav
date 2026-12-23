@@ -42,6 +42,11 @@ final class OverseasOsmMetadata: ObservableObject {
 
     private var routeID: UUID?
     private var generation = UUID()
+    // 0.16.2.220（审核 M5）：OSM 覆盖沿程终点 + 在途分段查询标记。
+    // 旧版只查前 30km 且永不刷新，长途后半程 #g/#k/#j 全消失。
+    private var coveredUntilM = 0.0
+    private var segmentFetchInFlight = false
+    private var activeRoute: MotorRoute?
     private var facilities: [Facility] = []
     private var speedZones: [SpeedZone] = []
     private var laneZones: [LaneZone] = []
@@ -69,6 +74,9 @@ final class OverseasOsmMetadata: ObservableObject {
     func stop() {
         generation = UUID()
         routeID = nil
+        activeRoute = nil
+        coveredUntilM = 0
+        segmentFetchInFlight = false
         task?.cancel(); task = nil
         lights = []
         facilities = []
@@ -88,6 +96,8 @@ final class OverseasOsmMetadata: ObservableObject {
         stop()
         guard Settings.shared.overseasNav, route.points.count >= 2 else { return }
         routeID = route.id
+        activeRoute = route
+        coveredUntilM = min(30_000, route.cum.last ?? 0)
         let token = generation
 
         // 1) 立即离线计算几何急弯（0 延迟、全球 100% 生效）
@@ -106,6 +116,24 @@ final class OverseasOsmMetadata: ObservableObject {
     func push(route: MotorRoute, progress: Double, fresh: Bool, speed: Int, turnDir: String = "S", turnDist: Int = 9999) {
         guard Settings.shared.overseasNav, routeID == route.id else { return }
         let ok = fresh
+        // 0.16.2.220（审核 M5）：接近覆盖末端（剩 <5km）且路线还有后段时，
+        // 增量查询下一段 25km 并合并，长途后半程不再断数据。
+        let totalM = route.cum.last ?? 0
+        if ok, !segmentFetchInFlight, coveredUntilM > 0, coveredUntilM < totalM,
+           progress > coveredUntilM - 5_000 {
+            segmentFetchInFlight = true
+            let fromM = max(0, coveredUntilM - 1_000)   // 与已覆盖段重叠 1km 防缺口
+            let toM = min(totalM, coveredUntilM + 25_000)
+            let token = generation
+            worker.async { [weak self] in
+                guard let self, let query = Self.buildOverpassQuery(route, fromM: fromM, toM: toM) else {
+                    DispatchQueue.main.async { self?.segmentFetchInFlight = false }
+                    return
+                }
+                self.fetchWithFallback(query: query, endpointIndex: 0, token: token, route: route,
+                                       curves: [], segmentEndM: toM, merge: true)
+            }
+        }
 
         // 1) 前方 1000m 内最多 10 个设施（测速眼 / 闯红灯 / 收费站 / 铁路道口 / 危险警示 / 急弯）
         let visible = ok ? Array(facilities.filter { $0.along >= progress - 15 && $0.along - progress <= 1000 }.prefix(10)) : []
@@ -169,13 +197,26 @@ final class OverseasOsmMetadata: ObservableObject {
         if fuelText != nextFuelText { nextFuelText = fuelText }
     }
 
+    private static func mergeLights(_ a: [Light], _ b: [Light]) -> [Light] {
+        var out = a
+        for item in b where !out.contains(where: { abs($0.along - item.along) < 35 }) { out.append(item) }
+        return out.sorted { $0.along < $1.along }
+    }
+    private static func mergeFacilities(_ a: [Facility], _ b: [Facility]) -> [Facility] {
+        var out = a
+        for item in b where !out.contains(where: { $0.icon == item.icon && abs($0.along - item.along) < 60 }) { out.append(item) }
+        return out.sorted { $0.along < $1.along }
+    }
+
     private func currentLaneZone(at progress: Double) -> LaneZone? {
-        guard !laneZones.isEmpty else { return nil }
+        // 0.16.2.220（审核 M6）：车道只取前方 240m 内最近的（旧版前后 ±240m，
+        // 刚过路口还会显示上个路口的车道；方向归属见 parse 处的 forward 优先
+        // 与 way 方向校验）。已通过的车道区（along < progress-15）不显示。
         var best: LaneZone?
         var bestDist = 240.0
         for z in laneZones {
-            let d = abs(z.along - progress)
-            if d < bestDist { bestDist = d; best = z }
+            let d = z.along - progress
+            if d >= -15 && d < bestDist { bestDist = d; best = z }
         }
         return best
     }
@@ -214,24 +255,28 @@ final class OverseasOsmMetadata: ObservableObject {
     }
 
     private func currentRoadLimit(at progress: Double) -> Int? {
-        guard !speedZones.isEmpty else { return nil }
-        // 取距离当前位置最近且在前后 350m 内的路段限速标注
-        var best: SpeedZone?
-        var bestDist = 350.0
-        for z in speedZones {
-            let d = abs(z.along - progress)
-            if d < bestDist { bestDist = d; best = z }
+        // 0.16.2.220（审核 M6）：限速取 along ≤ progress 的最后一个（当前路段），
+        // 旧版前后 ±350m 最近会在没到路口时提前显示下一路段限速。
+        // 当前路段标注距今太远（>3km 无新标注）视为未知，不拿旧限速冒充。
+        var current: SpeedZone?
+        for z in speedZones where z.along <= progress + 15 {
+            if current == nil || z.along > current!.along { current = z }
         }
-        return best?.speed
+        guard let current, progress - current.along <= 3_000 else { return nil }
+        return current.speed
     }
 
     // MARK: - Overpass 网络请求与解析
 
-    private func fetchWithFallback(query: String, endpointIndex: Int, token: UUID, route: MotorRoute, curves: [Facility]) {
+    private func fetchWithFallback(query: String, endpointIndex: Int, token: UUID, route: MotorRoute, curves: [Facility],
+                                   segmentEndM: Double = 30_000, merge: Bool = false) {
         guard endpointIndex < Self.endpoints.count,
               let url = URL(string: Self.endpoints[endpointIndex]) else {
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }
+                self.segmentFetchInFlight = false
+                // 分段增量失败：覆盖终点小步推进避免每帧重试，5km 后再试
+                if merge { self.coveredUntilM += 5_000 }
                 self.status = curves.isEmpty ? "OSM 交通设施暂不可用" : "已识别 \(curves.count) 处急弯（OSM 查询超时）"
             }
             return
@@ -250,20 +295,32 @@ final class OverseasOsmMetadata: ObservableObject {
             guard error == nil, code == 200, let data,
                   let parsed = Self.parseOverpassResponse(data, route: route) else {
                 self.worker.async { [weak self] in
-                    self?.fetchWithFallback(query: query, endpointIndex: endpointIndex + 1, token: token, route: route, curves: curves)
+                    self?.fetchWithFallback(query: query, endpointIndex: endpointIndex + 1, token: token, route: route, curves: curves,
+                                            segmentEndM: segmentEndM, merge: merge)
                 }
                 return
             }
-            let mergedFacilities = (parsed.facilities + curves).sorted { $0.along < $1.along }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token, self.routeID == route.id else { return }
-                self.lights = parsed.lights
-                self.facilities = mergedFacilities
-                self.speedZones = parsed.speedZones
-                self.laneZones = parsed.laneZones
-                self.fuelStops = parsed.fuelStops
+                if merge {
+                    // 0.16.2.220（M5）：增量段合并（按沿程去重），覆盖终点推进
+                    self.lights = Self.mergeLights(self.lights, parsed.lights)
+                    self.facilities = Self.mergeFacilities(self.facilities, parsed.facilities)
+                    self.speedZones = (self.speedZones + parsed.speedZones).sorted { $0.along < $1.along }
+                    self.laneZones = (self.laneZones + parsed.laneZones).sorted { $0.along < $1.along }
+                    self.fuelStops = (self.fuelStops + parsed.fuelStops).sorted { $0.along < $1.along }
+                    self.coveredUntilM = max(self.coveredUntilM, segmentEndM)
+                    self.segmentFetchInFlight = false
+                } else {
+                    self.lights = parsed.lights
+                    self.facilities = (parsed.facilities + curves).sorted { $0.along < $1.along }
+                    self.speedZones = parsed.speedZones
+                    self.laneZones = parsed.laneZones
+                    self.fuelStops = parsed.fuelStops
+                    self.coveredUntilM = max(self.coveredUntilM, min(segmentEndM, route.cum.last ?? segmentEndM))
+                }
                 self.revision += 1
-                self.status = "OSM：\(parsed.lights.count) 红绿灯 · \(parsed.facilities.count) 电子眼/警示 · \(parsed.speedZones.count) 限速 · \(parsed.laneZones.count) 车道 · \(parsed.fuelStops.count) 加油站"
+                self.status = "OSM：\(self.lights.count) 红绿灯 · \(self.facilities.count) 电子眼/警示 · \(self.speedZones.count) 限速 · \(self.laneZones.count) 车道 · \(self.fuelStops.count) 加油站"
             }
         }
         DispatchQueue.main.async { [weak self] in
@@ -278,20 +335,31 @@ final class OverseasOsmMetadata: ObservableObject {
     /// 0.16.2.216：走廊延长到 30km（15km 外抽样间距放大到 ≤900m，总点数 ≤190）；
     /// 超时放宽到 45s，避免长途路线后半程没有红绿灯/限速。
     /// 注意：输出模式必须保留 `body`——`out tags` 不带节点经纬度，解析会全部丢弃。
-    private static func buildOverpassQuery(_ route: MotorRoute) -> String? {
+    /// 0.16.2.220（M5）：按沿程区间 [fromM, toM] 构建走廊查询，
+    /// 首查 0–30km，接近覆盖末端时增量查下一段 25km 并合并。
+    private static func buildOverpassQuery(_ route: MotorRoute, fromM: Double = 0, toM: Double = 30_000) -> String? {
         guard !route.points.isEmpty else { return nil }
         let cum = route.cum
         var sampled: [MotorPoint] = []
         var lastAlong = -1000.0
         for (i, p) in route.points.enumerated() {
             let along = (i < cum.count) ? cum[i] : 0
-            if along > 30_000 { break }
+            if along < fromM { continue }
+            if along > toM { break }
             // 近端 320m 一点（路口密度高），15km 外逐级放大到 900m，控制查询体长度。
-            let spacing = along < 15_000 ? 320.0 : min(900.0, 320.0 * (1 + (along - 15_000) / 5_000))
-            if sampled.isEmpty || (along - lastAlong) >= spacing || i == route.points.count - 1 {
+            let rel = along - fromM
+            let spacing = rel < 15_000 ? 320.0 : min(900.0, 320.0 * (1 + (rel - 15_000) / 5_000))
+            if sampled.isEmpty || (along - lastAlong) >= spacing {
                 sampled.append(p)
                 lastAlong = along
                 if sampled.count >= 190 { break }
+            }
+        }
+        // 区间终点补一个采样点，避免走廊在段尾缺口
+        if let lastIdx = cum.lastIndex(where: { $0 <= toM }), lastIdx < route.points.count {
+            let tail = route.points[lastIdx]
+            if sampled.last.map({ RouteShape.metres($0, tail) > 50 }) ?? true {
+                sampled.append(tail)
             }
         }
         guard !sampled.isEmpty else { return nil }
@@ -312,6 +380,7 @@ final class OverseasOsmMetadata: ObservableObject {
           way["maxspeed"](\(corr));
           way["turn:lanes"](\(corr));
           way["turn:lanes:forward"](\(corr));
+          way["turn:lanes:backward"](\(corr));
           way["surface"~"^(gravel|dirt|unpaved|sand|mud|compacted)$"](\(corr));
         );
         out body center;
@@ -334,27 +403,32 @@ final class OverseasOsmMetadata: ObservableObject {
         let cum = route.cum
         guard pts.count >= 2, cum.count == pts.count else { return nil }
 
-        // 对路线按最多 ~600 点抽样做快速投影匹配
-        let step = max(1, pts.count / 600)
-        var sampleIdx: [Int] = []
-        sampleIdx.reserveCapacity(pts.count / step + 2)
-        var idx = 0
-        while idx < pts.count { sampleIdx.append(idx); idx += step }
-        if sampleIdx.last != pts.count - 1 { sampleIdx.append(pts.count - 1) }
-
+        // 0.16.2.220（审核 M6）：点到线段投影（旧版抽样点投影 along 误差 ±25m 以上，
+        // 红绿灯被误杀/限速归属错位）。对全部线段做投影并带粗筛：
+        // 先用经纬度包围盒快速跳过远段，长路线仍可控（解析在后台线程）。
         func project(_ lat: Double, _ lng: Double, maxDist: Double) -> Double? {
+            let scale = cos(lat * .pi / 180) * 111320
+            let latPad = (maxDist + 50) / 111320
+            let lngPad = (maxDist + 50) / max(1, scale)
             var bestD = maxDist
             var bestAlong: Double?
-            for si in sampleIdx {
-                let p = pts[si]
-                let d = RouteShape.metres(MotorPoint(lat: lat, lng: lng), p)
+            for i in 1..<pts.count {
+                let a = pts[i - 1], b = pts[i]
+                if max(a.lat, b.lat) < lat - latPad || min(a.lat, b.lat) > lat + latPad { continue }
+                if max(a.lng, b.lng) < lng - lngPad || min(a.lng, b.lng) > lng + lngPad { continue }
+                let ax = (a.lng - lng) * scale, ay = (a.lat - lat) * 111320
+                let dx = (b.lng - a.lng) * scale, dy = (b.lat - a.lat) * 111320
+                let len2 = dx * dx + dy * dy
+                let t = len2 < 0.01 ? 0 : min(1, max(0, -(ax * dx + ay * dy) / len2))
+                let d = hypot(ax + t * dx, ay + t * dy)
                 if d < bestD {
                     bestD = d
-                    bestAlong = cum[si]
+                    bestAlong = cum[i - 1] + t * (cum[i] - cum[i - 1])
                 }
             }
             return bestAlong
         }
+
 
         var lights: [Light] = []
         var facilities: [Facility] = []
@@ -398,7 +472,15 @@ final class OverseasOsmMetadata: ObservableObject {
                    let along = project(la, lo, maxDist: 65) {
                     speedZones.append(SpeedZone(along: along, speed: kmh))
                 }
-                if let rawLanes = (tags["turn:lanes:forward"] as? String) ?? (tags["turn:lanes"] as? String),
+                // 0.16.2.220（审核 M6）：车道方向归属。turn:lanes:forward 是
+                // way 绘制方向的车道；只有 backward 时是反方向车道，显示会左右
+                // 镜像引导进错车道——直接不用。无方向后缀的 turn:lanes 在双向路
+                // 上默认按 forward 解释（OSM 约定），保留但优先级最低。
+                // 注：way 绘制方向与路线方向是否一致无 geometry 时无法确证，
+                // 这是无 geom 输出下的保守取舍（宁可合成车道兜底，不镜像）。
+                let forwardLanes = (tags["turn:lanes:forward"] as? String)
+                    ?? (tags["turn:lanes:backward"] == nil ? (tags["turn:lanes"] as? String) : nil)
+                if let rawLanes = forwardLanes,
                    let along = project(la, lo, maxDist: 55) {
                     let parsedLanes = parseTurnLanes(rawLanes)
                     if !parsedLanes.isEmpty {

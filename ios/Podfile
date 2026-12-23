@@ -1,9 +1,7 @@
 # MotoNav iOS 版（版本见 MotoNav/Config.swift）
 # 高德导航（自带 3D 地图）+ 高德搜索
 platform :ios, '15.0'
-# 腾讯位置服务私有 Specs（TencentNavKit 所在源；2026-12 起 cdn 源进入只读不再收新版本）
 source 'https://cdn.cocoapods.org/'
-source 'https://github.com/TencentLBS/Specs.git'
 # ios/ 目录下现在有两个 xcodeproj（主 App + 独立 watchOS 工程），
 # 不指定的话 CocoaPods 会报 "Could not automatically select an Xcode project"。
 project 'MotoNav.xcodeproj'
@@ -15,8 +13,6 @@ target 'MotoNav' do
   # 0.16.2.188：Google 源手机端底图。10.x 起最低 iOS 16、11.x 起最低 iOS 17，
   # 工程部署目标是 iOS 15 → 锁 9.4（最后支持 iOS 15 的大版本）。
   pod 'GoogleMaps', '~> 9.4'
-  # 红绿灯读秒：TencentNavKit 骑行静默导航（libwebp 是官方要求的手动依赖）
-  pod 'TencentNavKit', '7.11.1'
   pod 'libwebp'
 end
 

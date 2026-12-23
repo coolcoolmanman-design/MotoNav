@@ -22,7 +22,28 @@ final class SearchService: NSObject, ObservableObject {
     @Published var results: [Place] = []
     @Published var status = ""
     private var api: AMapSearchAPI?
-    private var cache: [String: [Place]] = [:]         // 关键词 → 结果（只存在内存里）
+    // 0.16.2.220（审核 M7）：cache key 含区域+provider（同关键词切源不命中旧源结果），
+    // 上限 50 条 FIFO 淘汰；searchGeneration 让慢请求回来时先验代际，旧结果不覆盖新查询。
+    private var cache: [String: [Place]] = [:]
+    private var cacheOrder: [String] = []
+    private var searchGeneration = 0
+    private var googleTask: URLSessionDataTask?
+
+    private func cacheKey(_ text: String) -> String {
+        let region = Settings.shared.overseasNav ? "ov" : "cn"
+        let provider = Settings.shared.overseasNav
+            ? (Settings.shared.overseasProvider == .google ? "google" : "apple")
+            : "amap"
+        return "\(region)|\(provider)|\(text)"
+    }
+    private func cacheStore(_ text: String, _ items: [Place]) {
+        let key = cacheKey(text)
+        if cache[key] == nil { cacheOrder.append(key) }
+        cache[key] = items
+        while cacheOrder.count > 50 {
+            cache.removeValue(forKey: cacheOrder.removeFirst())
+        }
+    }
 
     override init() {
         super.init()
@@ -36,7 +57,9 @@ final class SearchService: NSObject, ObservableObject {
         api?.delegate = nil
         api = AMapSearchAPI()
         if let d = (self as AnyObject) as? AMapSearchDelegate { api?.delegate = d }
-        cache = [:]
+        cache = [:]; cacheOrder = []
+        searchGeneration += 1
+        appleSearch?.cancel(); nominatimTask?.cancel(); googleTask?.cancel()
     }
 
     /// 按了“搜索”时调用（每按一次最多查一次）。
@@ -45,15 +68,12 @@ final class SearchService: NSObject, ObservableObject {
     func search(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { clear(); return }
-        if let r = cache[t], !r.isEmpty {               // 查过的不再花额度
-            // 区域已切换时旧缓存坐标/源不符，弃用重搜
-            let cachedOverseas = !Self.inChina(r[0].lat, r[0].lng)
-            if cachedOverseas == Settings.shared.overseasNav {
-                results = r
-                status = ""
-                return
-            }
-            cache.removeValue(forKey: t)
+        searchGeneration += 1                          // 0.16.2.220（M7）：新查询作废旧请求
+        appleSearch?.cancel(); nominatimTask?.cancel(); googleTask?.cancel()
+        if let r = cache[cacheKey(t)], !r.isEmpty {    // 查过的不再花额度（key 已含区域+provider）
+            results = r
+            status = ""
+            return
         }
         if Settings.shared.overseasNav {
             if Settings.shared.overseasProvider == .google {
@@ -66,7 +86,9 @@ final class SearchService: NSObject, ObservableObject {
         searchAmap(text: t)
     }
 
+    private var amapSearchGeneration = 0
     private func searchAmap(text: String) {
+        amapSearchGeneration = searchGeneration
         let req = AMapInputTipsSearchRequest()
         req.keywords = text
         if let loc = LocationService.shared.location {
@@ -84,6 +106,7 @@ final class SearchService: NSObject, ObservableObject {
     /// 现在三层：① 已知海外锚点做 region 偏置；② 结果过滤国内点；③ 只剩国内点时 CLGeocoder 全球地理编码兜底。
     private var appleSearch: MKLocalSearch?
     private func searchApple(text: String) {
+        let generation = searchGeneration
         status = "搜索中…"
         let req = MKLocalSearch.Request()
         req.naturalLanguageQuery = text
@@ -95,31 +118,36 @@ final class SearchService: NSObject, ObservableObject {
         appleSearch = search
         search.start { [weak self] response, error in
             DispatchQueue.main.async {
-                guard let self = self else { return }
-                let all = (response?.mapItems ?? []).prefix(20).map { item -> Place in
+                guard let self = self, self.searchGeneration == generation else { return }
+                // 0.16.2.220（审核 H2）：不再用 GCJ 边界框判国家——首尔/乌兰巴托/河内
+                // 都在框内会被全过滤成「搜不到」。改按 placemark 的 isoCountryCode
+                // 排除中国大陆结果（人在国内搜海外时 MapKit 强偏置国内同名点）；
+                // 国家未知的结果保留，不误杀。
+                let items = (response?.mapItems ?? []).prefix(20).compactMap { item -> Place? in
+                    if let cc = item.placemark.isoCountryCode, cc == "CN" { return nil }
                     let c = item.placemark.coordinate
                     return Place(name: item.name ?? "", address: self.appleAddress(item.placemark),
                                  lat: c.latitude, lng: c.longitude)
                 }
-                // 海外态只留海外点（inChina 边界框与固件判定一致）
-                let items = all.filter { !Self.inChina($0.lat, $0.lng) }
                 if !items.isEmpty {
                     self.results = items
-                    self.cache[text] = items
+                    self.cacheStore(text, items)
                     self.status = ""
                     return
                 }
                 // 0.16.2.198：MKLocalSearch 空手而归 → CLGeocoder → OSM Nominatim 全球免 Key 兜底（解决国内 IP 下 Apple MapKit 无法搜海外地址）
-                self.geocodeApple(text) { geo in
+                self.geocodeApple(text, generation: generation) { geo in
+                    guard self.searchGeneration == generation else { return }
                     if !geo.isEmpty {
                         self.results = geo
-                        self.cache[text] = geo
+                        self.cacheStore(text, geo)
                         self.status = ""
                         return
                     }
-                    self.searchNominatim(text) { osm in
+                    self.searchNominatim(text, generation: generation) { osm in
+                        guard self.searchGeneration == generation else { return }
                         self.results = osm
-                        self.cache[text] = osm
+                        self.cacheStore(text, osm)
                         if !osm.isEmpty {
                             self.status = ""
                         } else if let e = error {
@@ -137,7 +165,7 @@ final class SearchService: NSObject, ObservableObject {
 
     /// 0.16.2.198：免 Key OpenStreetMap Nominatim 全球搜索兜底（WGS-84），解决国内网络下 Apple MKLocalSearch/CLGeocoder 搜不到海外地点的问题。
     private var nominatimTask: URLSessionDataTask?
-    private func searchNominatim(_ text: String, done: @escaping ([Place]) -> Void) {
+    private func searchNominatim(_ text: String, generation: Int, done: @escaping ([Place]) -> Void) {
         nominatimTask?.cancel()
         var comp = URLComponents(string: "https://nominatim.openstreetmap.org/search")!
         comp.queryItems = [
@@ -157,16 +185,21 @@ final class SearchService: NSObject, ObservableObject {
                let data,
                let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
                 for obj in arr {
+                    // 0.16.2.220（H2）：按 address.countrycode 排除中国大陆，不用边界框
+                    let cc = ((obj["address"] as? [String: Any])?["countrycode"] as? String)?.lowercased()
                     guard let latStr = obj["lat"] as? String, let lngStr = obj["lon"] as? String,
                           let lat = Double(latStr), let lng = Double(lngStr),
-                          !Self.inChina(lat, lng) else { continue }
+                          cc != "cn" else { continue }
                     let display = obj["display_name"] as? String ?? ""
                     let rawName = (obj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let name = rawName.isEmpty ? (display.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? text) : rawName
                     items.append(Place(name: name, address: display, lat: lat, lng: lng))
                 }
             }
-            DispatchQueue.main.async { done(items) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.searchGeneration == generation else { return }
+                done(items)
+            }
         }
         nominatimTask = task
         task.resume()
@@ -175,21 +208,26 @@ final class SearchService: NSObject, ObservableObject {
     /// 0.16.2.187：海外搜索的 region 偏置锚点（WGS-84）。
     /// 优先手动起点（海外），其次最近一次选中的海外历史点；都没有则 nil（不偏置，走 CLGeocoder 兜底）。
     private static func overseasAnchor() -> CLLocationCoordinate2D? {
-        if let s = NaviBridge.shared.manualStart, !inChina(s.lat, s.lng) {
-            return CLLocationCoordinate2D(latitude: s.lat, longitude: s.lng)
-        }
+        // 0.16.2.220（H2）：边界框会把首尔等海外手动起点误判为国内而丢弃锚点。
+        // 海外历史桶（按区域态分桶）最可信，优先；手动起点是用户显式选择，次之，
+        // 不再用坐标框二次审查。
         if let h = History.shared.placesOV.first {
             return CLLocationCoordinate2D(latitude: h.lat, longitude: h.lng)
+        }
+        if let s = NaviBridge.shared.manualStart {
+            return CLLocationCoordinate2D(latitude: s.lat, longitude: s.lng)
         }
         return nil
     }
 
     /// 0.16.2.187：Apple 全球地理编码兜底（免 key），只留海外点，返回 WGS-84。
-    private func geocodeApple(_ text: String, done: @escaping ([Place]) -> Void) {
-        CLGeocoder().geocodeAddressString(text) { placemarks, _ in
+    private func geocodeApple(_ text: String, generation: Int, done: @escaping ([Place]) -> Void) {
+        CLGeocoder().geocodeAddressString(text) { [weak self] placemarks, _ in
             DispatchQueue.main.async {
+                guard let self, self.searchGeneration == generation else { return }
                 let items = (placemarks ?? []).prefix(20).compactMap { pm -> Place? in
-                    guard let c = pm.location?.coordinate, !Self.inChina(c.latitude, c.longitude) else { return nil }
+                    // 0.16.2.220（H2）：isoCountryCode 排除中国大陆，不用边界框
+                    guard let c = pm.location?.coordinate, pm.isoCountryCode != "CN" else { return nil }
                     let name = pm.name ?? text
                     let addr = [pm.locality, pm.administrativeArea, pm.country, pm.thoroughfare, pm.subThoroughfare]
                         .compactMap { $0 }.joined(separator: " ")
@@ -207,6 +245,7 @@ final class SearchService: NSObject, ObservableObject {
 
     /// Google：Places API (New) Text Search（POST + fieldMask），返回 WGS-84。
     private func searchGoogle(text: String) {
+        let generation = searchGeneration
         let key = Settings.shared.googleKeyInUse
         guard !key.isEmpty else { status = "请先在 Key 设置填写 Google Maps API Key（Places API）"; return }
         status = "搜索中…"
@@ -229,9 +268,10 @@ final class SearchService: NSObject, ObservableObject {
         req.setValue(key, forHTTPHeaderField: "X-Goog-Api-Key")
         req.setValue("places.displayName,places.formattedAddress,places.location", forHTTPHeaderField: "X-Goog-FieldMask")
         req.httpBody = httpBody
-        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+        googleTask?.cancel()
+        let task = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.searchGeneration == generation else { return }
                 if let error = error { self.status = "Google 搜索失败：\(error.localizedDescription)"; return }
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard code == 200, let data = data,
@@ -248,23 +288,34 @@ final class SearchService: NSObject, ObservableObject {
                 }
                 // 区域由首页显式选择，搜索不再按坐标自动切源。
                 self.results = items
-                self.cache[text] = items
+                self.cacheStore(text, items)
                 self.status = items.isEmpty ? "没找到，换个说法试试" : ""
             }
-        }.resume()
+        }
+        googleTask = task
+        task.resume()
     }
 
-    func clear() { results = []; status = "" }
+    func clear() {
+        // 0.16.2.220（M7）：clear 同时作废在途请求，旧结果不再回填
+        searchGeneration += 1
+        appleSearch?.cancel(); nominatimTask?.cancel(); googleTask?.cancel()
+        results = []; status = ""
+    }
 
     // MARK: - 区域自动识别（0.16.2.182）
-    /// 中国边界框（与 MapGeo.outOfChina 一致）。GCJ 与 WGS 在这个尺度上判定结果相同。
-    /// 中国边界框（与固件判定一致）。fileprivate：同文件的 History 分桶也要用。
+    /// 中国边界框（与 MapGeo.outOfChina 一致）。0.16.2.220（审核 H2）：此框只是
+    /// GCJ-02 偏移的适用范围，**不是国界**（首尔/乌兰巴托/河内/海参崴都在框内）。
+    /// 海外搜索过滤与历史分桶已改按 countryCode / 区域态，不再用它判国家；
+    /// 仅保留给旧版历史数据的一次性迁移做粗分。
     fileprivate static func inChina(_ lat: Double, _ lng: Double) -> Bool {
         lng >= 72.004 && lng <= 137.8347 && lat >= 0.8293 && lat <= 55.8271
     }
 
     @objc(onInputTipsSearchDone:response:)
     func mnTipsDone(_ request: AMapInputTipsSearchRequest?, response: AMapInputTipsSearchResponse?) {
+        // 0.16.2.220（M7）：旧查询的回调不覆盖新查询（高德 SDK 无 cancel，靠代际丢弃）
+        guard amapSearchGeneration == searchGeneration else { return }
         let tips = response?.tips ?? []
         let items = tips.compactMap { (tip: AMapTip) -> Place? in
             guard let p = tip.location else { return nil }          // 没有坐标的是“搜索建议词”，跳过
@@ -274,12 +325,13 @@ final class SearchService: NSObject, ObservableObject {
         let text = request?.keywords ?? ""
         // 区域由首页「导航区域」显式选择，高德搜索保持国内链路，不再按坐标自动切源。
         results = items
-        if !text.isEmpty { cache[text] = items }
+        if !text.isEmpty { cacheStore(text, items) }
         status = items.isEmpty ? "没找到，换个说法试试" : ""
     }
 
     @objc(AMapSearchRequest:didFailWithError:)
     func mnSearchFail(_ request: Any?, error: NSError?) {
+        guard amapSearchGeneration == searchGeneration else { return }
         let code = error?.code ?? 0
         let bid = Bundle.main.bundleIdentifier ?? ""
         switch code {
@@ -304,9 +356,9 @@ final class SearchService: NSObject, ObservableObject {
 /// 旧版单列表（key "nav_history"）首次启动自动按坐标迁移拆分，海外点自动归位。
 final class History: ObservableObject {
     static let shared = History()
-    /// 国内历史（点在中国边界框内）
+    /// 国内历史（国内区域态下选过的点）
     @Published private(set) var placesCN: [SearchService.Place] = []
-    /// 海外历史（点在中国边界框外）
+    /// 海外历史（海外区域态下选过的点）
     @Published private(set) var placesOV: [SearchService.Place] = []
     /// 兼容旧调用点：跟随当前导航区域态（国内卡片看国内桶，海外卡片看海外桶）。
     var places: [SearchService.Place] { Settings.shared.overseasNav ? placesOV : placesCN }
@@ -335,9 +387,11 @@ final class History: ObservableObject {
         ["n": p.name, "a": p.address, "la": p.lat, "lo": p.lng]
     }
 
-    /// 按坐标自动归桶：国内点进国内历史，海外点进海外历史（搜索点选/规划/导入分享统一走这里，调用方不用关心区域）。
-    func add(_ p: SearchService.Place) {
-        if SearchService.inChina(p.lat, p.lng) { add(p, to: &placesCN) } else { add(p, to: &placesOV) }
+    /// 0.16.2.220（审核 H2）：按当前导航区域态归桶，不再用 GCJ 边界框判国家
+    /// （首尔等框内海外点旧版被塞进国内桶，海外「最近去过」永远不显示）。
+    /// 导入分享等明确国内的入口传 overseas: false 强制国内桶。
+    func add(_ p: SearchService.Place, overseas: Bool? = nil) {
+        if overseas ?? Settings.shared.overseasNav { add(p, to: &placesOV) } else { add(p, to: &placesCN) }
         saveCN(); saveOV()
     }
 
@@ -368,40 +422,22 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     @Published var location: CLLocation?
     @Published private(set) var backgroundPermissionNotGranted = false
 
-    // .160 速度兜底：CLLocation.speed 在真机导航中可能是 -1（无效），
-    // 诊断里的 max(0, speed) 会把它伪装成 0.0，导航就永远显示 0。
-    // 用手机 GPS 相邻定点位移反推，窗口 0.7~3s、精度 <=60m、位移 >=2m，
-    // 且只在 1Hz 低频锚点上算，避免 .153 那种每帧抖动。
-    private var speedAnchor: CLLocation?
+    // 0.16.2.220（.221 基线）：3~6s 滑动位置窗口（环形缓冲）反推车速与航向，修复旧单锚点每 1 秒清零导致
+    // 精度 21m 时 26km/h 以下（精度 35m 时 44km/h 以下）位移推速被数学锁死为 0 的问题。
+    // 审核 M4 的两窗一致性尖峰抑制叠加在滑窗之上（derivedPrevKmh），不恢复 speedAnchor 旧锚点逻辑。
+    private var speedHistory: [CLLocation] = []
+    private var derivedPrevKmh = -1          // 审核 M4：上一窗推速，两窗同向才采信大跳变
     private(set) var derivedSpeedKmh = -1    // -1 = 没有有效位移样本
     private(set) var derivedSpeedAt = Date.distantPast
+    private(set) var derivedCourseDeg = -1.0 // -1 = 没有有效位移航向
+    private(set) var derivedCourseAt = Date.distantPast
     private var lastFixAt = Date.distantPast
     private var preciseRequested = false
     private var bgActivitySession: Any?    // iOS 17+ CLBackgroundActivitySession，防止锁屏/灵动岛期间系统降频 GNSS
-    private var suspendedForAmap = false   // 0.16.2.211：国内高德真实导航期间彻底暂停本机第二个 CLLocationManager，完全交由高德 SDK 独占定位
 
-    /// 0.16.2.211：国内高德真实导航期间挂起 LocationService，避免多 CLLocationManager 争抢 GNSS 硬件；退出导航后恢复。
-    func suspendForAmapNavi(_ suspend: Bool) {
-        suspendedForAmap = suspend
-        if suspend {
-            preciseRequested = false
-            lm.stopUpdatingLocation()
-            lm.allowsBackgroundLocationUpdates = false
-            lm.showsBackgroundLocationIndicator = false
-            if #available(iOS 17.0, *) {
-                (bgActivitySession as? CLBackgroundActivitySession)?.invalidate()
-                bgActivitySession = nil
-            }
-            refreshBackgroundPermissionWarning()
-        } else {
-            lm.desiredAccuracy = kCLLocationAccuracyBest
-            lm.distanceFilter = kCLDistanceFilterNone
-            lm.pausesLocationUpdatesAutomatically = true
-            lm.allowsBackgroundLocationUpdates = false
-            lm.showsBackgroundLocationIndicator = false
-            lm.startUpdatingLocation()
-        }
-    }
+    // 0.16.2.220（审核 L9）：删除 suspendForAmapNavi 死代码（已无调用方，且与
+    // .219「高德强定位断流时手机 GPS 兜底」需求冲突）；suspendedForAmap 标记一并移除，
+    // LocationService 不再有被旧挂起状态拦住的路径。
 
     /// 硬件多普勒车速可用时才采用；精度过差（>6m/s）时才拒绝，未知(-1)但速度有效仍放行。
     static func hasValidDopplerSpeed(_ c: CLLocation) -> Bool {
@@ -433,8 +469,9 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
     /// 巡航/真实导航时打开：高精度、后台持续（蓝条保活 + iOS 17+ CLBackgroundActivitySession 防 GNSS 降频）
     func setPrecise(_ on: Bool) {
         preciseRequested = on
-        suspendedForAmap = false          // 0.16.2.219：setPrecise 即恢复/保持 App 定位，不再被旧的挂起标记拦住
-        lm.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
+        // 0.16.2.220（审核 L9）：非导航态降到百米级预热，不再常开 Best 耗电；
+        // 搜索/规划需要精确起点时会先 setPrecise(true) 或等新鲜帧（H6）。
+        lm.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyHundredMeters
         lm.distanceFilter = kCLDistanceFilterNone
         // .otherNavigation：保留 1Hz 卫星 GNSS + 硬件多普勒测速，同时避免车载 CarPlay 外部 GPS 劫持/混入劣质定位
         lm.activityType = on ? (WebMotorSession.shared.running && WebMotorSession.shared.route?.request.bicycle == true ? .fitness : .otherNavigation) : .other
@@ -492,47 +529,89 @@ final class LocationService: NSObject, ObservableObject, CLLocationManagerDelega
         return "权限\(st)\(accNote) 还没有任何定位帧"
     }
 
-    /// .163：用手机 GPS 位移反推车速（km/h）。窗口放宽至 0.7~12s、精度 <=100m，
-    /// 避免 iOS 节流到 4~5s 一帧时把位移推速直接清零成 -1。
-    /// .200：恢复 .163 的宽松门槛（.178 收紧到 dt<=6s / acc<=40m / 噪声地板 acc*0.25，
-    /// 在 iOS 节流到 4~6s 一帧 + acc≈18m 的实测条件下双路车速同时失效 → 圆屏车速恒 0）。
-    /// 同时修掉 .178 引入的锚点污染：多普勒有效时不再无条件覆盖 speedAnchor，
-    /// 否则多普勒一失效，位移窗口只剩一帧间隔、必然推不出速度。
+    /// 0.16.2.220：用 3~6s 滑动窗口（环形缓冲）从手机 GPS 反推车速与航向。
+    /// 窗口随精度自适应（<=20m 用 3s，<=40m 用 4.5s，<=65m 用 6s），不再每 1s 重置锚点，
+    /// 彻底解决 acc=20~40m 时中低速被 noiseFloor 数学清零的问题。
     private func updateDerivedSpeed(_ c: CLLocation) {
-        // 0.16.2.207：收紧位移推速精度上限 100m → 35m，并按精度加噪声地板，避免 71m/167m 基站跳变推出虚高车速
-        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 35 else { return }
-        if LocationService.hasValidDopplerSpeed(c) {
-            if speedAnchor == nil || c.timestamp.timeIntervalSince(speedAnchor!.timestamp) >= 1.0 {
-                speedAnchor = c
+        let nowWall = Date()
+        if c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 65 {
+            if let last = speedHistory.last, c.timestamp.timeIntervalSince(last.timestamp) < 0 {
+                speedHistory.removeAll()
             }
-            derivedSpeedKmh = Int((c.speed * 3.6).rounded())
-            derivedSpeedAt = Date()
+            let cutoff = c.timestamp.addingTimeInterval(-10.5)
+            speedHistory.removeAll { $0.timestamp < cutoff }
+            if speedHistory.isEmpty || c.timestamp.timeIntervalSince(speedHistory.last!.timestamp) >= 0.4 {
+                speedHistory.append(c)
+                if speedHistory.count > 30 { speedHistory.removeFirst(speedHistory.count - 30) }
+            }
+        }
+        if LocationService.hasValidDopplerSpeed(c) {
+            derivedSpeedKmh = min(250, Int((c.speed * 3.6).rounded()))   // 审核 M4：多普勒上限 cap
+            derivedPrevKmh = derivedSpeedKmh
+            derivedSpeedAt = nowWall
+            if c.course >= 0 {
+                derivedCourseDeg = c.course
+                derivedCourseAt = nowWall
+            }
             return
         }
-        let now = c.timestamp
-        guard let a = speedAnchor else { speedAnchor = c; return }
-        let dt = now.timeIntervalSince(a.timestamp)
-        guard dt >= 0.7 else { return }
-        speedAnchor = c
-        if dt > 12.0 { derivedSpeedKmh = -1; return }
+        guard c.horizontalAccuracy >= 0, c.horizontalAccuracy <= 65 else { return }
+        let acc = c.horizontalAccuracy
+        let targetDt: Double = acc <= 20 ? 3.0 : (acc <= 40 ? 4.5 : 6.0)
+        let minDt: Double = acc <= 20 ? 1.8 : (acc <= 40 ? 2.8 : 3.8)
+        let maxDt: Double = acc <= 20 ? 8.0 : (acc <= 40 ? 9.0 : 10.5)
+        var bestAnchor: CLLocation?
+        var bestErr = Double.greatestFiniteMagnitude
+        for s in speedHistory {
+            let dt = c.timestamp.timeIntervalSince(s.timestamp)
+            guard dt >= minDt && dt <= maxDt else { continue }
+            let err = abs(dt - targetDt)
+            if err < bestErr { bestErr = err; bestAnchor = s }
+        }
+        guard let a = bestAnchor else { return }
+        let dt = c.timestamp.timeIntervalSince(a.timestamp)
         let d = c.distance(from: a)
-        let noiseFloor = max(2.0, c.horizontalAccuracy * 0.35)
+        let effAcc = max(acc, a.horizontalAccuracy)
+        // 噪声地板：.221 滑窗版 max(3.5, min(18, effAcc×0.30)) 已等价实现审核 M4
+        // 的静止抖动防护且与 3~6s 窗口匹配；M4 原式 max(8, acc×0.8) 是给 0.7~3s
+        // 单锚点窗的，套到滑窗会把 acc=35m 时 <22km/h 重新锁死为 0，故不采用原式。
+        let noiseFloor = max(3.5, min(18.0, effAcc * 0.30))
         if d < noiseFloor {
-            derivedSpeedKmh = 0
-            derivedSpeedAt = Date()
+            if dt >= targetDt {
+                derivedSpeedKmh = 0
+                derivedPrevKmh = 0
+                derivedSpeedAt = nowWall
+            }
             return
         }
-        let rawKmh = min(300.0, d / dt * 3.6)
-        if derivedSpeedKmh > 0 && Date().timeIntervalSince(derivedSpeedAt) < 4.0 {
-            derivedSpeedKmh = Int((rawKmh * 0.65 + Double(derivedSpeedKmh) * 0.35).rounded())
-        } else {
-            derivedSpeedKmh = Int(rawKmh.rounded())
+        // 审核 M4：上限 cap 160（.221 原 220），摩托车场景以上的位移推速必是跳点
+        let rawKmh = min(160.0, d / dt * 3.6)
+        let inst = Int(rawKmh.rounded())
+        // 审核 M4 两窗一致性：与上一窗差大且上一窗为静止/低速时，先只记不采信，
+        // 下一窗同向大速度才放行（真起步/重捕获晚一窗，抖动尖峰被挡）。
+        if derivedPrevKmh >= 0, derivedPrevKmh <= 10, inst > 55,
+           nowWall.timeIntervalSince(derivedSpeedAt) < 4.0 {
+            derivedPrevKmh = inst
+            return
         }
-        derivedSpeedAt = Date()
+        derivedPrevKmh = inst
+        if derivedSpeedKmh > 0 && nowWall.timeIntervalSince(derivedSpeedAt) < 5.0 {
+            derivedSpeedKmh = Int((rawKmh * 0.55 + Double(derivedSpeedKmh) * 0.45).rounded())
+        } else {
+            derivedSpeedKmh = inst
+        }
+        derivedSpeedAt = nowWall
+        if d >= noiseFloor * 1.35 {
+            let dN = (c.coordinate.latitude - a.coordinate.latitude) * 111_320.0
+            let dE = (c.coordinate.longitude - a.coordinate.longitude) * 111_320.0 * cos(a.coordinate.latitude * .pi / 180.0)
+            var deg = atan2(dE, dN) * 180.0 / .pi
+            if deg < 0 { deg += 360.0 }
+            derivedCourseDeg = deg
+            derivedCourseAt = nowWall
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard !suspendedForAmap else { return }
         location = locations.last
         if let l = locations.last {
             updateDerivedSpeed(l)

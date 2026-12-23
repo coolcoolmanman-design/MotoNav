@@ -5,10 +5,101 @@
 //  - 局域网 UDP 广播监听（端口 19876，iPhone 开个人热点给安卓副机/车机时零配置直连）
 //  - 可选 HTTP JSON 轮询（1Hz，支持自建局域网/公网中继 URL）
 //  - 兼容高德车机版 KEY_TYPE=60073 JSON（clearLights / lightsData:[{status,countdown,dir}] / 单灯）
-//  - 收到有效读秒后写入 TencentLightBridge.applyExternalLights，同时驱动 iPhone HUD 与圆屏 #TL/#TLS
+//  - 收到有效读秒后写入 ExternalLightStore.applyExternalLights，同时驱动 iPhone HUD 与圆屏 #TL/#TLS
 
 import Foundation
+import CoreLocation
 import Network
+
+/// 纯 Swift 外部红绿灯读秒状态（零第三方 SDK 依赖；仅接收 UDP 19876 / HTTP JSON）
+final class ExternalLightStore: ObservableObject {
+    static let shared = ExternalLightStore()
+
+    struct Light {
+        var state = -99          // 0红 1绿 2黄；-99 = 无数据
+        var countdown = -1       // 当前灯态剩余秒
+        var distance = -1        // 到路口沿路线剩余距离（米）
+        var at = Date.distantPast
+    }
+    struct JunctionLight: Identifiable {
+        let id: String
+        var state: Int
+        var countdown: Int
+        var distance: Int
+        var coord: CLLocationCoordinate2D
+        var at: Date
+    }
+
+    @Published private(set) var light = Light()
+    @Published private(set) var junctionLights: [JunctionLight] = []
+    var onLightChange: (() -> Void)?
+
+    var displayLights: [JunctionLight] {
+        let now = Date()
+        return junctionLights.filter {
+            now.timeIntervalSince($0.at) < 8 && $0.state >= 0 && $0.state <= 2 && $0.distance >= 0 && $0.countdown >= 0
+        }
+    }
+
+    func currentFields() -> (state: Int, sec: Int, dist: Int)? {
+        guard light.at != .distantPast else { return nil }
+        guard Date().timeIntervalSince(light.at) < 8 else { return nil }
+        guard light.state >= 0, light.state <= 2 else { return nil }
+        return (light.state, light.countdown, light.distance)
+    }
+
+    func applyExternalLights(_ items: [(state: Int, sec: Int, dir: Int)], clear: Bool) {
+        let now = Date()
+        if clear || items.isEmpty {
+            light = Light()
+            junctionLights = []
+            BleLink.shared.send("#TL,0")
+            onLightChange?()
+            return
+        }
+        let zeroCoord = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+        junctionLights = items.prefix(2).enumerated().map { idx, item in
+            JunctionLight(id: "ext-\(idx)-\(item.dir)", state: item.state, countdown: item.sec, distance: 0, coord: zeroCoord, at: now)
+        }
+        if let first = items.first {
+            light = Light(state: first.state, countdown: first.sec, distance: 0, at: now)
+        }
+        pushMultiToRoundScreen(items)
+        onLightChange?()
+    }
+
+    private func pushMultiToRoundScreen(_ items: [(state: Int, sec: Int, dir: Int)]) {
+        var rows: [(fwDir: Int, fwStatus: Int, ms: Int)] = []
+        var usedDirs = Set<Int>()
+        for item in items {
+            guard item.state >= 0, item.state <= 2, item.sec > 0 else { continue }
+            let fwStatus: Int = (item.state == 0) ? 1 : (item.state == 1 ? 4 : -1)
+            let fwDir: Int
+            switch item.dir {
+            case 1: fwDir = 1
+            case 2: fwDir = 4
+            case 3: fwDir = 2
+            default:
+                let d = NaviBridge.shared.uiDir
+                fwDir = (d == "L" || d == "SL") ? 1 : ((d == "R" || d == "SR") ? 2 : 4)
+            }
+            if usedDirs.contains(fwDir) { continue }
+            usedDirs.insert(fwDir)
+            rows.append((fwDir, fwStatus, min(item.sec, 999) * 1000))
+            if rows.count >= 4 { break }
+        }
+        if rows.isEmpty {
+            BleLink.shared.send("#TL,0")
+            return
+        }
+        if rows.count == 1, let r = rows.first {
+            BleLink.shared.send("#TL,1,\(r.fwStatus),\(r.ms),\(r.fwDir),0,1,3000")
+            return
+        }
+        let body = rows.map { "\($0.fwDir),\($0.fwStatus),\($0.ms),0,1,3000" }.joined(separator: ",")
+        BleLink.shared.send("#TLS,1,\(rows.count),\(body)")
+    }
+}
 
 final class ExternalLightReceiver: ObservableObject {
     static let shared = ExternalLightReceiver()
@@ -82,7 +173,7 @@ final class ExternalLightReceiver: ObservableObject {
         if lastValidLightAt != .distantPast {
             lastValidLightAt = .distantPast
             DispatchQueue.main.async {
-                TencentLightBridge.shared.applyExternalLights([], clear: true)
+                ExternalLightStore.shared.applyExternalLights([], clear: true)
             }
         }
     }
@@ -207,7 +298,7 @@ final class ExternalLightReceiver: ObservableObject {
                 self.lastDetail = "读秒超时已清"
                 self.publishDiagLocked()
                 DispatchQueue.main.async {
-                    TencentLightBridge.shared.applyExternalLights([], clear: true)
+                    ExternalLightStore.shared.applyExternalLights([], clear: true)
                 }
             }
         }
@@ -230,7 +321,7 @@ final class ExternalLightReceiver: ObservableObject {
             lastDetail = "已清空(#TL,0)"
             publishDiagLocked()
             DispatchQueue.main.async {
-                TencentLightBridge.shared.applyExternalLights([], clear: true)
+                ExternalLightStore.shared.applyExternalLights([], clear: true)
             }
             return
         }
@@ -249,7 +340,7 @@ final class ExternalLightReceiver: ObservableObject {
                 lastDetail = "已过路口(clear)"
                 publishDiagLocked()
                 DispatchQueue.main.async {
-                    TencentLightBridge.shared.applyExternalLights([], clear: true)
+                    ExternalLightStore.shared.applyExternalLights([], clear: true)
                 }
                 return
             }
@@ -272,7 +363,7 @@ final class ExternalLightReceiver: ObservableObject {
                     lastDetail = "无灯(count=0)"
                     publishDiagLocked()
                     DispatchQueue.main.async {
-                        TencentLightBridge.shared.applyExternalLights([], clear: true)
+                        ExternalLightStore.shared.applyExternalLights([], clear: true)
                     }
                 } else {
                     lastDetail = "无有效读秒字段"
@@ -285,7 +376,7 @@ final class ExternalLightReceiver: ObservableObject {
             lastDetail = items.map { "\(Self.dirLabel($0.dir)):\(Self.stateLabel($0.state))\($0.sec)s" }.joined(separator: " ")
             publishDiagLocked()
             DispatchQueue.main.async {
-                TencentLightBridge.shared.applyExternalLights(items, clear: false)
+                ExternalLightStore.shared.applyExternalLights(items, clear: false)
             }
         } else if let arr = obj as? [[String: Any]] {
             let items = arr.compactMap { Self.parseSingle($0) }
@@ -294,14 +385,14 @@ final class ExternalLightReceiver: ObservableObject {
                 lastDetail = "空列表"
                 publishDiagLocked()
                 DispatchQueue.main.async {
-                    TencentLightBridge.shared.applyExternalLights([], clear: true)
+                    ExternalLightStore.shared.applyExternalLights([], clear: true)
                 }
             } else {
                 lastValidLightAt = Date()
                 lastDetail = items.map { "\(Self.dirLabel($0.dir)):\(Self.stateLabel($0.state))\($0.sec)s" }.joined(separator: " ")
                 publishDiagLocked()
                 DispatchQueue.main.async {
-                    TencentLightBridge.shared.applyExternalLights(items, clear: false)
+                    ExternalLightStore.shared.applyExternalLights(items, clear: false)
                 }
             }
         }
