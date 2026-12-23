@@ -162,7 +162,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.18;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.NWW8R88N2N.watchkitapp;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
@@ -187,7 +187,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.18;
-				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.NWW8R88N2N.watchkitapp;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.motonav.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
 				SKIP_INSTALL = YES;
