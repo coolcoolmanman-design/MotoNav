@@ -568,7 +568,7 @@ extension TencentLightBridge: TNKRideNavDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.activeSeq == seq else { return }
             self.diagStage = "会话运行中(didStart)"
-            self?.refreshDiag()
+            self.refreshDiag()
         }
         NaviDiag.log("tnav: 会话已启动 didStart")
     }
