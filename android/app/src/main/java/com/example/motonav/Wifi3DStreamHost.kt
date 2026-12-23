@@ -94,6 +94,9 @@ object Wifi3DStreamHost {
     private var viaIconCache: BitmapDescriptor? = null
     private val camIconCache = HashMap<String, BitmapDescriptor>()
     private var arrivalHoldPending = false
+    // v47 会话代际：到达停留/迟到 post 带 token，新会话 start 时取消旧停留，旧定时器不能杀新推流
+    @Volatile private var sessionGen = 0
+    private val encodeLock = Any()
     private val arrivalStopRunnable = Runnable {
         arrivalHoldPending = false
         stopNow()
@@ -199,6 +202,13 @@ object Wifi3DStreamHost {
     }
 
     fun start(context: Context) {
+        sessionGen++
+        if (arrivalHoldPending) {
+            // v47：到达总结停留期内开始新导航——取消旧停留，复用现有推流会话继续
+            arrivalHoldPending = false
+            mainHandler.removeCallbacks(arrivalStopRunnable)
+            mainHandler.post { hudView?.setArrivalSummary(null) }
+        }
         if (running) return
         running = true
         poseInit = false
@@ -212,8 +222,9 @@ object Wifi3DStreamHost {
         WifiStreamLink.onPanelSide = { side -> mainHandler.post { streamSide = side } }
         WifiStreamLink.start(appCtx)
 
+        val gen = sessionGen
         mainHandler.post {
-            if (!running) return@post
+            if (!running || gen != sessionGen) return@post
             try {
                 val thread = HandlerThread("motonav-3d-encode").apply { start() }
                 encodeThread = thread
@@ -302,6 +313,7 @@ object Wifi3DStreamHost {
     private fun stopNow() {
         arrivalHoldPending = false
         mainHandler.removeCallbacks(arrivalStopRunnable)
+        sessionGen++
         running = false
         val ctx = appContextRef
         WifiStreamLink.onPanelSide = null
@@ -331,8 +343,10 @@ object Wifi3DStreamHost {
             reader = null
             encodeThread?.quitSafely()
             encodeThread = null; encodeHandler = null
-            reusableRowBuf?.recycle(); reusableRowBuf = null
-            streamBmp?.recycle(); streamBmp = null; streamCanvas = null
+            synchronized(encodeLock) {
+                reusableRowBuf?.recycle(); reusableRowBuf = null
+                streamBmp?.recycle(); streamBmp = null; streamCanvas = null
+            }
         }
     }
 
@@ -358,7 +372,9 @@ object Wifi3DStreamHost {
         val copy = if (bmp != null && !bmp.isRecycled) {
             try { bmp.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
         } else null
+        val gen = sessionGen
         mainHandler.post {
+            if (!running || gen != sessionGen) { copy?.recycle(); return@post }
             if (copy == null) {
                 try { glCrossOverlay?.setVisible(false) } catch (_: Exception) {}
             }
@@ -433,9 +449,11 @@ object Wifi3DStreamHost {
         hud: RoundHudOverlayView.HudState
     ) {
         if (!running) return
+        val gen = sessionGen
         val now = SystemClock.elapsedRealtime()
         val night = isNightNow()
         mainHandler.post {
+            if (!running || gen != sessionGen) return@post
             applyDayNight(night)
             anchorLat = lat
             anchorLng = lng
@@ -535,7 +553,9 @@ object Wifi3DStreamHost {
             }
             total = acc
         }
+        val gen = sessionGen
         mainHandler.post {
+            if (!running || gen != sessionGen) return@post
             pendingRoutePoints = points
             routeCumM = cum
             routeTotalM = total
@@ -551,7 +571,9 @@ object Wifi3DStreamHost {
 
     fun updateTraffic(segs: List<TrafficSeg>, totalM: Int = 0) {
         if (!running) return
+        val gen = sessionGen
         mainHandler.post {
+            if (!running || gen != sessionGen) return@post
             trafficSegs = segs
             trafficTotalM = if (totalM > 0) totalM else (segs.maxOfOrNull { it.endM } ?: 0)
             val night = isNightNow()
@@ -566,7 +588,9 @@ object Wifi3DStreamHost {
 
     fun updateCameras(cams: List<MapCameraMarker>) {
         if (!running) return
+        val gen = sessionGen
         mainHandler.post {
+            if (!running || gen != sessionGen) return@post
             pendingCams = cams.take(8)
             val m = aMap ?: return@post
             redrawMarkersNow(m)
@@ -878,6 +902,7 @@ object Wifi3DStreamHost {
 
     private fun onImageReady(r: ImageReader) {
         val img = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return
+        synchronized(encodeLock) {
         try {
             if (!running || !WifiStreamLink.connected) return
             val now = SystemClock.elapsedRealtime()
@@ -940,6 +965,7 @@ object Wifi3DStreamHost {
             WifiStreamLink.offerFrame(jpegOut.toByteArray())
         } finally {
             img.close()
+        }
         }
     }
 }

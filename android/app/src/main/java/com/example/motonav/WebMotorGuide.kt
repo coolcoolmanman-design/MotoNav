@@ -55,7 +55,14 @@ object WebMotorGuide {
 
     fun start(context: Context, chosen: WebMotorRoute, emulate: Boolean) {
         stop(false)
+        GoogleOverseasGuide.stop(false)   // v47 引擎互斥
         NaviBridge.prepareWebMotorNavigation()
+        MapFeeder.applyPendingTransportMode()
+        // v47：WebMotor 走 BLE，上一段 Wi-Fi 3D 后恢复 BLE
+        if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
+        if (GoogleWifi3DStreamHost.isRunning) GoogleWifi3DStreamHost.stop()
+        BleLink.resumeIfPaused(context)
+        BleLink.clearReplayState()
         generation++
         route = chosen; tracker = chosen.tracker(); active = true; arrived = false
         simulation = emulate; paused = false; simProgress = 0.0; lastSimAt = 0

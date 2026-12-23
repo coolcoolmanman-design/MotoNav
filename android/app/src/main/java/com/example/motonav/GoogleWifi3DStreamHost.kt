@@ -249,8 +249,17 @@ object GoogleWifi3DStreamHost {
         )
     }
 
+    // v47 会话代际 + 到达停留 token
+    @Volatile private var sessionGen = 0
+    private val encodeLock = Any()
+    private var arrivalStopRunnable: Runnable? = null
+
     fun start(context: Context, route: WebMotorRoute) {
+        arrivalStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        arrivalStopRunnable = null
+        sessionGen++
         if (running) stop()
+        sessionGen++
         if (!GoogleCaptureHost.hasManifestKey(context)) return
         running = true
         poseInit = false
@@ -266,8 +275,9 @@ object GoogleWifi3DStreamHost {
         WifiStreamLink.onPanelSide = { side -> mainHandler.post { streamSide = side } }
         WifiStreamLink.start(appCtx)
 
+        val gen = sessionGen
         mainHandler.post {
-            if (!running) return@post
+            if (!running || gen != sessionGen) return@post
             try {
                 val thread = HandlerThread("motonav-g3d-encode").apply { start() }
                 encodeThread = thread
@@ -305,6 +315,8 @@ object GoogleWifi3DStreamHost {
                     hudView = hud
                     mv.onResume()
                     mv.getMapAsync { gm ->
+                        // v47：迟到回调校验会话与 MapView 身份，不保留已销毁地图
+                        if (gen != sessionGen || mapView !== mv || !running) return@getMapAsync
                         googleMap = gm
                         gm.mapType = GoogleMap.MAP_TYPE_NORMAL
                         gm.isBuildingsEnabled = true
@@ -416,12 +428,19 @@ object GoogleWifi3DStreamHost {
 
     fun showArrival(summary: Wifi3DStreamHost.ArrivalSummary, holdMs: Long = 3500L) {
         if (!running) return
-        mainHandler.post { hudView?.setArrivalSummary(summary) }
-        mainHandler.postDelayed({ stop() }, holdMs)
+        val gen = sessionGen
+        mainHandler.post { if (gen == sessionGen) hudView?.setArrivalSummary(summary) }
+        arrivalStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { if (gen == sessionGen) stop() }
+        arrivalStopRunnable = r
+        mainHandler.postDelayed(r, holdMs)
     }
 
     fun stop() {
         if (!running) return
+        sessionGen++
+        arrivalStopRunnable?.let { mainHandler.removeCallbacks(it) }
+        arrivalStopRunnable = null
         running = false
         val ctx = appContextRef
         WifiStreamLink.onPanelSide = null
@@ -437,14 +456,17 @@ object GoogleWifi3DStreamHost {
             runCatching { encodeThread?.quitSafely() }
             mapView = null; googleMap = null; presentation = null; virtualDisplay = null; reader = null
             encodeThread = null; encodeHandler = null; hudView = null; pastPoly = null; aheadPoly = null
-            curBitmap?.recycle(); curBitmap = null
-            streamBmp?.recycle(); streamBmp = null; streamCanvas = null
+            synchronized(encodeLock) {
+                curBitmap?.recycle(); curBitmap = null
+                streamBmp?.recycle(); streamBmp = null; streamCanvas = null
+            }
             poseInit = false
         }
     }
 
     private fun onImageReady(reader: ImageReader) {
         val img = try { reader.acquireLatestImage() } catch (_: Exception) { null } ?: return
+        synchronized(encodeLock) {
         try {
             val now = SystemClock.elapsedRealtime()
             if (!running || now - lastFrameAtMs < TARGET_FRAME_MS) return
@@ -473,10 +495,20 @@ object GoogleWifi3DStreamHost {
             jpegOut.reset()
             val q = if (isSatelliteMode) 56 else JPEG_QUALITY
             outBmp.compress(Bitmap.CompressFormat.JPEG, q, jpegOut)
+            // v47：超 64KB 帧自适应降质重编码，不再整帧丢弃冻屏
+            if (jpegOut.size() > 60_000) {
+                jpegOut.reset()
+                outBmp.compress(Bitmap.CompressFormat.JPEG, 38, jpegOut)
+                if (jpegOut.size() > 60_000) {
+                    jpegOut.reset()
+                    outBmp.compress(Bitmap.CompressFormat.JPEG, 26, jpegOut)
+                }
+            }
             WifiStreamLink.offerFrame(jpegOut.toByteArray())
         } catch (_: Throwable) {
         } finally {
             img.close()
+        }
         }
     }
 }

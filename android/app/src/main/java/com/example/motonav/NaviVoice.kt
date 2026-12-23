@@ -81,13 +81,27 @@ object NaviVoice {
     private val releaseRun = Runnable { tryRelease() }
     private val pausedByUs = ArrayList<MediaController>()       // v6.6 我们直接按了暂停的音乐 App
     private val focusListener = AudioManager.OnAudioFocusChangeListener { ch ->
-        if (ch == AudioManager.AUDIOFOCUS_LOSS) focusHeld = false              // 被电话等抢走了
+        when (ch) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                // v47：被电话抢走只标记未持有、保留 request 与 pausedByUs，
+                // 焦点回来（GAIN）或 stop/abandon 时统一恢复我们暂停的音乐
+                focusHeld = false
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                focusHeld = true
+                if (busy == 0) main.post { releaseAt = 0; abandon() }
+            }
+        }
     }
 
     private var ctx: Context? = null
     private var tts: TextToSpeech? = null
     private var ready = false
+    private var ttsGen = 0                 // v47 TTS 初始化代际
+    private var ttsFailedAt = 0L
+    private var currentUtterId: String? = null
     private var pending: String? = null
+    private var pendingAt = 0L
     private var lastText = ""
     private var lastAt = 0L
     private var onReady: (() -> Unit)? = null
@@ -118,26 +132,34 @@ object NaviVoice {
     /** 准备语音引擎（换引擎时重新创建）；done = 准备好以后要做的事（比如刷新声音列表） */
     fun initTts(done: (() -> Unit)? = null) {
         val c = ctx ?: return
+        val gen = ++ttsGen
         try { tts?.shutdown() } catch (_: Exception) {}
+        tts = null
         ready = false
         onReady = done
         status = "语音引擎准备中…"
         val listener = TextToSpeech.OnInitListener { r ->
+            if (gen != ttsGen) return@OnInitListener   // v47：旧引擎迟到回调不覆盖新实例
             if (r == TextToSpeech.SUCCESS) {
                 ready = true
+                ttsFailedAt = 0L
                 applyParams()
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {   // v5.1 念完归还焦点
                     override fun onStart(id: String?) {}
-                    override fun onDone(id: String?) = utterEnd()
-                    @Deprecated("") override fun onError(id: String?) = utterEnd()
-                    override fun onError(id: String?, code: Int) = utterEnd()
-                    override fun onStop(id: String?, interrupted: Boolean) = utterEnd()
+                    override fun onDone(id: String?) = utterEnd(id)
+                    @Deprecated("") override fun onError(id: String?) = utterEnd(id)
+                    override fun onError(id: String?, code: Int) = utterEnd(id)
+                    override fun onStop(id: String?, interrupted: Boolean) = utterEnd(id)
                 })
                 status = "语音引擎：${engineLabel()}"
-                pending?.let { speakNow(it) }
+                val p = pending
                 pending = null
+                // v47：待播指令 15 秒过期，不播过期导航指令
+                if (p != null && SystemClock.elapsedRealtime() - pendingAt < 15_000L) speakNow(p)
             } else {
-                status = "语音引擎启动失败（$r），请换一个引擎或用高德自带语音"
+                ready = false
+                ttsFailedAt = SystemClock.elapsedRealtime()   // v47：失败后带退避重试，不永久哑火
+                status = "语音引擎启动失败（$r），稍后自动重试或请换一个引擎"
             }
             onReady?.invoke(); onReady = null
         }
@@ -161,7 +183,7 @@ object NaviVoice {
 
     fun setMode(m: Int) {
         mode = m; save()
-        if (m == MODE_SYSTEM && tts == null) initTts()
+        if (m == MODE_SYSTEM && !ready) initTts()
     }
     fun setEngine(pkg: String, done: (() -> Unit)? = null) { engine = pkg; voiceName = ""; save(); initTts(done) }
     fun setVoice(name: String) { voiceName = name; save(); applyParams() }
@@ -258,31 +280,43 @@ object NaviVoice {
         main.post {
             runCatching { tts?.stop() }
             busy = 0
+            currentUtterId = null
+            // v47：停止语音与焦点丢失走同一清理，归还焦点并恢复我们暂停的音乐
+            releaseAt = 0
+            abandon()
         }
     }
 
     fun speak(text: String) {
-        if (tts == null) initTts()
-        if (!ready) { pending = text; return }
+        if (!ready) {
+            // v47：初始化失败后 30 秒退避重试
+            if (tts == null || (ttsFailedAt != 0L && SystemClock.elapsedRealtime() - ttsFailedAt > 30_000L)) initTts()
+            pending = text; pendingAt = SystemClock.elapsedRealtime(); return
+        }
         speakNow(text)
     }
 
     private fun speakNow(text: String) {
+        val utterId = "motonav-${SystemClock.elapsedRealtime()}"
+        currentUtterId = utterId
         if (duck != DUCK_OFF) main.post {
-            busy++
+            busy = 1   // v47 QUEUE_FLUSH：只保留最新指令，旧指令不再过路口后才播
             hold((estimateMs(text) / rate).toLong() * 2 + 3000, "系统语音")   // 保险：万一引擎不回调“说完了”，最多压这么久
         }
         try {
-            val r = tts?.speak(text, TextToSpeech.QUEUE_ADD, Bundle(), "motonav-${SystemClock.elapsedRealtime()}")
-            if (r != TextToSpeech.SUCCESS) utterEnd()
-        } catch (_: Exception) { utterEnd() }
+            val r = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), utterId)
+            if (r != TextToSpeech.SUCCESS) utterEnd(utterId)
+        } catch (_: Exception) { utterEnd(utterId) }
     }
 
     // ---------- v5.1 播报时压低音乐 ----------
 
     /** 系统语音一句念完 */
-    private fun utterEnd() {
+    private fun utterEnd(id: String? = null) {
+        if (id != null && currentUtterId != null && id != currentUtterId) return   // 被 FLUSH 的旧句回调忽略
         main.post {
+            if (id != null && currentUtterId != null && id != currentUtterId) return@post
+            currentUtterId = null
             if (busy > 0) busy--
             if (busy == 0 && focusHeld) {                         // 全念完了：0.4 秒后归还（连着几句中间不让音乐忽大忽小）
                 releaseAt = SystemClock.elapsedRealtime() + 400
@@ -340,10 +374,12 @@ object NaviVoice {
 
     private fun abandon() {
         main.removeCallbacks(releaseRun)
-        if (!focusHeld) return
+        val wasHeld = focusHeld
         focusHeld = false
         busy = 0
+        // v47：即使焦点已被电话抢走（!focusHeld），也要恢复我们暂停的音乐
         if (pausedByUs.isNotEmpty()) main.postDelayed({ resumeOthers() }, 300)     // v6.6 播完：把我们暂停的音乐接着放
+        if (!wasHeld && focusReq == null) return
         val a = am ?: return
         try {
             if (Build.VERSION.SDK_INT >= 26) focusReq?.let { a.abandonAudioFocusRequest(it) }

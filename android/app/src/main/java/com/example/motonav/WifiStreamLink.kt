@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -63,6 +64,12 @@ object WifiStreamLink {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var retryCount = 0
     private var retryRunnable: Runnable? = null
+    // v47 会话隔离：每次 start/stop 递增 generation，旧 worker/回调/reader 全程校验，
+    // stop 时主动 close socket 解除阻塞读写，避免 stop/start 双 worker 抢队列
+    private val generation = AtomicInteger(0)
+    @Volatile private var activeSocket: Socket? = null
+    @Volatile private var exitGen = -1
+    private fun isCurrent(gen: Int) = running.get() && generation.get() == gen
 
     fun start(
         context: Context,
@@ -72,6 +79,7 @@ object WifiStreamLink {
         port: Int = DEFAULT_PORT
     ) {
         if (!running.compareAndSet(false, true)) return
+        val gen = generation.incrementAndGet()
         exiting = false
         exitLatch = null
         cmdQueue.clear()
@@ -85,11 +93,11 @@ object WifiStreamLink {
         Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
 
         // 先检查手机是否已经手动连上圆屏热点；否则延迟 1.2s 等圆屏收到 #WIFI3D,1 并拉起 SoftAP 后再发起请求，避免首轮扫描扑空
-        if (!tryBindExistingHotspot(appCtx, ssid)) {
-            scheduleHotspotRequest(appCtx, ssid, pass, 1200L)
+        if (!tryBindExistingHotspot(appCtx, ssid, pass, gen)) {
+            scheduleHotspotRequest(appCtx, ssid, pass, 1200L, gen)
         }
 
-        worker = Thread({ runLoop(host, port) }, "motonav-wifi-stream").apply {
+        worker = Thread({ runLoop(host, port, gen) }, "motonav-wifi-stream").apply {
             isDaemon = true
             start()
         }
@@ -122,7 +130,9 @@ object WifiStreamLink {
     }
 
     fun stop(sendExitCmd: Boolean = true) {
+        val gen = generation.get()
         if (sendExitCmd && connected && running.get()) {
+            exitGen = gen
             // v28：立即停止推 JPEG 帧，优先把 #WIFI3D,0 完整刷入 TCP 并留足缓冲时间让圆屏读取重启回 BLE
             val latch = CountDownLatch(1)
             exitLatch = latch
@@ -137,10 +147,13 @@ object WifiStreamLink {
         }
         exiting = false
         exitLatch = null
+        generation.incrementAndGet()   // v47：先失效旧会话，再关 socket 解除其阻塞
         if (!running.compareAndSet(true, false)) return
         connected = false
         status = "已停止"
         synchronized(signal) { signal.notifyAll() }
+        try { activeSocket?.close() } catch (_: Exception) {}
+        activeSocket = null
         worker?.interrupt()
         worker = null
         retryRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -157,7 +170,7 @@ object WifiStreamLink {
         synchronized(signal) { signal.notify() }
     }
 
-    private fun tryBindExistingHotspot(context: Context, ssid: String): Boolean {
+    private fun tryBindExistingHotspot(context: Context, ssid: String, pass: String = DEFAULT_PASS, gen: Int = generation.get()): Boolean {
         return try {
             val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             cm = manager
@@ -170,6 +183,8 @@ object WifiStreamLink {
                 val curSsid = wi?.ssid?.trim('"') ?: ""
                 if (curSsid == ssid) {
                     boundNetwork = n
+                    // v47：复用已有热点也要注册丢失回调，否则热点消失后绑死网络永不恢复
+                    registerExistingNetworkCallback(manager, n, context, ssid, pass, gen)
                     status = "已复用圆屏热点 $ssid，正在连 TCP…"
                     Wifi3DDebug.lastWifiEvent = "复用已连热点 $ssid"
                     Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
@@ -183,18 +198,49 @@ object WifiStreamLink {
         }
     }
 
-    private fun scheduleHotspotRequest(context: Context, ssid: String, pass: String, delayMs: Long) {
+    private fun registerExistingNetworkCallback(
+        manager: ConnectivityManager, network: Network,
+        context: Context, ssid: String, pass: String, gen: Int
+    ) {
+        netCallback?.let { old ->
+            try { manager.unregisterNetworkCallback(old) } catch (_: Exception) {}
+            netCallback = null
+        }
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(lost: Network) {
+                if (!isCurrent(gen)) return
+                if (boundNetwork == lost) {
+                    boundNetwork = null
+                    connected = false
+                    status = "圆屏热点已断开，正在重连…"
+                    Wifi3DDebug.logEvent("WIFI", "onLost 复用的圆屏热点断开")
+                    try { activeSocket?.close() } catch (_: Exception) {}
+                    scheduleHotspotRequest(context, ssid, pass, 2000L, gen)
+                }
+            }
+        }
+        netCallback = cb
+        try {
+            manager.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build(), cb
+            )
+        } catch (_: Exception) { netCallback = null }
+    }
+
+    private fun scheduleHotspotRequest(context: Context, ssid: String, pass: String, delayMs: Long, gen: Int = generation.get()) {
         retryRunnable?.let { mainHandler.removeCallbacks(it) }
         val r = Runnable {
-            if (!running.get()) return@Runnable
-            if (boundNetwork != null || tryBindExistingHotspot(context, ssid)) return@Runnable
-            requestHotspotNetwork(context, ssid, pass)
+            if (!isCurrent(gen)) return@Runnable
+            if (boundNetwork != null || tryBindExistingHotspot(context, ssid, pass, gen)) return@Runnable
+            requestHotspotNetwork(context, ssid, pass, gen)
         }
         retryRunnable = r
         mainHandler.postDelayed(r, delayMs)
     }
 
-    private fun requestHotspotNetwork(context: Context, ssid: String, pass: String) {
+    private fun requestHotspotNetwork(context: Context, ssid: String, pass: String, gen: Int = generation.get()) {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         cm = manager
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -224,31 +270,40 @@ object WifiStreamLink {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (!isCurrent(gen)) return
                 boundNetwork = network
+                retryCount = 0   // v47：成功后重置重试计数，长会话多次 unavailable 不再永久放弃
                 status = "热点已连接，正在连 TCP…"
                 Wifi3DDebug.lastWifiEvent = "热点已连接 $ssid"
                 Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
                 synchronized(signal) { signal.notifyAll() }
             }
             override fun onUnavailable() {
+                if (!isCurrent(gen)) return
                 boundNetwork = null
                 connected = false
                 status = "找不到圆屏热点 $ssid，3秒后重试…"
                 Wifi3DDebug.lastWifiEvent = "onUnavailable 找不到热点 $ssid (第${retryCount}次)"
                 Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
-                if (running.get() && retryCount < 8) {
-                    scheduleHotspotRequest(context, ssid, pass, 3000L)
+                if (isCurrent(gen) && retryCount < 8) {
+                    scheduleHotspotRequest(context, ssid, pass, 3000L, gen)
+                } else if (isCurrent(gen)) {
+                    // v47：连续失败先退避 15s 再重置计数重试，不永久放弃
+                    retryCount = 0
+                    scheduleHotspotRequest(context, ssid, pass, 15_000L, gen)
                 }
             }
             override fun onLost(network: Network) {
+                if (!isCurrent(gen)) return
                 if (boundNetwork == network) {
                     boundNetwork = null
                     connected = false
                     status = "圆屏热点已断开，正在重连…"
                     Wifi3DDebug.lastWifiEvent = "onLost 圆屏热点断开"
                     Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
-                    if (running.get()) {
-                        scheduleHotspotRequest(context, ssid, pass, 2000L)
+                    try { activeSocket?.close() } catch (_: Exception) {}
+                    if (isCurrent(gen)) {
+                        scheduleHotspotRequest(context, ssid, pass, 2000L, gen)
                     }
                 }
             }
@@ -278,9 +333,9 @@ object WifiStreamLink {
         }
     }
 
-    private fun runLoop(host: String, port: Int) {
+    private fun runLoop(host: String, port: Int, gen: Int) {
         val hdr = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-        while (running.get()) {
+        while (isCurrent(gen)) {
             val net = boundNetwork
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && net == null) {
                 try { Thread.sleep(200) } catch (_: InterruptedException) { break }
@@ -290,10 +345,13 @@ object WifiStreamLink {
             var sock: Socket? = null
             try {
                 sock = Socket()
+                activeSocket = sock
                 net?.bindSocket(sock)
                 sock.tcpNoDelay = true
                 sock.sendBufferSize = 64 * 1024
+                sock.soTimeout = 15_000   // v47：读超时，避免 reader 永久阻塞
                 sock.connect(InetSocketAddress(host, port), 3000)
+                if (!isCurrent(gen)) { try { sock.close() } catch (_: Exception) {}; break }
                 val out = BufferedOutputStream(sock.getOutputStream(), 32 * 1024)
                 connected = true
                 status = "Wi-Fi 推流已连接"
@@ -314,7 +372,7 @@ object WifiStreamLink {
                 val rxThread = Thread({
                     try {
                         val br = java.io.BufferedReader(java.io.InputStreamReader(readerSock.getInputStream(), Charsets.UTF_8))
-                        while (running.get() && connected) {
+                        while (isCurrent(gen) && connected) {
                             val line = br.readLine() ?: break
                             val trim = line.trim()
                             if (trim.startsWith("CAP,PANEL=")) {
@@ -344,7 +402,7 @@ object WifiStreamLink {
                 var bytesInSec = 0
                 var statAt = SystemClock.elapsedRealtime()
 
-                while (running.get()) {
+                while (isCurrent(gen)) {
                     // Flush any queued text commands first
                     while (true) {
                         val cmd = cmdQueue.poll() ?: break
@@ -355,7 +413,7 @@ object WifiStreamLink {
                         out.write(hdr.array(), 0, 8)
                         out.write(bytes)
                         out.flush()
-                        if (cmd == "#WIFI3D,0") {
+                        if (cmd == "#WIFI3D,0" && exitGen == gen) {
                             exitLatch?.countDown()
                         }
                     }
@@ -378,7 +436,7 @@ object WifiStreamLink {
                     if (frame == null) {
                         synchronized(signal) {
                             frame = latestJpeg.getAndSet(null)
-                            if (frame == null && cmdQueue.isEmpty() && pktQueue.isEmpty() && running.get()) {
+                            if (frame == null && cmdQueue.isEmpty() && pktQueue.isEmpty() && isCurrent(gen)) {
                                 signal.wait(150)
                             }
                         }
@@ -407,18 +465,20 @@ object WifiStreamLink {
                     }
                 }
             } catch (e: Exception) {
+                if (!isCurrent(gen)) break
                 connected = false
                 sentFps = 0
                 sentKbps = 0
                 Wifi3DDebug.wifiDisconnectCount++
                 Wifi3DDebug.lastWifiEvent = "TCP断开: ${e.javaClass.simpleName}: ${e.message}"
                 Wifi3DDebug.logEvent("WIFI", Wifi3DDebug.lastWifiEvent)
-                if (running.get()) {
+                if (isCurrent(gen)) {
                     status = "推流重连中：${e.javaClass.simpleName}"
                     try { Thread.sleep(500) } catch (_: InterruptedException) { break }
                 }
             } finally {
-                connected = false
+                if (isCurrent(gen)) connected = false
+                if (activeSocket === sock) activeSocket = null
                 try { sock?.close() } catch (_: Exception) {}
             }
         }

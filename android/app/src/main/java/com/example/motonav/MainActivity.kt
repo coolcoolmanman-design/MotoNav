@@ -146,7 +146,7 @@ import androidx.appcompat.app.AppCompatActivity
  *         设置分成「圆屏显示 / 导航语音 / 圆屏设置 / 地图 Key」四组，可折叠，收起时显示一行当前设置；
  *         调试信息、测试按钮、屏幕速度、地图来源、帧率等挪进「开发者选项」，默认隐藏（连点 5 下版本号打开）
  */
-const val APP_VERSION = "v8.3.26"
+const val APP_VERSION = "v8.3.42"
 
 class MainActivity : AppCompatActivity() {
     // ---------------- 配色（罪恶都市夜景：深紫黑底、霓虹粉、青色） ----------------
@@ -857,12 +857,12 @@ class MainActivity : AppCompatActivity() {
         card.addView(subhead("圆屏导航连接方式", top = 2))
         card.addView(segmented(
             listOf(MapFeeder.TRANSPORT_WIFI3D to "Wi-Fi 3D 推屏", MapFeeder.TRANSPORT_BLE to "BLE 蓝牙导航"),
-            { MapFeeder.transportMode }
+            { MapFeeder.pendingTransportMode }
         ) { mode -> MapFeeder.setTransportMode(mode) })
         val txSub = note("")
         card.addView(txSub)
         refreshers += {
-            txSub.text = if (MapFeeder.useBleNav())
+            txSub.text = if (MapFeeder.pendingTransportMode == MapFeeder.TRANSPORT_BLE)
                 "当前：BLE 蓝牙导航（保持蓝牙直连，使用圆屏矢量/栅格小地图、转向、测速、电子眼、路况与红绿灯协议；下次开始导航生效）"
             else
                 "当前：Wi-Fi 3D 推屏（开始导航时下发 #WIFI3D,1 切换热点并推流高帧率 3D 画面；下次开始导航生效）"
@@ -1886,7 +1886,11 @@ class MainActivity : AppCompatActivity() {
 
     // ================= 刷新 =================
 
+    private var refreshRunning = false
+    private val refreshRunnable = Runnable { refresh() }
+
     private fun refresh() {
+        refreshRunning = false
         for (r in refreshers) r()
         if (::mainPages.isInitialized) pageRefreshers[mainPages.selectedPage].forEach { it() }
         if (::pvRaw.isInitialized && pvRaw.isShown && MapFeeder.previewVer != shownPv) {
@@ -1894,12 +1898,27 @@ class MainActivity : AppCompatActivity() {
             MapFeeder.previewRaw?.let { pvRaw.setImageBitmap(it) }
             MapFeeder.previewCls?.let { pvCls.setImageBitmap(it) }
         }
-        handler.postDelayed({ refresh() }, 300)
+        // v47：刷新循环只在前台跑，onPause 停止
+        if (activityResumedMain && !refreshRunning) {
+            refreshRunning = true
+            handler.postDelayed(refreshRunnable, 300)
+        }
     }
+
+    private var activityResumedMain = false
 
     override fun onResume() {
         super.onResume()
+        activityResumedMain = true
         if (searchInput?.text.isNullOrBlank()) refreshHomeIdle?.invoke()     // v6.3 选路线页回来：更新“最近去过”
+        if (!refreshRunning) refresh()
+    }
+
+    override fun onPause() {
+        activityResumedMain = false
+        handler.removeCallbacks(refreshRunnable)
+        refreshRunning = false
+        super.onPause()
     }
 
     override fun onDestroy() {

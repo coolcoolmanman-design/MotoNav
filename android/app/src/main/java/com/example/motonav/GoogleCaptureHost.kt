@@ -50,6 +50,7 @@ object GoogleCaptureHost {
     private var m04Mv: MapView? = null
     private var m04Gm: GoogleMap? = null
     private var m04Serial = 0
+    @Volatile private var m04HostGen = 0   // v47 host 代际，迟到 getMapAsync 不保留已销毁地图
     private var m04Pending: ((MapfcEncoder.M04Shot?, String?) -> Unit)? = null
     private var m04CachedZoom = 17.2f
 
@@ -89,6 +90,7 @@ object GoogleCaptureHost {
 
     /** 释放持久 M04 离屏容器（离开样式 16/17 或结束导航时调用）。 */
     fun releaseM04Host() {
+        m04HostGen++
         main.post {
             finishM04(null, "M04 渲染器已释放")
             runCatching { m04Mv?.onPause() }
@@ -265,7 +267,9 @@ object GoogleCaptureHost {
                 show()
                 window?.setLayout(M04_SIDE, M04_SIDE)
                 mv.onResume()
+                val hostGen = m04HostGen
                 mv.getMapAsync { gm ->
+                    if (hostGen != m04HostGen || m04Mv !== mv) return@getMapAsync
                     m04Gm = gm
                     startWithMap(gm)
                 }

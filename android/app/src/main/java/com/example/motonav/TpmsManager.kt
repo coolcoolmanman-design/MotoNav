@@ -83,9 +83,12 @@ object TpmsManager {
     val isScanning: Boolean get() = scanning
 
     // ================= 胎压卡片（v8.3.27 同步自 iOS tpms 版） =================
-    val hasData: Boolean get() = frontHas || rearHas
-    val frontLive: Boolean get() = frontHas
-    val rearLive: Boolean get() = rearHas
+    // v47：读数 5 分钟过期（与固件 LIVE 超时一致），过期不再当实时显示/报警
+    private const val READING_TTL_MS = 5 * 60_000L
+    private fun fresh(at: Long) = at != 0L && android.os.SystemClock.elapsedRealtime() - at < READING_TTL_MS
+    val hasData: Boolean get() = frontLive || rearLive
+    val frontLive: Boolean get() = frontHas && fresh(frontAt)
+    val rearLive: Boolean get() = rearHas && fresh(rearAt)
     val pairedCount: Int get() = listOfNotNull(frontMac, rearMac).distinct().size
     val frontAddr: String? get() = frontMac
     val rearAddr: String? get() = rearMac
@@ -124,8 +127,13 @@ object TpmsManager {
     fun clearPairing() {
         frontMac = null; rearMac = null
         frontHas = false; rearHas = false
+        frontAt = 0L; rearAt = 0L
         front = Reading(0, 0, -1); rear = Reading(0, 0, -1)
+        lastSendFront = front; lastSendRear = rear
         uiPrefs?.edit()?.remove("front_mac")?.remove("rear_mac")?.apply()
+        // v47：清绑定同时发清屏，不让圆屏继续显示旧胎压
+        BleLink.send("#TP,0,0,0,0,-1,-1")
+        if (WifiStreamLink.connected) WifiStreamLink.sendCommand("#TP,0,0,0,0,-1,-1")
         Log.i(TAG, "TPMS pairing cleared")
     }
 
@@ -171,6 +179,7 @@ object TpmsManager {
             tickN++
             Log.i(TAG, "scan alive: $advCount advs/30s")
             advCount = 0
+            maybeSend(false)   // v47：读数过期时把过期侧清零推送
             if (tickN % 8 == 0) restartScan()
             handler.postDelayed(this, TICK_MS)
         }
@@ -207,9 +216,10 @@ object TpmsManager {
             if (name.startsWith("MotoNav")) return           // 跳过圆屏本身
             val rec = r.scanRecord ?: return
             val suuids = rec.serviceUuids?.map { it.toString().lowercase() } ?: emptyList()
-            // 诊断：所有非 MotoNav 广播去重落盘（排查"插拔电池后收不到气嘴帧"）
             advCount++
-            run {
+            // v47：只记录候选设备广播（原来每广播打日志），缓存设上限防随机地址环境无界增长
+            val why0 = isCandidate(name, suuids, addr)
+            if (why0 != null) run {
                 val sb0 = StringBuilder()
                 val md = rec.manufacturerSpecificData
                 if (md != null) for (i in 0 until md.size()) {
@@ -226,13 +236,15 @@ object TpmsManager {
                 val nowMs = android.os.SystemClock.elapsedRealtime()
                 val last = advLastLog[addr]
                 if (last == null || last.first != key || nowMs - last.second > 60000) {
+                    if (advLastLog.size >= 64 && !advLastLog.containsKey(addr)) {
+                        advLastLog.remove(advLastLog.keys.first())
+                    }
                     advLastLog[addr] = key to nowMs
                     Log.i(TAG, "ADV $addr name=$name suuids=$suuids $sb0")
                 }
             }
-            val why = isCandidate(name, suuids, addr)
-            if (why == null) return
-            Log.i(TAG, "candidate $addr name=$name why=$why suuids=$suuids")
+            val why = why0 ?: return
+            Log.i(TAG, "candidate $addr name=$name why=$why suuids=$suuids rssi=${r.rssi}")
             // 原始字节全 dump：破译广播布局用
             run {
                 val sb = StringBuilder()
@@ -253,9 +265,9 @@ object TpmsManager {
             }
 
             // 被动广播型：直接从广告解
-            val passive = parsePassive(rec)
+            val passive = parsePassive(rec, suuids)
             if (passive != null) {
-                assign(addr, passive)
+                assign(addr, passive, r.rssi)
                 maybeSend(false)
                 return
             }
@@ -275,7 +287,7 @@ object TpmsManager {
 
     /** 被动广播型解码：LyTPMS(0x00AC/0xFBB0，15字节) / ZEEPIN/TP630(0xFBB0 厂商数据18字节) / 0xFD2D(服务数据)。 */
     @SuppressLint("MissingPermission")
-    private fun parsePassive(rec: android.bluetooth.le.ScanRecord): Reading? {
+    private fun parsePassive(rec: android.bluetooth.le.ScanRecord, suuids: List<String> = emptyList()): Reading? {
         val mdata = rec.manufacturerSpecificData
         if (mdata != null) {
             // LyTPMS（用户这批通用气嘴，2026-10-30 破译并经官方 App 锚点验证）：
@@ -297,7 +309,8 @@ object TpmsManager {
                 if (kpa in 0..900 && tempC in -40..110) return Reading(kpa, tempC, battPct)
             }
             // ZEEPIN/TP630：厂商数据 18 字节：bytes8-11=压力(uint32 LE)，bytes12-15=温度(uint32 LE)，byte16=电量，byte17=报警
-            for (i in 0 until mdata.size()) {
+            // v47：必须带 FBB0/FD2D 服务 UUID 才按 ZEEPIN 解析，防任意 18 字节厂商数据误报
+            if (suuids.any { it.contains("fbb0") || it.contains("fd2d") }) for (i in 0 until mdata.size()) {
                 val v = mdata.valueAt(i) ?: continue
                 if (v.size >= 18) {
                     val p = (v[8].toInt() and 0xFF) or ((v[9].toInt() and 0xFF) shl 8) or
@@ -405,21 +418,26 @@ object TpmsManager {
         maybeSend(true)
     }
 
-    private fun assign(addr: String, r: Reading) {
+    private fun assign(addr: String, r: Reading, rssi: Int = 0) {
         val up = addr.uppercase()
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         when {
             frontMac?.uppercase() == up -> { front = r; frontHas = true; frontAt = now; Log.i(TAG, "FRONT $addr = $r") }
             rearMac?.uppercase() == up  -> { rear = r; rearHas = true; rearAt = now; Log.i(TAG, "REAR $addr = $r") }
             else -> {
-                // 自动绑定：前轮未定→绑前轮；否则→后轮（持久化，App 重启不重排）
-                if (!frontHas && frontMac == null) { front = r; frontHas = true; frontMac = addr
-                    uiPrefs?.edit()?.putString("front_mac", addr)?.apply()
-                    Log.i(TAG, "AUTO FRONT $addr = $r") }
-                else if (!rearHas) { rear = r; rearHas = true; rearMac = addr
-                    uiPrefs?.edit()?.putString("rear_mac", addr)?.apply()
-                    Log.i(TAG, "AUTO REAR $addr = $r") }
-                else { Log.i(TAG, "extra sensor $addr = $r (ignored)") }
+                // v47 自动绑定只填空位（已有绑定绝不覆盖），且要求信号较强（近距离），
+                // 路过车辆的传感器弱信号不绑、不持久化
+                if (rssi in -75..0) {
+                    if (frontMac == null) { front = r; frontHas = true; frontAt = now; frontMac = addr
+                        uiPrefs?.edit()?.putString("front_mac", addr)?.apply()
+                        Log.i(TAG, "AUTO FRONT $addr = $r rssi=$rssi") }
+                    else if (rearMac == null) { rear = r; rearHas = true; rearAt = now; rearMac = addr
+                        uiPrefs?.edit()?.putString("rear_mac", addr)?.apply()
+                        Log.i(TAG, "AUTO REAR $addr = $r rssi=$rssi") }
+                    else { Log.i(TAG, "extra sensor $addr = $r (ignored)") }
+                } else {
+                    Log.i(TAG, "unbound sensor $addr = $r rssi=$rssi (weak, not auto-binding)")
+                }
             }
         }
     }
@@ -427,24 +445,26 @@ object TpmsManager {
     /** 变化或到期续命时，向圆屏发送 #TP。 */
     /** adb 测试注入（action TPMS_TEST）：伪造前后轮读数发一次 #TP，验证 App→圆屏→TPMS 页 LIVE 显示链路。 */
     fun sendTestTp() {
-        front = Reading(250, 32, 87); frontHas = true; frontAt = System.currentTimeMillis()
-        rear = Reading(243, 41, 64); rearHas = true; rearAt = System.currentTimeMillis()
+        front = Reading(250, 32, 87); frontHas = true; frontAt = android.os.SystemClock.elapsedRealtime()
+        rear = Reading(243, 41, 64); rearHas = true; rearAt = android.os.SystemClock.elapsedRealtime()
         Log.i(TAG, "TEST #TP injected (250/32/87% 243/41/64%)")
         maybeSend(true)
     }
 
     private fun maybeSend(force: Boolean) {
-        val now = System.currentTimeMillis()
+        val now = android.os.SystemClock.elapsedRealtime()
         if (!frontHas && !rearHas) return
-        val changed = front != lastSendFront || rear != lastSendRear
+        // v47：过期侧清零发送，圆屏不再把过期胎压当实时
+        val f = if (frontLive) front else Reading(0, 0, -1)
+        val r = if (rearLive) rear else Reading(0, 0, -1)
+        val changed = f != lastSendFront || r != lastSendRear
         if (!force && !changed && now - lastSendAt < RESEND_MS) return
-        // v7.12.10：数据不过期——气嘴静止不广播时保持最后一次读数，直到下次变化
-        val msg = String.format("#TP,%d,%d,%d,%d,%d,%d", front.kpa, front.tempC, rear.kpa, rear.tempC, front.battPct, rear.battPct)
+        val msg = String.format("#TP,%d,%d,%d,%d,%d,%d", f.kpa, f.tempC, r.kpa, r.tempC, f.battPct, r.battPct)
         Log.i(TAG, "SEND $msg")
         BleLink.send(msg)
         if (WifiStreamLink.connected) WifiStreamLink.sendCommand(msg)
-        lastSendFront = front
-        lastSendRear = rear
+        lastSendFront = f
+        lastSendRear = r
         lastSendAt = now
     }
 

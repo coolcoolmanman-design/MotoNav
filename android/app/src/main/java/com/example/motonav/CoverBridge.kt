@@ -43,8 +43,13 @@ object CoverBridge {
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
         val uri = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
         val notif = pkg?.let { notifyArt[it] }
-        // 去重键带上"封面来源是否可用"：封面比文本晚到（同歌名）时也能补发
-        val dedupe = "$key\u0001${bmp != null}\u0001${!uri.isNullOrBlank()}\u0001${notif != null}"
+        // v47 去重键含歌手/专辑/URI/位图尺寸：同名不同歌手换封面不再被抑制；
+        // 同时带"封面来源是否可用"，封面比文本晚到时也能补发
+        val artist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: ""
+        val album = meta.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+        val bmpTag = bmp?.let { "${it.width}x${it.height}:${it.generationId}" } ?: ""
+        val dedupe = "$key\u0001$artist\u0001$album\u0001${uri.orEmpty()}\u0001$bmpTag\u0001${notif != null}"
         Log.d(TAG, "push pkg=$pkg title=$key bmp=${bmp != null} uri=$uri notifArt=${notif != null}")
         if (dedupe == lastKey) return
         lastKey = dedupe
@@ -65,13 +70,34 @@ object CoverBridge {
     }
 
     private fun loadUri(context: Context, uriStr: String): Bitmap? = try {
+        // v47：HTTP 封面加连接/读超时与 4MB 大小上限，不阻塞封面 worker
         val stream: InputStream? = when {
             uriStr.startsWith("content:") -> context.contentResolver.openInputStream(Uri.parse(uriStr))
             uriStr.startsWith("file:") -> context.contentResolver.openInputStream(Uri.parse(uriStr))
-            uriStr.startsWith("http") -> java.net.URL(uriStr).openStream()
+            uriStr.startsWith("http") -> {
+                val conn = java.net.URL(uriStr).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 5_000
+                conn.readTimeout = 5_000
+                conn.instanceFollowRedirects = true
+                conn.inputStream
+            }
             else -> null
         }
-        stream?.use { BitmapFactory.decodeStream(it) }
+        stream?.use { input ->
+            val maxBytes = 4 * 1024 * 1024
+            val buf = java.io.ByteArrayOutputStream()
+            val chunk = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return@use null
+                buf.write(chunk, 0, n)
+            }
+            val bytes = buf.toByteArray()
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }
     } catch (_: Exception) { null }
 
     private fun scaledSquare(b: Bitmap, px: Int): Bitmap {

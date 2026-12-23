@@ -568,6 +568,7 @@ class NavActivity : AppCompatActivity() {
     // ================= 每 0.2 秒刷新 =================
 
     private var lastMirroredCross: Bitmap? = null
+    private var lastMirroredCrossGen = -1L
     private var lastSnapAt = 0L
     private var cachedNaviTexture: android.view.TextureView? = null
     private var activityResumed = false
@@ -679,7 +680,10 @@ class NavActivity : AppCompatActivity() {
             lastSnapAt = now
             Wifi3DDebug.lastNaviViewSnapshot = if (snap.isEmpty()) "无大尺寸子控件" else snap.joinToString(" | ")
         }
-        if (found !== lastMirroredCross) {
+        // v47：用 generationId+尺寸判内容变化，SDK 复用同一 Bitmap 对象时也能更新
+        val foundGen = found?.let { it.generationId.toLong() * 1_000_003L + it.width * 131L + it.height } ?: -1L
+        if (foundGen != lastMirroredCrossGen) {
+            lastMirroredCrossGen = foundGen
             lastMirroredCross = found
             if (found != null) {
                 Wifi3DDebug.mirrorHitCount++
@@ -691,9 +695,10 @@ class NavActivity : AppCompatActivity() {
 
     private val refresh = object : Runnable {
         override fun run() {
-            update()
+            // v47：后台不跑 UI 更新/视图树扫描（路口图镜像仍需后台，降频扫描）
+            if (activityResumed) update()
             mirrorCrossFromNaviView()
-            handler.postDelayed(this, 200)
+            handler.postDelayed(this, if (activityResumed) 200 else 500)
         }
     }
 

@@ -108,6 +108,7 @@ object GoogleOverseasGuide {
         requestInFlight = false
         rerouting = false
 
+        MapFeeder.applyPendingTransportMode()   // v47：传输模式会话边界生效
         // v43：严格遵循用户的 Wi-Fi 3D / BLE 选择（Wi-Fi 3D 模式下使用 GoogleWifi3DStreamHost 原生 3D 推流！）
         val useWifi3d = MapFeeder.useWifi3d() && GoogleCaptureHost.hasManifestKey(context.applicationContext)
         if (useWifi3d) {
@@ -160,8 +161,17 @@ object GoogleOverseasGuide {
                 runCatching {
                     val last = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
                         ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                    // v47：last-known 必须新鲜（≤15s）且精度合格才参与导航判定，
+                    // 旧定位在起终点附近会造成假进度/假偏航/假到达
                     if (last != null) {
-                        offer(last.latitude, last.longitude, last.accuracy.toDouble(), last.speed.toDouble(), last.bearing, last.time)
+                        val ageMs = System.currentTimeMillis() - last.time
+                        val accOk = last.hasAccuracy() && last.accuracy in 0f..50f
+                        if (ageMs in 0..15_000L && accOk) {
+                            val mps = if (last.hasSpeed() && last.speed >= 0f) last.speed.toDouble() else 0.0
+                            offer(last.latitude, last.longitude, last.accuracy.toDouble(), mps, last.bearing, last.time)
+                        } else {
+                            status = "等待新鲜 GPS 定位（旧定位已忽略）…"
+                        }
                     }
                 }
             }

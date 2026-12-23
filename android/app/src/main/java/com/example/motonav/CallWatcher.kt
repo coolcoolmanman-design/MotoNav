@@ -36,6 +36,9 @@ object CallWatcher {
     @Volatile var lastTouch = "（还没按过）"           // v5.3 圆屏最后一次按下的位置
     @Volatile var activeCaller = ""                  // v19：当前响铃来电者姓名/号码（供 Wi-Fi 3D 顶部悬浮胶囊显示）
     private val main = Handler(Looper.getMainLooper())
+    private val lookupExec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "MotoNav-call-lookup").apply { isDaemon = true }
+    }
     private var ringing = false
     private var lastNum = ""
 
@@ -96,6 +99,7 @@ object CallWatcher {
     }
 
     fun stop() {
+        hide()   // v47：stop 清 ringing/来电 UI
         val c = ctx ?: return
         receiver?.let { try { c.unregisterReceiver(it) } catch (_: Exception) {} }
         receiver = null
@@ -107,12 +111,23 @@ object CallWatcher {
         if (ringing && (digits == lastNum || digits.isEmpty())) return
         ringing = true
         lastNum = digits
-        val name = if (digits.isNotEmpty()) lookupName(digits) else null
-        activeCaller = name?.takeIf { it.isNotBlank() } ?: digits.ifEmpty { "未知来电" }
-        val img = name?.let { TextImage.render(it, 300, 46f, 24f) }
-        if (img != null) BleLink.sendImage(2, img.w, img.h, img.data) else BleLink.sendImage(2, 0, 0, ByteArray(0))
+        // v47：先显示号码，通讯录查询异步化（不在广播主线程查），查到名字再更新
+        activeCaller = digits.ifEmpty { "未知来电" }
+        BleLink.sendImage(2, 0, 0, ByteArray(0))
         BleLink.send("#i,1,$digits")
-        lastInfo = "来电：${name ?: "（通讯录里没有）"} ${digits.ifEmpty { "（没拿到号码）" }}"
+        lastInfo = "来电：${digits.ifEmpty { "（没拿到号码）" }}"
+        if (digits.isNotEmpty()) {
+            lookupExec.execute {
+                val name = lookupName(digits)
+                if (!name.isNullOrBlank()) main.post {
+                    if (!ringing || lastNum != digits) return@post
+                    activeCaller = name
+                    val img = TextImage.render(name, 300, 46f, 24f)
+                    if (img != null) BleLink.sendImage(2, img.w, img.h, img.data)
+                    lastInfo = "来电：$name $digits"
+                }
+            }
+        }
     }
 
     private fun hide() {

@@ -39,6 +39,7 @@ object AmapAutoTrafficReceiver {
     private const val KEY_LINK_MODE = "amap_auto_link_mode"
     private const val KEY_LINK_MODE_V29_MIGRATED = "amap_auto_link_mode_v29"
     private const val KEY_COLOR_SCHEME = "amap_auto_lights_scheme"
+    private const val KEY_DETECTED_SCHEME = "amap_auto_detected_scheme"   // v47：持久化已检测编码方案
 
     const val LINK_CRUISE_MULTI = 0   // 巡航全向多灯（仅配合带 lightsData 巡航广播补丁的车机高德）
     const val LINK_SYNC_NAVI = 1      // 同步终点导航（推荐：适配星月轨 V9.5 及官方高德车机版实时 60073 读秒）
@@ -128,6 +129,11 @@ object AmapAutoTrafficReceiver {
         private set
 
     @Volatile var previewMode: Int = 0   // 0=off, 1=multi-light preview, 2=single-light preview
+    @Volatile private var previewUntilMs = 0L
+    @Volatile private var appCtxRef: Context? = null
+    // v47 冷唤醒会话 token：syncStartNav 递增、syncStopNav 递增失效，延迟任务执行前复查
+    @Volatile private var syncGen = 0
+    @Volatile private var lastPkgCheckAt = 0L
     @Volatile var lastDebug: String = ""
         private set
     @Volatile var last60073Valid: String = "尚未收到非0读秒"
@@ -135,7 +141,19 @@ object AmapAutoTrafficReceiver {
 
     fun cyclePreviewMode(): Int {
         previewMode = (previewMode + 1) % 3
+        // v47：预览 60 秒自动过期，避免忘关后真实导航显示假灯
+        previewUntilMs = if (previewMode == 0) 0L else SystemClock.elapsedRealtime() + 60_000L
         return previewMode
+    }
+
+    private fun previewActive(mode: Int): Boolean {
+        if (previewMode != mode) return false
+        if (SystemClock.elapsedRealtime() > previewUntilMs) { previewMode = 0; return false }
+        // v47：已有真实读秒时预览不覆盖真实数据
+        val now = SystemClock.elapsedRealtime()
+        val realFresh = singleClock.remainingSec(now, true) > 0 ||
+            cruiseClocks.any { it.remainingSec(now, true) > 0 }
+        return !realFresh
     }
 
     fun setLinkMode(context: Context, mode: Int) {
@@ -143,6 +161,13 @@ object AmapAutoTrafficReceiver {
         linkMode = m
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putInt(KEY_LINK_MODE, m).apply()
+        if (m == LINK_OFF) {
+            // v47：关联动立即清时钟/预览/冷唤醒待办，读秒不再显示
+            syncGen++
+            previewMode = 0
+            clearAllLights()
+            IphoneLightRelay.sendClear()
+        }
     }
 
     fun setColorScheme(context: Context, scheme: Int) {
@@ -178,6 +203,17 @@ object AmapAutoTrafficReceiver {
             val extras = intent?.extras ?: return
             val now = SystemClock.elapsedRealtime()
             lastBroadcastAt = now
+            // v47：联动 OFF 时不摄入读秒（广播为 exported，任意 App 可伪造；
+            // 未装高德车机版时也忽略，降低伪造面）
+            if (linkMode == LINK_OFF) return
+            val ctx = context?.applicationContext ?: appCtxRef
+            if (ctx != null && detectedPkg == null &&
+                now - lastPkgCheckAt > 30_000L) {
+                lastPkgCheckAt = now
+                if (resolveAmapAutoPackage(ctx) == null) return
+            } else if (ctx != null && detectedPkg == null && lastPkgCheckAt != 0L) {
+                return   // 30s 内已确认未装车机版，忽略伪造广播
+            }
 
             if (intent.action == ACTION_HOUGE_LIGHT) {
                 handleHougeLight(extras, now)
@@ -267,14 +303,33 @@ object AmapAutoTrafficReceiver {
                     return
                 }
                 // 自动探测灯色编码：含 4 或 -1 为 9.5 补丁编码(1红/4绿/-1黄)；含 0 或 2 为社区巡航编码(0红/1绿/2黄)
+                var hasAmbiguousOne = false
                 for (i in 0 until arr.length()) {
                     val st = arr.optJSONObject(i)?.optInt("status", -999) ?: -999
+                    if (st == 1) hasAmbiguousOne = true
                     if (st == 4 || st == -1) {
-                        detectedJsonScheme = SCHEME_PATCH95
+                        if (detectedJsonScheme != SCHEME_PATCH95) {
+                            detectedJsonScheme = SCHEME_PATCH95
+                            appCtxRef?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                                ?.edit()?.putInt(KEY_DETECTED_SCHEME, SCHEME_PATCH95)?.apply()
+                        }
                         break
                     } else if (st == 0 || st == 2) {
-                        detectedJsonScheme = SCHEME_COMMUNITY
+                        if (detectedJsonScheme != SCHEME_COMMUNITY) {
+                            detectedJsonScheme = SCHEME_COMMUNITY
+                            appCtxRef?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                                ?.edit()?.putInt(KEY_DETECTED_SCHEME, SCHEME_COMMUNITY)?.apply()
+                        }
                     }
+                }
+                // v47 安全修复：auto 且方案未知时 status=1 无法区分红(Patch95)/绿(社区)，
+                // 抑制整包显示直到出现可判定的状态码，绝不把红灯默认显示成绿灯
+                if (colorScheme == SCHEME_AUTO && detectedJsonScheme !in 1..2 && hasAmbiguousOne) {
+                    cruiseClocks.forEach { it.clear() }
+                    hasCruiseSnapshot = false
+                    last60073Valid = "读秒编码方案未判定，暂抑制显示（防红绿误判）"
+                    Wifi3DDebug.logEvent("LIGHT", "60073 scheme unknown, status=1 ambiguous -> suppressed")
+                    return
                 }
                 val activeScheme = when {
                     colorScheme in 1..2 -> colorScheme
@@ -412,6 +467,7 @@ object AmapAutoTrafficReceiver {
     /** Called by AmapScreenReader when it reads a single red/green/yellow countdown from AMap UI. */
     @Synchronized
     fun updateFromAccessibility(color: Int, seconds: Int) {
+        if (linkMode == LINK_OFF) return
         if (color !in 1..3 || seconds !in 1..299) return
         singleClock.update(color, seconds, SystemClock.elapsedRealtime())
         lastDebug = "ACC color=$color sec=$seconds"
@@ -420,6 +476,7 @@ object AmapAutoTrafficReceiver {
     /** Called by AmapScreenReader when it reads multi-direction countdowns from AMap UI. */
     @Synchronized
     fun updateMultiFromAccessibility(lights: List<DirLight>) {
+        if (linkMode == LINK_OFF) return
         if (lights.isEmpty()) return
         val now = SystemClock.elapsedRealtime()
         val seen = BooleanArray(3)
@@ -463,14 +520,16 @@ object AmapAutoTrafficReceiver {
             return
         }
         val mode = linkMode
+        val gen = ++syncGen
         sendAmapCommandsForMode(appCtx, mode, destLat, destLng, destName)
 
         // 检查高德车机版是否已在后台存活；若冷启动未运行，自动唤醒并立即切回 MotoNav
         tryStartAutoBackgroundService(appCtx)
         mainHandler.postDelayed({
+            if (gen != syncGen || linkMode == LINK_OFF) return@postDelayed   // v47：已退出导航不拉起
             val alive = (SystemClock.elapsedRealtime() - lastBroadcastAt) < 15_000L
             if (!alive && SystemClock.elapsedRealtime() - lastColdWakeAt > 25_000L) {
-                coldWakeAndReturnToMotoNav(appCtx, mode, destLat, destLng, destName, returnToNav)
+                coldWakeAndReturnToMotoNav(appCtx, mode, destLat, destLng, destName, returnToNav, gen)
             }
         }, 1100L)
     }
@@ -481,7 +540,7 @@ object AmapAutoTrafficReceiver {
         if (!isAmapAutoInstalled(appCtx)) return false
         tryStartAutoBackgroundService(appCtx)
         sendMuteAndCruiseCommands(appCtx)
-        coldWakeAndReturnToMotoNav(appCtx, LINK_CRUISE_MULTI, 0.0, 0.0, "", returnToNav = !returnToMain)
+        coldWakeAndReturnToMotoNav(appCtx, LINK_CRUISE_MULTI, 0.0, 0.0, "", returnToNav = !returnToMain, gen = syncGen)
         return true
     }
 
@@ -570,8 +629,10 @@ object AmapAutoTrafficReceiver {
         destLat: Double,
         destLng: Double,
         destName: String,
-        returnToNav: Boolean
+        returnToNav: Boolean,
+        gen: Int
     ) {
+        if (gen != syncGen) return
         try {
             val pkg = resolveAmapAutoPackage(appCtx) ?: return
             val launch = appCtx.packageManager.getLaunchIntentForPackage(pkg) ?: return
@@ -582,6 +643,7 @@ object AmapAutoTrafficReceiver {
             Wifi3DDebug.logEvent("AMAP", Wifi3DDebug.amapAutoSyncLog)
 
             mainHandler.postDelayed({
+                if (gen != syncGen) return@postDelayed   // v47：退出后不把界面拉回来
                 try {
                     sendAmapCommandsForMode(appCtx, mode, destLat, destLng, destName)
                     // 10031 = 高德车机版官方标准协议「高德退入后台运行」
@@ -607,6 +669,7 @@ object AmapAutoTrafficReceiver {
 
     /** Ask AMap Auto to stop navigation when MotoNav exits navigation. */
     fun syncStopNav(context: Context) {
+        syncGen++   // v47：取消未执行的冷唤醒/拉回任务
         val appCtx = context.applicationContext
         if (isAmapAutoInstalled(appCtx) && linkMode != LINK_OFF) {
             try {
@@ -678,6 +741,7 @@ object AmapAutoTrafficReceiver {
 
     fun register(context: Context) {
         val appCtx = context.applicationContext
+        appCtxRef = appCtx
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(KEY_LINK_MODE_V29_MIGRATED, false)) {
             val prev = prefs.getInt(KEY_LINK_MODE, LINK_SYNC_NAVI)
@@ -686,6 +750,7 @@ object AmapAutoTrafficReceiver {
         }
         linkMode = prefs.getInt(KEY_LINK_MODE, LINK_SYNC_NAVI).coerceIn(0, 2)
         colorScheme = prefs.getInt(KEY_COLOR_SCHEME, SCHEME_AUTO).coerceIn(0, 2)
+        detectedJsonScheme = prefs.getInt(KEY_DETECTED_SCHEME, 0).coerceIn(0, 2)
         IphoneLightRelay.load(appCtx)
         if (registered) return
         registered = true
@@ -715,7 +780,8 @@ object AmapAutoTrafficReceiver {
 
     @Synchronized
     fun current(): LightCountdown? {
-        if (previewMode == 2) {
+        if (linkMode == LINK_OFF) return null
+        if (previewActive(2)) {
             val t = (SystemClock.elapsedRealtime() / 1000L).toInt()
             val phase = (t / 8) % 3
             val col = when (phase) { 0 -> 1; 1 -> 2; else -> 3 }
@@ -735,7 +801,8 @@ object AmapAutoTrafficReceiver {
      */
     @Synchronized
     fun currentMultiLights(): List<DirLight> {
-        if (previewMode == 1) {
+        if (linkMode == LINK_OFF) return emptyList()
+        if (previewActive(1)) {
             val t = (SystemClock.elapsedRealtime() / 1000L).toInt()
             val leftSec = 24 - (t % 24)
             val straightSec = 14 - (t % 14)

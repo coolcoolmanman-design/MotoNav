@@ -23,7 +23,7 @@ import kotlin.math.tan
  * - 输出直接收敛为现有 [WebMotorRoute]（WGS-84），复用 [WebMotorGuide] 与圆屏 BLE 协议，零固件改动。
  */
 object GoogleOverseas {
-    private const val UA = "MotoNav-Android/8.3.41 (Overseas-Google)"
+    private const val UA = "MotoNav-Android/8.3.42 (Overseas-Google)"
     private const val ROUTES_ENDPOINT = "https://routes.googleapis.com/directions/v2:computeRoutes"
     private const val PLACES_SEARCH_ENDPOINT = "https://places.googleapis.com/v1/places:searchText"
     private const val STATIC_MAPS_ENDPOINT = "https://maps.googleapis.com/maps/api/staticmap"
@@ -106,8 +106,8 @@ object GoogleOverseas {
 
         val conn = (URL(ROUTES_ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 15000
-            readTimeout = 25000
+            connectTimeout = 8000
+            readTimeout = 12000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("X-Goog-Api-Key", key)
@@ -280,8 +280,8 @@ object GoogleOverseas {
         val coordStr = coords.joinToString(";") { "%.6f,%.6f".format(java.util.Locale.US, it.lng, it.lat) }
         val url = "https://router.project-osrm.org/route/v1/driving/$coordStr?overview=full&geometries=polyline&steps=true&alternatives=true"
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 20000
+            connectTimeout = 8000
+            readTimeout = 12000
             setRequestProperty("User-Agent", UA)
         }
         val code = conn.responseCode

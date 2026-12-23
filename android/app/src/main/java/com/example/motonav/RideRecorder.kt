@@ -32,6 +32,8 @@ object RideRecorder {
     private lateinit var context: Context
     private lateinit var directory: File
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r,"MotoNav-rides") }
+    // v47：导出独立线程，长轨迹导出不堵定位点落盘队列
+    private val exportWorker = Executors.newSingleThreadExecutor { r -> Thread(r,"MotoNav-ride-export").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
     @Volatile var enabled = true; private set
     @Volatile var live: RideSummary? = null; private set
@@ -140,10 +142,13 @@ object RideRecorder {
         }
         main.post { callback(r.exceptionOrNull()?.message) }
     }
-    fun export(id: String, uri: Uri, callback: (String?) -> Unit) = worker.execute {
-        val r = runCatching {
-            writer?.flush()
-            val summary = readSummary(metaFile(id))
+    fun export(id: String, uri: Uri, callback: (String?) -> Unit) {
+        // 先在记录 worker 上 flush 并取 summary，再切导出线程读文件
+        worker.execute {
+            val summary = runCatching { writer?.flush(); readSummary(metaFile(id)) }
+            exportWorker.execute {
+                val r = runCatching {
+                    val summary = summary.getOrThrow()
             val utc = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",Locale.US).apply { timeZone=TimeZone.getTimeZone("UTC") }
             val output = context.contentResolver.openOutputStream(uri,"wt") ?: error("无法写入所选文件")
             output.use { out ->
@@ -159,7 +164,9 @@ object RideRecorder {
                         if (segmentOpen) xml.endTag(null,"trkseg")
                         xml.startTag(null,"trkseg"); segmentOpen=true
                     }
-                    val wgs = MapGeo.gcjToWgs(p.lat,p.lng)
+                    // v47：海外 Google 轨迹本身是 WGS-84 不转换；国内高德轨迹 GCJ-02 才转
+                    val wgs = if (summary.mode.contains("海外") || summary.mode.contains("Google"))
+                        doubleArrayOf(p.lat, p.lng) else MapGeo.gcjToWgs(p.lat,p.lng)
                     xml.startTag(null,"trkpt").attribute(null,"lat",String.format(Locale.US,"%.7f",wgs[0]))
                         .attribute(null,"lon",String.format(Locale.US,"%.7f",wgs[1]))
                         .startTag(null,"time").text(utc.format(Date(p.time))).endTag(null,"time").endTag(null,"trkpt")
@@ -167,8 +174,10 @@ object RideRecorder {
                 if (segmentOpen) xml.endTag(null,"trkseg")
                 xml.endTag(null,"trk").endTag(null,"gpx"); xml.endDocument(); xml.flush()
             }
+                }
+                main.post { callback(r.exceptionOrNull()?.message) }
+            }
         }
-        main.post { callback(r.exceptionOrNull()?.message) }
     }
     private fun point(o: JSONObject): RidePoint {
         val p = RidePoint(o.getDouble("lat"),o.getDouble("lng"),o.getLong("time"),o.optBoolean("segment"))

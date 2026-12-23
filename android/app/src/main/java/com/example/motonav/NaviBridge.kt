@@ -161,11 +161,14 @@ object NaviBridge {
 
     /** v3.0 准备一次新的导航：拿到高德导航对象，挂上我们的“旁听”回调，清空上次的状态 */
     fun attach(context: Context): AMapNavi? {
-        WebMotorGuide.stop()
+        // v47 引擎互斥：高德规划/巡航前停掉网页与海外引擎，避免双引擎同时发方向/语音
+        WebMotorGuide.stop(false)
+        GoogleOverseasGuide.stop(false)
         val c = context.applicationContext
         appContext = c
         endCruiseQuietly()                                                       // v4.7 开始导航前先结束巡航
         resetState()
+        BleLink.clearReplayState()   // v47：只规划时不重播旧导航状态
         val epoch = arrivalSession.prepare()
         try {
             val n = AMapNavi.getInstance(c)
@@ -193,10 +196,9 @@ object NaviBridge {
         NaviVoice.stopSpeech()
         ShareGuide.stop()                                                        // v4.5
         if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
-        if (MapFeeder.useBleNav() && lastBleLightMsg != "#TL,0") {
-            lastBleLightMsg = "#TL,0"
-            BleLink.send("#TL,0")
-        }
+        // v47：无论 BLE/Wi-Fi 模式都清读秒（暂停期 send 只更新回放缓存，回 BLE 不重播旧灯）
+        lastBleLightMsg = "#TL,0"
+        BleLink.send("#TL,0")
         appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
         handler.post { if (arrivalSession.isCurrent(epoch)) resetState() }
         finish("C", "已退出导航", epoch)
@@ -206,6 +208,9 @@ object NaviBridge {
     fun beginNavigation(emulate: Boolean): Boolean {
         val started=arrivalSession.begin(arrivalSession.generation(),emulate)
         if(started) {
+            MapFeeder.applyPendingTransportMode()   // v47：传输模式在会话边界生效
+            WebMotorGuide.stop(false)
+            GoogleOverseasGuide.stop(false)
             android.util.Log.i("MotoNavArrival","begin session=${arrivalSession.generation()} simulation=$emulate")
             val c = appContext
             if (c != null) {
@@ -227,6 +232,31 @@ object NaviBridge {
         if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
         active=false
         handler.removeCallbacks(tick)
+        // v47：启动失败统一 teardown，清屏/清读秒/停语音/停车机联动
+        NaviVoice.stopSpeech()
+        lastBleLightMsg = "#TL,0"
+        BleLink.send("#TL,0")
+        BleLink.send("C")
+        appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
+        resetState()
+    }
+
+    /** v47：服务销毁时全停（高德导航/巡航/Wi-Fi host/语音/车机联动）。 */
+    fun shutdownAll() {
+        val epoch = arrivalSession.generation()
+        arrivalSession.cancel(epoch)
+        endCruiseQuietly()
+        try { navi?.stopNavi() } catch (_: Exception) {}
+        NaviVoice.stopSpeech()
+        ShareGuide.stop()
+        if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
+        active = false
+        handler.removeCallbacks(tick)
+        lastBleLightMsg = "#TL,0"
+        BleLink.send("#TL,0")
+        BleLink.send("C")
+        appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
+        resetState()
     }
 
     /** Close SDK callbacks before the independent web-motor tracker owns BLE and map output. */
@@ -343,6 +373,7 @@ object NaviBridge {
         uiLanes = IntArray(0); uiArrived = false; uiHasInfo = false; modeCrossActive = false
         lastTripMsg = ""; lastLightMsg = ""; lightBase = -1; lightAt = 0L; uiLightDist = -1
         rerouting = false; gpsWeakSent = false; lastTrafficMsg = ""; lastTrafficAt = 0L    // v4.9
+        lastBleLightMsg = ""; uiSpeed = -1; speedKmhNow = 0   // v47：不残留旧车速/读秒去重状态
         suggestNewId = null; uiSuggestMin = 0
         lastCamMapMsg = ""
         navCamPts = emptyList(); cruiseCamPts = emptyList(); facPts.clear()      // v4.7
@@ -436,7 +467,8 @@ object NaviBridge {
             lightBase = nextLightDist(step, Refl.int(info, "getCurLink"), raw) ?: -1  // v3.1
             lightAt = t
             pushLight(lightBase)
-            uiRemainM = remainM; uiRemainS = remainS; uiLights = lights; uiHasInfo = true
+            uiRemainM = remainM.coerceAtLeast(0); uiRemainS = remainS.coerceAtLeast(0)
+            uiLights = lights.coerceAtLeast(0); uiHasInfo = true
             if (!active) {
                 active = true
                 if (tripStartAt == 0L) tripStartAt = SystemClock.elapsedRealtime()   // v7.9
@@ -501,6 +533,8 @@ object NaviBridge {
         override fun run() {
             if (!active || !arrivalSession.acceptsGuidance(arrivalSession.generation())) return
             val elapsed = (now() - baseAt) / 1000.0
+            // v47：导航信息停止更新时步距差分估速衰减，不无限保持旧速度推算
+            if (lastUpdateAt != 0L && now() - lastUpdateAt > 2000) speed *= 0.7
             if (speed > 0.5 && elapsed < MAX_PREDICT_S) {
                 val est = max(0, (baseDist - speed * (elapsed + leadS())).roundToInt())        // v7.2 加提前量
                 pushNav(curDir, est, fromRealData = false)
@@ -537,7 +571,7 @@ object NaviBridge {
 
     /** v7.9 累计行程：两次定位之间的直线距离（一次跳太远的当成定位漂移，不算） */
     private fun addTrip(lat: Double, lng: Double, kmh: Int) {
-        if (!tripLat.isNaN()) {
+        if (!tripLat.isNaN() && kmh >= 3) {   // v47：静止 GPS 抖动不虚增里程
             val r = FloatArray(1)
             android.location.Location.distanceBetween(tripLat, tripLng, lat, lng, r)
             if (r[0] < 300f) tripMeters += r[0]
@@ -734,7 +768,7 @@ object NaviBridge {
 
     // ================= v1.7：电子眼测速 =================
 
-    private fun onCameras(arr: Array<*>?) {
+    private fun onCameras(arr: Array<*>?, epoch: Long) {
         var best: AMapNaviCameraInfo? = null
         val all = StringBuilder()
         arr?.forEach { item ->
@@ -774,9 +808,10 @@ object NaviBridge {
             uiAlertSeverity = if (oc.cameraType in listOf(2, 3, 4)) 2 else 1
             uiAlertAt = now()
         }
-        handler.post { navCamPts = pts; pushCamMap() }
+        handler.post { if (arrivalSession.isOpen(epoch)) { navCamPts = pts; pushCamMap() } }
         camRaw = "${n}个：$all（${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.CHINA).format(java.util.Date())}）"
         handler.post {
+            if (!arrivalSession.isOpen(epoch)) return@post
             lastCamAt = now()
             if (b != null) {
                 // 新的（或同一个）测速点：开始跟踪
@@ -857,7 +892,7 @@ object NaviBridge {
         return null
     }
 
-    private fun onLaneInfo(args: Array<out Any?>?) {
+    private fun onLaneInfo(args: Array<out Any?>?, epoch: Long) {
         if (args == null || args.isEmpty()) return
         var bg: List<Int> = emptyList()
         var fr: List<Int> = emptyList()
@@ -895,6 +930,7 @@ object NaviBridge {
         uiLanes = IntArray(n * 2) { k -> if (k % 2 == 0) bg[k / 2] else fr.getOrElse(k / 2) { 255 } }   // v3.0
         laneRaw = "${api}接口 车道数${count ?: "?"}：背景 ${bg.take(10)}，推荐 ${fr.take(10)}（编码 $sb）"
         handler.post {
+            if (!arrivalSession.isOpen(epoch)) return@post
             if (m != lastLaneMsg) {
                 lastLaneMsg = m
                 BleLink.send(m)
@@ -902,9 +938,10 @@ object NaviBridge {
         }
     }
 
-    private fun onLaneHide() {
+    private fun onLaneHide(epoch: Long) {
         uiLanes = IntArray(0)                                                    // v3.0
         handler.post {
+            if (!arrivalSession.isOpen(epoch)) return@post
             if (lastLaneMsg != "#j") {
                 lastLaneMsg = "#j"
                 BleLink.send("#j")
@@ -931,9 +968,9 @@ object NaviBridge {
                     }
                     "onNaviInfoUpdate" -> (args?.getOrNull(0) as? NaviInfo)?.let { onNaviInfo(it,epoch) }
                     "onLocationChange" -> (args?.getOrNull(0) as? AMapNaviLocation)?.let { onLocation(it,epoch) }
-                    "updateCameraInfo" -> onCameras(args?.getOrNull(0) as? Array<*>)
-                    "showLaneInfo" -> onLaneInfo(args)
-                    "hideLaneInfo" -> onLaneHide()
+                    "updateCameraInfo" -> onCameras(args?.getOrNull(0) as? Array<*>, epoch)
+                    "showLaneInfo" -> onLaneInfo(args, epoch)
+                    "hideLaneInfo" -> onLaneHide(epoch)
                     "showCross" -> {
                         val cross = args?.getOrNull(0) as? AMapNaviCross
                         var bmp = cross?.bitmap ?: try {
@@ -985,14 +1022,14 @@ object NaviBridge {
                     "onCalculateRouteSuccess" -> { val cb = routeCallback; val a = args?.getOrNull(0); handler.post { if (arrivalSession.isOpen(epoch)) { lastRouteKey = ""; lastTrafficAt = 0L; cb?.invoke(true, a); setRerouting(false); ShareGuide.onCalcDone(true); pushTraffic() } } }
                     "onCalculateRouteFailure" -> { val cb = routeCallback; val a = args?.getOrNull(0); handler.post { if (arrivalSession.isOpen(epoch)) { cb?.invoke(false, a); setRerouting(false); ShareGuide.onCalcDone(false) } } }
                     // v4.5 偏航：按分享路线导航时，高德重算完我们再按原路线重新规划；v4.9 圆屏显示“重新规划中”
-                    "onReCalculateRouteForYaw" -> handler.post { lastRouteKey = ""; lastTrafficAt = 0L; setRerouting(true); ShareGuide.onYaw() }
-                    "onReCalculateRouteForTrafficJam" -> handler.post { lastRouteKey = ""; lastTrafficAt = 0L; setRerouting(true) }
-                    "onSwitchParallelRoad" -> handler.post { lastRouteKey = ""; lastTrafficAt = 0L; pushTraffic() }
-                    "onNaviRouteNotify" -> handler.post { lastRouteKey = ""; lastTrafficAt = 0L; pushTraffic() }
+                    "onReCalculateRouteForYaw" -> handler.post { if (arrivalSession.isOpen(epoch)) { lastRouteKey = ""; lastTrafficAt = 0L; setRerouting(true); ShareGuide.onYaw() } }
+                    "onReCalculateRouteForTrafficJam" -> handler.post { if (arrivalSession.isOpen(epoch)) { lastRouteKey = ""; lastTrafficAt = 0L; setRerouting(true) } }
+                    "onSwitchParallelRoad" -> handler.post { if (arrivalSession.isOpen(epoch)) { lastRouteKey = ""; lastTrafficAt = 0L; pushTraffic() } }
+                    "onNaviRouteNotify" -> handler.post { if (arrivalSession.isOpen(epoch)) { lastRouteKey = ""; lastTrafficAt = 0L; pushTraffic() } }
                     // v4.9 GPS 信号弱 / 更快路线 / 路况变化
-                    "onGpsSignalWeak" -> (args?.getOrNull(0) as? Boolean)?.let { w -> handler.post { setGpsWeak(w) } }
-                    "onSuggestChangePath" -> { val a = args; handler.post { onSuggestChangePath(a) } }
-                    "onTrafficStatusUpdate" -> handler.post { lastTrafficAt = 0L; pushTraffic() }
+                    "onGpsSignalWeak" -> (args?.getOrNull(0) as? Boolean)?.let { w -> handler.post { if (arrivalSession.isOpen(epoch)) setGpsWeak(w) } }
+                    "onSuggestChangePath" -> { val a = args; handler.post { if (arrivalSession.isOpen(epoch)) onSuggestChangePath(a) } }
+                    "onTrafficStatusUpdate" -> handler.post { if (arrivalSession.isOpen(epoch)) { lastTrafficAt = 0L; pushTraffic() } }
                     "hashCode" -> return@newProxyInstance System.identityHashCode(proxy)
                     "equals" -> return@newProxyInstance (proxy === args?.getOrNull(0))
                     "toString" -> return@newProxyInstance "MotoNavListener"
@@ -1347,6 +1384,10 @@ object NaviBridge {
             }
             if (list.isNullOrEmpty()) {
                 Wifi3DDebug.lastTrafficSummary = "未获取到路况段 (all=${allLen}m path=${pathList?.size ?: 0} navi=${naviList?.size ?: 0} rem=${remList?.size ?: 0} lk=${linkRaw.size})"
+                // v47：路况为空清掉旧 #u，不残留过期彩线
+                if (lastTrafficMsg.isNotEmpty() && lastTrafficMsg != "#u") {
+                    lastTrafficMsg = "#u"; BleLink.send("#u")
+                }
                 return
             }
             for (o in list) {
@@ -1425,6 +1466,7 @@ object NaviBridge {
     private var cruiseCamPts: List<MapPt> = emptyList()        // 巡航中的电子眼
     private val facPts = LinkedHashMap<String, MapPt>()        // 道路安全提示（按位置合并，20 秒没更新就去掉）
     private var aimlessListener: Any? = null
+    @Volatile private var cruiseGen = 0   // v47 巡航回调代际
     private val cruiseIdle = CruiseIdleTimer()
 
     private val cruiseTick = object : Runnable {
@@ -1455,7 +1497,7 @@ object NaviBridge {
                     "hashCode" -> return@newProxyInstance System.identityHashCode(proxy)
                     "equals" -> return@newProxyInstance (proxy === a?.getOrNull(0))
                     "toString" -> return@newProxyInstance "MotoNavCruise"
-                    else -> handler.post { onCruiseCallback(m.name, a) }
+                    else -> { val g = cruiseGen; handler.post { if (cruising && g == cruiseGen) onCruiseCallback(m.name, a) } }
                 }
                 defaultValue(m.returnType)
             }
@@ -1465,6 +1507,12 @@ object NaviBridge {
         if (!Refl.call(n, "startAimlessMode", 3).first) return "这个版本的高德 SDK 不支持巡航模式"
         cruiseIdle.start(now())
         cruising = true
+        cruiseGen++
+        // v47：巡航走 BLE，上一段 Wi-Fi 3D 后必须恢复 BLE（或停 Wi-Fi host 由其恢复）
+        MapFeeder.applyPendingTransportMode()
+        if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
+        if (GoogleWifi3DStreamHost.isRunning) GoogleWifi3DStreamHost.stop()
+        BleLink.resumeIfPaused(context)
         RideRecorder.start("巡航","巡航")
         cruiseRaw = "巡航已开始，等高德发来数据…"
         lastInfo = "巡航中"
@@ -1488,6 +1536,7 @@ object NaviBridge {
         if (!cruising) return
         arrivalSession.cancel(arrivalSession.generation())
         cruising = false
+        cruiseGen++
         RideRecorder.stop()
         cruiseIdle.stop()
         handler.removeCallbacks(cruiseTick)

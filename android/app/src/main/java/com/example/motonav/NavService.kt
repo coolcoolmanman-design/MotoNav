@@ -64,7 +64,7 @@ class NavService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MotoNav:nav").apply {
             setReferenceCounted(false)
-            acquire()
+            acquire(12 * 60 * 60 * 1000L)   // v47：WakeLock 带超时，onStartCommand 续期
         }
 
         BleLink.startAuto(this)
@@ -78,10 +78,22 @@ class NavService : Service() {
         NaviVoice.load(this)              // v3.8 导航语音
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try { wakeLock?.acquire(12 * 60 * 60 * 1000L) } catch (_: Exception) {}
+        return START_STICKY
+    }
 
     override fun onDestroy() {
+        // v47：服务是总开关，销毁时全停，不留无前台保护的定位/推流/语音/轮询
+        GoogleOverseasGuide.stop()
         WebMotorGuide.stop()
+        NaviBridge.shutdownAll()
+        if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
+        if (GoogleWifi3DStreamHost.isRunning) GoogleWifi3DStreamHost.stop()
+        NaviVoice.stopSpeech()
+        MusicBridge.stop()
+        Weather.cancel()
+        AmapAutoTrafficReceiver.unregister(this)
         RideRecorder.stop()
         AmapCaptureHost.serviceStopped(this)
         running = false

@@ -48,6 +48,7 @@ object MapFeeder {
     private var mfcId = 0
     private var mfcAcked = true
     private var mfcBusy = false
+    private var mfcSentAt = 0L
     private var mfcLastTry = 0L
     private var mfcAnchorX = Double.NaN
     private var mfcAnchorY = Double.NaN
@@ -80,20 +81,25 @@ object MapFeeder {
     const val TRANSPORT_BLE = 1
     @Volatile var transportMode = TRANSPORT_WIFI3D
         private set
+    // v47：用户选的模式先存 pending，下次导航/巡航会话边界才生效，
+    // 与界面文案「下次开始导航生效」一致，导航中途不实时切换传输判定
+    @Volatile var pendingTransportMode = TRANSPORT_WIFI3D
+        private set
     fun useWifi3d() = transportMode == TRANSPORT_WIFI3D
     fun useBleNav() = transportMode == TRANSPORT_BLE
-    fun transportLabel() = if (useBleNav()) "BLE 蓝牙导航" else "Wi-Fi 3D 推屏"
+    fun transportLabel() = if (pendingTransportMode == TRANSPORT_BLE) "BLE 蓝牙导航" else "Wi-Fi 3D 推屏"
 
     fun setTransportMode(mode: Int) {
         val m = if (mode == TRANSPORT_BLE) TRANSPORT_BLE else TRANSPORT_WIFI3D
-        transportMode = m
+        pendingTransportMode = m
         ctx?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putInt("nav_transport_mode", m)?.apply()
-        if (m == TRANSPORT_BLE) {
-            ctx?.let { BleLink.resumeIfPaused(it) }
-            status = "已切换为 BLE 蓝牙导航（下次开始导航生效）"
-        } else {
-            status = "已切换为 Wi-Fi 3D 推屏（下次开始导航生效）"
-        }
+        status = if (m == TRANSPORT_BLE) "已切换为 BLE 蓝牙导航（下次开始导航生效）"
+                 else "已切换为 Wi-Fi 3D 推屏（下次开始导航生效）"
+    }
+
+    /** 会话边界（开始导航/巡航）调用：pending 模式正式生效。 */
+    fun applyPendingTransportMode() {
+        transportMode = pendingTransportMode
     }
 
     // v2.8 夜间配色：0 自动（日出日落），1 固定白天，2 固定夜间
@@ -279,6 +285,7 @@ object MapFeeder {
         leadMs = sp.getInt("lead_ms", 300)
         progress = sp.getBoolean("trip_prog", true)
         transportMode = if (sp.getInt("nav_transport_mode", TRANSPORT_WIFI3D) == TRANSPORT_BLE) TRANSPORT_BLE else TRANSPORT_WIFI3D
+        pendingTransportMode = transportMode
         if (!MapStylePolicy.isValid(theme)) theme = 1
     }
 
@@ -462,6 +469,9 @@ object MapFeeder {
 
     /** 每次定位调用（主线程）：lat/lng 为高德坐标，bearing 为朝向（度，正北 = 0，顺时针） */
     fun onLocation(lat: Double, lng: Double, bearing: Float, kmh: Int) {
+        // v47：NaN/越界坐标不发 #p、不建坐标系
+        if (!lat.isFinite() || !lng.isFinite() || lat !in -90.0..90.0 || lng !in -180.0..180.0) return
+        if (lat == 0.0 && lng == 0.0) return
         var f = frame
         if (f == null) {
             // v2.3 坐标原点取所在区域（0.1 度网格）的固定点，编号也由它决定：App 重启后保持不变
@@ -557,6 +567,7 @@ object MapFeeder {
                 if (!reason.isNullOrBlank()) status = "M04 取图：$reason"
             } else {
                 worker.execute {
+                  try {
                     val meta = MapfcEncoder.Meta(
                         tok = if (isOverseas) 2 else 1,
                         frame = f.id,
@@ -596,8 +607,13 @@ object MapFeeder {
                         status = "M04 3D 帧 #$mfcId：${encoded.data.size / 1024} KB，楼 ${encoded.bldCount} 栋，${encoded.ncol} 色"
                         if (theme in THEME_M04) {
                             BleLink.sendBulk(TYPE_MAPFC, mfcId, encoded.data, prio = true)
+                            mfcSentAt = now()
                         }
                     }
+                  } catch (e: Throwable) {
+                    // v47：编码异常 finally 清 busy，M04 不再卡死到换主题/重启
+                    handler.post { mfcBusy = false; status = "M04 编码异常：${e.javaClass.simpleName}" }
+                  }
                 }
             }
         }
@@ -868,6 +884,10 @@ object MapFeeder {
             haveConfirmedChunk = false
             chunkDeliveryId = -1
             chunkAcked = false; routeAcked = false; ghostAcked = false
+            // v47：链路恢复清 mfcBusy 并重发当前 MAPFC 帧
+            mfcBusy = false
+            mfcAcked = false
+            mfcBytes?.let { if (theme in THEME_M04) { BleLink.sendBulk(TYPE_MAPFC, mfcId, it, prio = true); mfcSentAt = now() } }
             sendChunk(); sendRoute(); sendGhost()
         }
     }
@@ -877,6 +897,10 @@ object MapFeeder {
         if (chunkBytes != null && !chunkAcked && now() - chunkSentAt > RESEND_MS) sendChunk()
         if (routeBytes != null && !routeAcked && now() - routeSentAt > RESEND_MS) sendRoute()
         if (ghostBytes != null && !ghostAcked && now() - ghostSentAt > RESEND_MS) sendGhost()
+        if (mfcBytes != null && !mfcAcked && theme in THEME_M04 && now() - mfcSentAt > RESEND_MS) {
+            BleLink.sendBulk(TYPE_MAPFC, mfcId, mfcBytes!!, prio = true)
+            mfcSentAt = now()
+        }
     }
 
     /** v3.4 高德坐标 → 小地图平面坐标（米）；还没有坐标系时返回 null */

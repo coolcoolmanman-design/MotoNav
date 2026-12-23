@@ -79,6 +79,13 @@ object Weather {
         NaviBridge.initPrivacy(ctx!!)                    // 高德要求先声明隐私同意，没开过导航也要能查天气
     }
 
+    /** v47：服务销毁时取消进行中的天气请求（迟到回调按 requestId 失效）。 */
+    fun cancel() {
+        requestId++
+        busy = false
+        placePending = false
+    }
+
     /** 圆屏要天气了 */
     fun request() {
         main.post {
@@ -102,9 +109,18 @@ object Weather {
         amapErr = ""; omCur = null; qResult = null; weatherCoordinateIsAmap = true
         if (!Keys.hasAmap(c)) { amapErr = "没填高德 key"; phoneLocate(id); return }
         var answered = false
-        main.postDelayed({ if (id == requestId && !answered) { answered = true; amapErr = "高德定位 15 秒没回音"; phoneLocate(id) } }, 15_000)
+        var amapClient: AMapLocationClient? = null
+        main.postDelayed({
+            if (id == requestId && !answered) {
+                answered = true
+                // v47：超时销毁原 client，不让它继续定位耗电/迟到回调
+                try { amapClient?.stopLocation(); amapClient?.onDestroy() } catch (_: Exception) {}
+                amapErr = "高德定位 15 秒没回音"; phoneLocate(id)
+            }
+        }, 15_000)
         try {
             val client = AMapLocationClient(c)
+            amapClient = client
             client.setLocationOption(AMapLocationClientOption()
                 .setOnceLocation(true).setNeedAddress(true).setHttpTimeOut(15000)
                 .setLocationMode(AMapLocationClientOption.AMapLocationMode.Hight_Accuracy))

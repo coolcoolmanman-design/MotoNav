@@ -148,6 +148,13 @@ object BleLink {
     private val imgId = IntArray(16)               // v17 12 → 16：音乐歌词用到 slot 12（与固件对齐），防越界闪退
     @Volatile private var wifiPaused = false        // v18：Wi-Fi 3D 推流期间暂停 BLE 后台重连，避免 GATT 栈卡死
     @Volatile private var wifiHandoffPending = false // v22：正在独占发送 #WIFI3D,1，屏蔽一切普通 BLE 导航/地图包防抢占
+    // v47 审核修复：交接必须等 BLE ready+verified 且 #WIFI3D,1 真正写出后才暂停 BLE；
+    // 写不出/超时则回退 BLE 并停掉 Wi-Fi host，避免圆屏没收到命令、手机却暂停 BLE 等不存在的热点。
+    @Volatile private var wifiHandoffSent = false
+    @Volatile private var wifiHandoffDeadline = 0L
+    private var wifiHandoffCloseMs = 1400L
+    // v47：Wi-Fi 暂停期发生的一次性终态事件（到达/途经点/天气清屏），回 BLE 重连后补发一次
+    private val pendingEvents = ArrayDeque<String>()
 
     // ---- 给界面看的统计 ----
     @Volatile var sentCount = 0
@@ -178,6 +185,7 @@ object BleLink {
         auto = false
         wifiPaused = false
         wifiHandoffPending = false
+        wifiHandoffSent = false
         handler.removeCallbacksAndMessages(null)
         stopScan()
         closeCurrent()
@@ -186,6 +194,7 @@ object BleLink {
     }
 
     private val pauseWifiRunnable = Runnable {
+        if (!wifiHandoffSent) return@Runnable   // v47：命令没写出绝不暂停 BLE（交接看门狗会回退）
         wifiHandoffPending = false
         wifiPaused = true
         handler.removeCallbacks(retryRunnable)
@@ -196,7 +205,7 @@ object BleLink {
         Wifi3DDebug.logEvent("WIFI", "BLE已释放，2.4GHz通道让给Wi-Fi推流")
     }
 
-    private fun writeWifi3dNow(tag: String) {
+    private fun writeWifi3dNow(tag: String): Boolean {
         val payload = "#WIFI3D,1".toByteArray(Charsets.UTF_8)
         var ok = false
         synchronized(lock) {
@@ -215,12 +224,40 @@ object BleLink {
                 }
             }
         }
+        if (ok) wifiHandoffSent = true
         Wifi3DDebug.logEvent("WIFI", "$tag #WIFI3D,1 -> ok=$ok (ready=$ready verified=$verified)")
+        return ok
     }
 
     private val resendWifi3dRunnable = Runnable {
-        if (!wifiHandoffPending || !ready) return@Runnable
+        if (!wifiHandoffPending || !ready || !verified) return@Runnable
         writeWifi3dNow("BLE补发")
+    }
+
+    /** v47 交接看门狗：等 BLE ready+verified 后才下发；超时回退 BLE 并停 Wi-Fi host。 */
+    private val wifiHandoffWatchdog = object : Runnable {
+        override fun run() {
+            if (!wifiHandoffPending) return
+            if (wifiHandoffSent) return   // 已写出，等 pauseWifiRunnable / 圆屏主动断链
+            if (ready && verified) {
+                writeWifi3dNow("BLE就绪后下发")
+                handler.postDelayed(resendWifi3dRunnable, 300L)
+                handler.postDelayed(pauseWifiRunnable, wifiHandoffCloseMs)
+                return
+            }
+            if (now() >= wifiHandoffDeadline) {
+                wifiHandoffPending = false
+                wifiPaused = false
+                status = "圆屏蓝牙未就绪，Wi-Fi 3D 交接取消，已回退蓝牙导航"
+                Wifi3DDebug.logEvent("WIFI_ERR", "交接超时：BLE 未 ready/verified，取消 Wi-Fi 3D 并回退 BLE")
+                if (Wifi3DStreamHost.isRunning) Wifi3DStreamHost.stop()
+                if (GoogleWifi3DStreamHost.isRunning) GoogleWifi3DStreamHost.stop()
+                // 回退后把暂停期更新的回放状态整套重发（send 在暂停期只更新缓存不入队）
+                if (ready && verified) resendAll() else appContext?.let { connect(it) }
+                return
+            }
+            handler.postDelayed(this, 250L)
+        }
     }
 
     /**
@@ -235,12 +272,24 @@ object BleLink {
         handler.post {
             handler.removeCallbacks(pauseWifiRunnable)
             handler.removeCallbacks(resendWifi3dRunnable)
-            handler.removeCallbacks(retryRunnable)
+            handler.removeCallbacks(wifiHandoffWatchdog)
             wifiHandoffPending = true
             wifiPaused = false
-            writeWifi3dNow("BLE独占下发")
-            handler.postDelayed(resendWifi3dRunnable, 300L)
-            handler.postDelayed(pauseWifiRunnable, delayCloseMs)
+            wifiHandoffSent = false
+            wifiHandoffCloseMs = delayCloseMs
+            wifiHandoffDeadline = now() + 8_000L
+            if (ready && verified) {
+                handler.removeCallbacks(retryRunnable)
+                writeWifi3dNow("BLE独占下发")
+                handler.postDelayed(resendWifi3dRunnable, 300L)
+                handler.postDelayed(pauseWifiRunnable, delayCloseMs)
+            } else {
+                // v47：BLE 还没连上/未验证时不发也不关 GATT，挂起等就绪；期间保持自动重连
+                status = "等待圆屏蓝牙就绪后切换 Wi-Fi 3D…"
+                Wifi3DDebug.logEvent("WIFI", "交接挂起：ready=$ready verified=$verified，等 BLE 就绪再下发 #WIFI3D,1")
+                appContext?.let { connect(it) }
+                handler.postDelayed(wifiHandoffWatchdog, 250L)
+            }
         }
     }
 
@@ -250,8 +299,10 @@ object BleLink {
         handler.post {
             handler.removeCallbacks(pauseWifiRunnable)
             handler.removeCallbacks(resendWifi3dRunnable)
+            handler.removeCallbacks(wifiHandoffWatchdog)
             handler.removeCallbacks(retryRunnable)
             wifiHandoffPending = false
+            wifiHandoffSent = false
             wifiPaused = false
             stopScan()
             closeCurrent()
@@ -281,8 +332,10 @@ object BleLink {
         handler.post {
             handler.removeCallbacks(pauseWifiRunnable)
             handler.removeCallbacks(resendWifi3dRunnable)
+            handler.removeCallbacks(wifiHandoffWatchdog)
             handler.removeCallbacks(retryRunnable)
             wifiHandoffPending = false
+            wifiHandoffSent = false
             wifiPaused = false
             auto = true
             stopScan()
@@ -338,6 +391,11 @@ object BleLink {
         } catch (e: SecurityException) {
             scanning = false
             status = "缺少蓝牙权限，请先点「1. 授予权限」"
+        } catch (e: RuntimeException) {
+            // v47：startScan 还可能抛 IllegalStateException 等（蓝牙刚开关/扫描节流），不能崩
+            scanning = false
+            status = "蓝牙扫描启动失败（${e.javaClass.simpleName}），稍后自动重试"
+            scheduleRetry()
         }
     }
 
@@ -536,9 +594,10 @@ object BleLink {
         override fun onConnectionStateChange(g: BluetoothGatt, st: Int, newState: Int) = onCurrent(g) {
             trace("connection status=$st state=$newState")
             if (st != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
-                if (wifiHandoffPending || wifiPaused) {
+                if (wifiPaused || (wifiHandoffPending && wifiHandoffSent)) {
                     handler.removeCallbacks(pauseWifiRunnable)
                     handler.removeCallbacks(resendWifi3dRunnable)
+                    handler.removeCallbacks(wifiHandoffWatchdog)
                     wifiHandoffPending = false
                     wifiPaused = true
                     closeCurrent()
@@ -661,7 +720,13 @@ object BleLink {
             enqueue("#TIME", timeMsg.toByteArray(Charsets.UTF_8))
             for ((k, v) in lastState) if (k != "#b" && k != "#TIME") enqueue(k, v.toByteArray())
             for ((slot, img) in lastImg) enqueueImage(slot, img)
+            // v47：暂停期保留的终态事件在状态回放之后补发一次
+            while (pendingEvents.isNotEmpty()) {
+                val ev = pendingEvents.removeFirst()
+                enqueue("EV" + ev.take(2), ev.toByteArray(Charsets.UTF_8))
+            }
         }
+        Brightness.apply(force = true)   // v47：重连后强制补发亮度（暂停期变更不丢）
         pump()
         Weather.request()
         MusicBridge.syncSettings()
@@ -720,7 +785,7 @@ object BleLink {
 
     /** 发送一条文字消息（导航、车速、测速、车道、亮度、心跳） */
     fun send(msg: String) {
-        if (wifiHandoffPending || wifiPaused) return
+        val paused = wifiHandoffPending || wifiPaused
         val k = keyOf(msg)
         synchronized(lock) {
             if (msg == "C") {
@@ -731,15 +796,39 @@ object BleLink {
                 lastImg.clear()
                 queue.removeAll { it.key != null && it.key.startsWith("B") }
             }
+            // v47：单灯/多灯互斥，切换模式时旧的另一类读秒必须从回放缓存和队列一起清掉，
+            // 否则重连 resendAll 会在 #TL,0 之后重播冻结的旧 #TLS（反之亦然）
+            if (k == "#TL") { lastState.remove("#TLS"); queue.removeAll { it.key == "#TLS" } }
+            if (k == "#TLS") { lastState.remove("#TL"); queue.removeAll { it.key == "#TL" } }
             if (k != "P" && k != "#GB?" && k != "#WIFI3D") lastState[k] = msg
-            enqueue(k, msg.toByteArray(Charsets.UTF_8))
+            // v47：Wi-Fi 暂停/交接期只更新回放缓存、抑制写入，回 BLE 后重播的是最新状态而非过期状态
+            if (!paused) enqueue(k, msg.toByteArray(Charsets.UTF_8))
         }
-        pump()
+        if (!paused) pump()
+    }
+
+    /** v47：进规划/新会话时清掉回放状态（保留亮度/时钟），避免只规划时圆屏重播旧导航。 */
+    fun clearReplayState() {
+        synchronized(lock) {
+            val b = lastState["#b"]; val t = lastState["#TIME"]
+            lastState.clear()
+            if (b != null) lastState["#b"] = b
+            if (t != null) lastState["#TIME"] = t
+            lastImg.clear()
+            pendingEvents.clear()
+            queue.removeAll { it.key != null && it.key.startsWith("B") }
+        }
     }
 
     /** v7.9 发一次性的事件（到达统计、途经点）：不记进“重连补发”，免得重连后又放一遍特效 */
     fun sendEvent(msg: String) {
-        if ((wifiHandoffPending || wifiPaused) && msg != "#WIFI3D,1") return
+        if ((wifiHandoffPending || wifiPaused) && msg != "#WIFI3D,1") {
+            // v47：终态事件保留到回 BLE 后补发；瞬时事件（#ZACK/#HM/#GB?）直接丢弃
+            if (msg.startsWith("#O") || msg == "#J" || msg == "#WXRESET") {
+                synchronized(lock) { if (pendingEvents.size < 8) pendingEvents.addLast(msg) }
+            }
+            return
+        }
         synchronized(lock) { enqueue("EV" + msg.take(2), msg.toByteArray(Charsets.UTF_8)) }   // 先后顺序无所谓：圆屏放特效 0.9 秒后才显示统计
         pump()
     }
@@ -749,19 +838,23 @@ object BleLink {
         synchronized(lock) {
             lastState.remove("#W"); lastState.remove("#WX")
             for (slot in listOf(3, 4, 7, 8, 9, 10, 11)) lastImg.remove(slot)
-            queue.removeAll { it.key == "#W" || it.key == "#WX" }
+            // v47：已排队的天气图片分片一并清掉，否则旧分片会在 #WXRESET 之后继续发出
+            queue.removeAll { out ->
+                out.key == "#W" || out.key == "#WX" ||
+                    listOf(3, 4, 7, 8, 9, 10, 11).any { slot -> out.key?.startsWith("B$slot:") == true }
+            }
         }
         sendEvent("#WXRESET")
     }
 
     fun sendImage(slot: Int, w: Int, h: Int, data: ByteArray) {
-        if (wifiHandoffPending || wifiPaused) return
+        val paused = wifiHandoffPending || wifiPaused
         val img = Img(w, h, data)
         synchronized(lock) {
-            lastImg[slot] = img
-            enqueueImage(slot, img)
+            lastImg[slot] = img          // v47：暂停期也更新回放缓存（如来电挂断清图）
+            if (!paused) enqueueImage(slot, img)
         }
-        pump()
+        if (!paused) pump()
     }
 
     /**
@@ -769,7 +862,10 @@ object BleLink {
      * 每片：'M' 类型 编号 总片数(2) 片序号(2) 总字节(4) 偏移(4) + 数据
      */
     fun sendBulk(type: Int, id: Int, data: ByteArray, prio: Boolean = false) {
-        if (wifiHandoffPending || wifiPaused) return
+        if (wifiHandoffPending || wifiPaused) {
+            synchronized(lock) { bulkQ.removeAll { it.type == type } }
+            return
+        }
         synchronized(lock) {
             bulkQ.removeAll { it.type == type }
             if (!ready) return
@@ -858,15 +954,33 @@ object BleLink {
         } else {
             queue.addLast(Out(key, data))
         }
-        while (queue.size > 120) queue.removeFirst()
+        // v47：队列满时按整图淘汰（同 slot:id 的分片一起删），不删单片留残图给固件
+        while (queue.size > 120) {
+            val first = queue.firstOrNull() ?: break
+            val fk = first.key
+            if (fk != null && fk.startsWith("B") && fk.count { it == ':' } >= 2) {
+                val prefix = fk.substringBeforeLast(':') + ":"
+                queue.removeAll { it.key?.startsWith(prefix) == true }
+            } else {
+                queue.removeFirst()
+            }
+        }
     }
 
     /** 如果空闲，就发队列里的下一条 */
     private fun pump() {
         synchronized(lock) {
             if (!ready) return
-            val stuck = now() - writeStartedAt > 1000
-            if (writing && !stuck) return
+            if (writing) {
+                // v47：GATT 同一时间只允许一笔 outstanding 写；卡死超过 3s 断开重连，
+                // 不再叠加第二笔写（旧回调会清掉新写的标志）
+                if (now() - writeStartedAt > 3000 && !wifiHandoffPending && !wifiPaused) {
+                    val g = gatt
+                    writing = false
+                    if (g != null) handler.post { failConnection(g, "蓝牙发送卡死") }
+                }
+                return
+            }
             // 导航等状态消息优先，空闲时再发地图大块数据
             val next = if (verified) queue.firstOrNull() else queue.firstOrNull { it.key == "#GB?" || it.key == "P" }
             if (!verified && next == null) return
@@ -896,7 +1010,7 @@ object BleLink {
                 return
             }
             if (writeNow(next.data)) {
-                queue.removeFirst()
+                queue.remove(next)   // v47：删实际写出的对象（未验证时 next 可能是队尾的 #GB?，删队首会丢导航包）
                 writing = true
                 writeStartedAt = now()
                 lastWriteAt = writeStartedAt

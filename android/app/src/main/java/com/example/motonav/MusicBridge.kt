@@ -61,18 +61,37 @@ object MusicBridge {
 
     private fun prefs() = ctx?.getSharedPreferences("music_ui", Context.MODE_PRIVATE)
 
+    @Volatile private var polling = false
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (!polling) return
+            // v47：无 BLE/Wi-Fi 连接时不轮询、不写回放缓存
+            if (BleLink.isConnected || WifiStreamLink.connected) refresh()
+            handler.postDelayed(this, 1500)
+        }
+    }
+
     fun init(context: Context) {
-        if (ctx != null) return
-        ctx = context.applicationContext
+        if (ctx == null) ctx = context.applicationContext
         prefs()?.let { p ->
             musicStyle = p.getInt("music_style", 6).coerceIn(0, STYLE_NAMES.lastIndex)
             musicBgMode = p.getInt("music_bg_mode", 1).coerceIn(0, BG_NAMES.lastIndex)
             lyricsOn = p.getBoolean("music_lyrics", true)
             coverSpin = p.getBoolean("cover_spin", true)
         }
-        handler.post(object : Runnable {
-            override fun run() { refresh(); handler.postDelayed(this, 1500) }
-        })
+        if (!polling) {
+            polling = true
+            handler.post(pollRunnable)
+        }
+    }
+
+    /** v47：服务销毁时停轮询并注销媒体会话回调。 */
+    fun stop() {
+        polling = false
+        handler.removeCallbacks(pollRunnable)
+        controllers.forEach { try { it.unregisterCallback(callback) } catch (_: Exception) {} }
+        controllers = emptyList()
+        current = null
     }
 
     fun setMusicStyle(id: Int) {

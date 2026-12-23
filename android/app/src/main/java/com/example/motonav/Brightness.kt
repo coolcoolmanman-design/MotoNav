@@ -86,14 +86,16 @@ object Brightness {
         }
     }
 
-    /** 计算并发送当前亮度 */
-    fun apply() {
+    /** 计算并发送当前亮度。force=true 时无条件重发（BLE 重连补发）。 */
+    fun apply(force: Boolean = false) {
         val level = if (auto) {
             if (isDaytime()) DAY_LEVEL else NIGHT_LEVEL
         } else manualLevel
-        if (level != current) {
-            current = level
+        if (force || level != current) {
+            // v47：先发送（BleLink 暂停期也会写入回放缓存）再记 current，
+            // 避免 Wi-Fi 期间变更被丢弃后 tick 见相等永不补发
             BleLink.send("#b,$level")
+            current = level
         }
         MapFeeder.applyNight()                    // v2.8 小地图夜间配色也跟着日出日落切换
     }

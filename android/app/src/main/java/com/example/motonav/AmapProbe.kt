@@ -103,7 +103,13 @@ object AmapProbe {
 
     @Suppress("DEPRECATION")
     fun dumpBundle(b: Bundle, skip: Set<String> = emptySet()): String =
-        b.keySet().sorted().filter { it !in skip }.joinToString("\n") { k -> "  $k = ${valStr(b.get(k))}" }
+        // v47：日志脱敏，目的地/坐标/名称类 extras 不落盘
+        b.keySet().sorted().filter { it !in skip }.joinToString("\n") { k ->
+            val lk = k.lowercase()
+            val sensitive = listOf("lat", "lon", "lng", "dest", "poi", "name", "addr", "end", "start")
+                .any { it in lk }
+            "  $k = ${if (sensitive) "***" else valStr(b.get(k))}"
+        }
 
     fun valStr(v: Any?): String = when (v) {
         null -> "null"
@@ -244,20 +250,23 @@ class AmapScreenReader : AccessibilityService() {
         val dirLights = LinkedHashMap<Int, AmapAutoTrafficReceiver.DirLight>()
         fun checkTrafficNode(id: String?, text: String?, desc: String?) {
             val combined = "${id.orEmpty()} ${text.orEmpty()} ${desc.orEmpty()}".lowercase()
-            val numMatch = Regex("(\\d{1,3})").find(text ?: desc ?: "") ?: return
+            // v47：数字必须是整段文本（或带"秒"），距离/速度等含数字文本不误读为读秒
+            val rawText = (text ?: desc ?: "").trim()
+            val numMatch = Regex("^(\\d{1,3})\\s*(秒|s)?$").find(rawText) ?: return
             val sec = numMatch.groupValues[1].toIntOrNull() ?: return
-            if (sec !in 1..199) return
+            if (sec !in 1..120) return
             val isLightId = id != null && (combined.contains("light") || combined.contains("traffic") || combined.contains("signal") || combined.contains("countdown"))
             val isRed = combined.contains("红灯") || combined.contains("red")
             val isGreen = combined.contains("绿灯") || combined.contains("green")
             val isYellow = combined.contains("黄灯") || combined.contains("yellow")
+            // v47：必须有颜色证据才判定，无颜色词不再默认红灯
             val col = when {
                 isRed -> 1
                 isGreen -> 2
                 isYellow -> 3
-                isLightId -> 1
                 else -> 0
             }
+            if (!isLightId && !isRed && !isGreen && !isYellow) return
             if (col == 0) return
             if (foundLightSec == 0 || isRed || isGreen || isYellow) {
                 foundLightColor = col
