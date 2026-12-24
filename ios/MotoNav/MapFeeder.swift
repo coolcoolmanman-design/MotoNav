@@ -124,6 +124,9 @@ final class MapFeeder: ObservableObject {
     private var mfcLastTry = Date.distantPast
     private var mfcAnchor: (x: Double, y: Double)?
     private var mfcBearing = Double.nan
+    /// 0.16.2.223（E1）：Google M04 失败后的冷却截止时间；冷却期内海外 3D 直走 Apple 兜底，
+    /// 避免每帧先等 GMS 超时（最长 15s）才出帧；冷却到期后下一帧自动重试 Google。
+    private var googleM04CooldownUntil = Date.distantPast
     static let THEME_M04: Set<Int> = [16, 17, 18]  // 0.16.2.177：昼夜通透(16) / GTA通透(17) / 晨昏双景(18) 前台统一走 18° 3D 语义楼宇 + 后台免Key 2D兜底
     static let mfcMinInterval: TimeInterval = 0.6
     static let mfcMoveM = 20.0
@@ -1083,7 +1086,7 @@ final class MapFeeder: ObservableObject {
         let centerFwd = isGlass ? 95.0 : 55.0
         let ax = t.x.rounded(), ay = t.y.rounded()
         let lat = f.lat(ay), lon = f.lng(ax)
-        let handleShot: (Result<AmapCaptureHost.M04Shot, Error>) -> Void = { [weak self] res in
+        let handleShot: (Result<AmapCaptureHost.M04Shot, Error>, MapfcEncoder.BaseKind) -> Void = { [weak self] res, baseKind in
             guard let self else { return }
             switch res {
             case .failure:
@@ -1103,7 +1106,7 @@ final class MapFeeder: ObservableObject {
                         plain: shot.plain, withBuildings: shot.withBuildings,
                         w: shot.width, h: shot.height, meta: meta,
                         hardThreshold: MapfcEncoder.bldHard,
-                        baseKind: isOverseas ? .googleSemantic : .amap
+                        baseKind: baseKind
                     )
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
@@ -1117,21 +1120,64 @@ final class MapFeeder: ObservableObject {
             }
         }
         if Settings.shared.overseasNav {
-            guard !Settings.shared.googleKeyInUse.isEmpty else { mfcBusy = false; return }
-            GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: t.brg,
-                                             targetMpp: 0.90, centerForward: 120.0, completion: handleShot)
+            captureOverseasM04(frame: f, ax: ax, ay: ay, bearing: t.brg, completion: handleShot)
         } else {
             AmapCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: t.brg,
-                                              targetMpp: targetMpp, centerForward: centerFwd, completion: handleShot)
+                                              targetMpp: targetMpp, centerForward: centerFwd) { res in
+                handleShot(res, .amap)
+            }
+        }
+    }
+
+    /// 0.16.2.223（E1）：海外 M04 3D 取图统一入口（前景帧与沿线预缓存共用）。
+    /// 选源：有 Google Key 且不在失败冷却期 → GMS（主力，帧率/相机控制最好）；
+    /// 无 Key / 冷却期 → Apple MKMapSnapshotter 兜底（免 Key，baseKind=.apple，tok 仍 2）。
+    /// GMS 本帧失败（非取消、非「上一帧在途」）→ 同帧立刻改走 Apple 出帧并进入 120s 冷却，
+    /// 帧流不断；Apple 再失败则把 Apple 的错误上抛，由调用方清 mfcBusy 并显示失败状态。
+    /// 取消（切后台/锁屏触发 GmsCaptureHost.cancel）不回退：此时 Apple 也必然因非前台失败，
+    /// 直接上抛取消让调用方立刻释放 mfcBusy。回调恒在主队列（GMS/Apple 两边均如此）。
+    private func captureOverseasM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
+                                    completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>, MapfcEncoder.BaseKind) -> Void) {
+        precondition(Thread.isMainThread)
+        let useGoogle = !Settings.shared.googleKeyInUse.isEmpty && Date() >= googleM04CooldownUntil
+        if !useGoogle {
+            OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
+                                      targetMpp: 0.90, centerForward: 120.0) { res in
+                completion(res, .apple)
+            }
+            return
+        }
+        GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
+                                        targetMpp: 0.90, centerForward: 120.0) { [weak self] res in
+            switch res {
+            case .success:
+                self?.googleM04CooldownUntil = .distantPast
+                completion(res, .googleSemantic)
+            case .failure(let err):
+                if let e = err as? MapProcessingError, case .cancelled = e {
+                    completion(res, .googleSemantic)
+                    return
+                }
+                // GMS 上一帧仍在途时其原回调稍后还会触发，本帧若改走 Apple 会双重完成，禁止回退。
+                if err.localizedDescription.contains("正在取上一帧") {
+                    completion(res, .googleSemantic)
+                    return
+                }
+                self?.googleM04CooldownUntil = Date().addingTimeInterval(120)
+                MapPipelineTrace.event("mfc-google-fallback-apple", ["reason": err.localizedDescription])
+                OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
+                                          targetMpp: 0.90, centerForward: 120.0) { appleRes in
+                    completion(appleRes, .apple)
+                }
+            }
         }
     }
 
     private func mfcGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
         guard Self.THEME_M04.contains(Settings.shared.theme) else { return "非 M04 样式" }
         if Settings.shared.overseasNav {
-            // 方案 A：海外只要填了 Google Key（无论选 Google 源还是 Apple 源），统一走离屏 GMSMapView M04 3D；
-            // 未填 Google Key 时退回清爽 2D 鸟瞰，不再出 Apple 白块。
-            guard !Settings.shared.googleKeyInUse.isEmpty else { return "未填 Google Key（海外退回清爽 2D）" }
+            // 0.16.2.223（E1）：海外不再要求 Google Key——有 Key 走 GMS 主力，
+            // 无 Key / Google 失败走 Apple M04 3D 兜底（见 captureOverseasM04），不再退回 2D。
         } else {
             guard !Settings.shared.amapKeyInUse.isEmpty else { return "未填高德 Key" }
         }
@@ -1150,7 +1196,7 @@ final class MapFeeder: ObservableObject {
         return nil
     }
 
-    /// 国内 & 海外样式 16/17/18 统一 M04 3D 语义帧（国内高德双截图 / 海外 MKMapSnapshotter 18° 双截图 → fmt 3 → type14）。
+    /// 国内 & 海外样式 16/17/18 统一 M04 3D 语义帧（国内高德双截图 / 海外 GMS 24° 主力 + Apple 24° 兜底双截图 → fmt 3 → type14）。
     private func maybePushMapfc(x: Double, y: Double, bearing: Double, kmh: Int = 0, force: Bool = false) {
         let block = mfcGate(x: x, y: y, bearing: bearing, force: force)
         guard block == nil, let f = frame else { return }
@@ -1166,7 +1212,7 @@ final class MapFeeder: ObservableObject {
         let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
         let targetMpp = isGlass ? AmapCaptureHost.m04GlassTargetMpp : AmapCaptureHost.m04TargetMpp
         let centerFwd = isGlass ? 95.0 : 55.0
-        let onShot: (Result<AmapCaptureHost.M04Shot, Error>) -> Void = { [weak self] res in
+        let onShot: (Result<AmapCaptureHost.M04Shot, Error>, MapfcEncoder.BaseKind) -> Void = { [weak self] res, baseKind in
             guard let self else { return }
             switch res {
             case .failure(let err):
@@ -1188,9 +1234,10 @@ final class MapFeeder: ObservableObject {
                         plain: shot.plain, withBuildings: shot.withBuildings,
                         w: shot.width, h: shot.height, meta: meta,
                         hardThreshold: MapfcEncoder.bldHard,
-                        baseKind: isOverseas ? .googleSemantic : .amap
+                        baseKind: baseKind
                     )
-                    let detail = "\(shot.width)×\(shot.height) \(shot.mmX)mm/px z\(String(format: "%.1f", shot.zoom))"
+                    let srcLabel = baseKind == .apple ? "Apple源" : (baseKind == .googleSemantic ? "Google源" : "高德源")
+                    let detail = "\(srcLabel) \(shot.width)×\(shot.height) \(shot.mmX)mm/px z\(String(format: "%.1f", shot.zoom))"
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         self.mfcBusy = false
@@ -1211,11 +1258,12 @@ final class MapFeeder: ObservableObject {
             }
         }
         if Settings.shared.overseasNav {
-            GmsCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
-                                             targetMpp: 0.90, centerForward: 120.0, completion: onShot)
+            captureOverseasM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing, completion: onShot)
         } else {
             AmapCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
-                                              targetMpp: targetMpp, centerForward: centerFwd, completion: onShot)
+                                              targetMpp: targetMpp, centerForward: centerFwd) { res in
+                onShot(res, .amap)
+            }
         }
     }
 

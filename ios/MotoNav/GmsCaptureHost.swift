@@ -13,7 +13,11 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     static let m04Side = AmapCaptureHost.m04Side          // 530
     /// 0.16.2.206：对齐国内样式 16/17（18°~20° 微倾 + 0.90 m/px 宽幅 477m×477m），
     /// 消除 32°+0.65m/px 梯形收缩导致圆屏左右两侧露底无 3D 楼的问题。
-    static let m04Tilt: Double = 20.0
+    /// 0.16.2.223（C1）：海外单独 20°→24°，墙面投影面积约 +20% 强化 3D；
+    /// au/av 与 mmX/mmY 均由 calibrate() 按 projection 实测投影点重算（非 20° 写死标定），
+    /// 帧头 tilt 取 shot.pitch 随帧下发，故锚点/比例随倾角自适应；24° 梯形收缩远小于
+    /// .206 记录的 32° 露底情形，但圆屏左右上边缘覆盖仍需实机验证（见 .223 发布稿）。
+    static let m04Tilt: Double = 24.0
     private static var cachedZoom: Float = 17.2
 
     private struct Job {
@@ -273,7 +277,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         }
         guard cur.stage == .waitBuildings, let plain = cur.plainPixels else { return }
         // 等待 Google Metal 3D 建筑真正绘制完成（isBuildingsEnabled 切换后有时需 0.6~1.4s 才完成挤出）
-        let checkMask = MapfcEncoder.buildingMask(plain: plain, with: pixels, w: side, h: side, hardThreshold: 5)
+        let checkMask = MapfcEncoder.buildingMask(plain: plain, with: pixels, w: side, h: side, hardThreshold: 5, shading: .google, bearing: cur.bearing)
         if (checkMask?.count ?? 0) == 0 && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
             cur.bldRetries += 1
             job = cur

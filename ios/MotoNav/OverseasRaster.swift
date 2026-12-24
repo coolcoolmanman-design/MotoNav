@@ -185,7 +185,7 @@ enum OverseasRaster {
         return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
     }
 
-    // MARK: - 0.16.2.201 海外 M04 3D 双快照（MKMapSnapshotter 28° 倾角 + iOS16 realistic 3D 建筑，Apple/Google 源通用，免 Key）
+    // MARK: - 0.16.2.201 海外 M04 3D 双快照（MKMapSnapshotter 24° 倾角 + iOS16 realistic 3D 建筑，Apple/Google 源通用，免 Key）
 
     /// 海外前景/沿线预缓存 M04 3D：
     /// - Apple Maps 在 camDist > ~600m 时会关闭 3D 建筑 LOD，且 iOS 16+ 需 MKStandardMapConfiguration(elevationStyle: .realistic)
@@ -195,16 +195,37 @@ enum OverseasRaster {
                            centerForward: Double = 95.0,
                            completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
         let side = AmapCaptureHost.m04Side
-        // Apple Maps 3D 建筑 LOD 门限约 zoom >= 17（camDist <= ~550m），且 28° 倾角可拉出清晰立体侧墙
+        // Apple Maps 3D 建筑 LOD 门限约 zoom >= 17（camDist <= ~550m）；0.16.2.223 pitch 28°→24° 与 Google 新倾角对齐，切换数据源视角不跳变
         let effectiveMpp = min(targetMpp, 0.55)
         let effectiveFwd = min(centerForward, 65.0)
-        let tilt = 28.0
+        let tilt = 24.0
         let rad = bearing * Double.pi / 180.0
         let cx = ax + sin(rad) * effectiveFwd
         let cy = ay + cos(rad) * effectiveFwd
         let centerCoord = CLLocationCoordinate2D(latitude: f.lat(cy), longitude: f.lng(cx))
         let spanM = Double(side) * effectiveMpp
         let camDist = spanM * 1.80
+
+        // 0.16.2.223：完成回调只触发一次 + 15s 超时看门狗。MKMapSnapshotter 偶发不回调时
+        // 若无看门狗，MapFeeder.mfcBusy 会永久置位、海外 3D 帧流卡死；超时后按失败回退，
+        // 迟到的快照回调被 finished 吞掉，不会二次完成。finish 统一切回主队列串行判定。
+        var finished = false
+        var timeoutWork: DispatchWorkItem?
+        func finish(_ result: Result<AmapCaptureHost.M04Shot, Error>) {
+            DispatchQueue.main.async {
+                if finished { return }
+                finished = true
+                timeoutWork?.cancel(); timeoutWork = nil
+                completion(result)
+            }
+        }
+        let watchdog = DispatchWorkItem {
+            if finished { return }
+            finished = true
+            completion(.failure(Fail("海外 Apple M04 快照超时")))
+        }
+        timeoutWork = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: watchdog)
 
         func makeOpts(buildings: Bool, realistic: Bool) -> MKMapSnapshotter.Options {
             let opts = MKMapSnapshotter.Options()
@@ -234,14 +255,14 @@ enum OverseasRaster {
 
         DispatchQueue.main.async {
             guard UIApplication.shared.applicationState == .active else {
-                completion(.failure(MapProcessingError.cancelled))
+                finish(.failure(MapProcessingError.cancelled))
                 return
             }
             let snapPlain = MKMapSnapshotter(options: makeOpts(buildings: false, realistic: false))
             snapPlain.start { s1, e1 in
-                if let e1 { DispatchQueue.main.async { completion(.failure(e1)) }; return }
+                if let e1 { DispatchQueue.main.async { finish(.failure(e1)) }; return }
                 guard let s1, let cg1 = s1.image.cgImage else {
-                    DispatchQueue.main.async { completion(.failure(Fail("海外 M04 无底图快照"))) }; return
+                    DispatchQueue.main.async { finish(.failure(Fail("海外 M04 无底图快照"))) }; return
                 }
                 let carPt = s1.point(for: worldCoord(forward: 0, lateral: 0))
                 let rightPt = s1.point(for: worldCoord(forward: 0, lateral: 50))
@@ -258,22 +279,22 @@ enum OverseasRaster {
 
                 let snapBld = MKMapSnapshotter(options: makeOpts(buildings: true, realistic: true))
                 snapBld.start { s2, e2 in
-                    if let e2 { DispatchQueue.main.async { completion(.failure(e2)) }; return }
+                    if let e2 { DispatchQueue.main.async { finish(.failure(e2)) }; return }
                     guard let s2, let cg2 = s2.image.cgImage else {
-                        DispatchQueue.main.async { completion(.failure(Fail("海外 M04 无建筑快照"))) }; return
+                        DispatchQueue.main.async { finish(.failure(Fail("海外 M04 无建筑快照"))) }; return
                     }
                     DispatchQueue.global(qos: .userInitiated).async {
                         do {
                             let p1 = try decodePixelsExact(cg1, width: side, height: side)
                             let p2 = try decodePixelsExact(cg2, width: side, height: side)
-                            let m1 = MapfcEncoder.buildingMask(plain: p1, with: p2, w: side, h: side, hardThreshold: 3, appleShading: true)
+                            let m1 = MapfcEncoder.buildingMask(plain: p1, with: p2, w: side, h: side, hardThreshold: 3, shading: .apple, bearing: bearing)
                             if let m1, m1.count >= 3 {
                                 let shot = AmapCaptureHost.M04Shot(
                                     plain: p1, withBuildings: p2, width: side, height: side,
                                     au: au, av: av, mmX: mmX, mmY: mmY,
                                     bearing: bearing, pitch: tilt, zoom: zoomApprox
                                 )
-                                DispatchQueue.main.async { completion(.success(shot)) }
+                                DispatchQueue.main.async { finish(.success(shot)) }
                                 return
                             }
                             // 兜底：若 realistic 因地形/护城河高差导致差分超阈或出楼过少，改用 flat+showsBuildings=true 重拍一次
@@ -284,7 +305,7 @@ enum OverseasRaster {
                                         var bestP2 = p2
                                         if let cg3 = s3?.image.cgImage,
                                            let p3 = try? decodePixelsExact(cg3, width: side, height: side),
-                                           let m3 = MapfcEncoder.buildingMask(plain: p1, with: p3, w: side, h: side, hardThreshold: 3, appleShading: true),
+                                           let m3 = MapfcEncoder.buildingMask(plain: p1, with: p3, w: side, h: side, hardThreshold: 3, shading: .apple, bearing: bearing),
                                            m3.count > (m1?.count ?? 0) {
                                             bestP2 = p3
                                         }
@@ -293,12 +314,12 @@ enum OverseasRaster {
                                             au: au, av: av, mmX: mmX, mmY: mmY,
                                             bearing: bearing, pitch: tilt, zoom: zoomApprox
                                         )
-                                        DispatchQueue.main.async { completion(.success(shot)) }
+                                        DispatchQueue.main.async { finish(.success(shot)) }
                                     }
                                 }
                             }
                         } catch {
-                            DispatchQueue.main.async { completion(.failure(error)) }
+                            DispatchQueue.main.async { finish(.failure(error)) }
                         }
                     }
                 }
