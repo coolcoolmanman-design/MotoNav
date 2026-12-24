@@ -1979,6 +1979,46 @@ struct ContentView: View {
             .pickerStyle(.segmented)
             if !settings.nightDesc.isEmpty { Text(settings.nightDesc).font(.caption2).foregroundColor(ContentView.sub) }
             Toggle("弯道急缓上色", isOn: $settings.curve).foregroundColor(AppTheme.text).tint(ContentView.pink)
+            Divider()
+            Text("氛围（节日 / 天气）").foregroundColor(AppTheme.text)
+            Text("节日氛围").foregroundColor(AppTheme.text)
+            Picker("节日氛围", selection: $settings.atmoFestMode) {
+                Text("自动").tag(0); Text("手动").tag(1); Text("关").tag(2)
+            }
+            .pickerStyle(.segmented)
+            if settings.atmoFestMode == 1 {
+                HStack {
+                    Text("手动节日").foregroundColor(AppTheme.text)
+                    Spacer()
+                    Picker("手动节日", selection: $settings.atmoFestManual) {
+                        ForEach(0..<Settings.atmoFestNames.count, id: \.self) { i in
+                            Text(Settings.atmoFestNames[i]).tag(i)
+                        }
+                    }
+                }
+            }
+            Text("天气氛围").foregroundColor(AppTheme.text)
+            Picker("天气氛围", selection: $settings.atmoWxMode) {
+                Text("自动").tag(0); Text("手动").tag(1); Text("关").tag(2)
+            }
+            .pickerStyle(.segmented)
+            if settings.atmoWxMode == 1 {
+                HStack {
+                    Text("手动天气").foregroundColor(AppTheme.text)
+                    Spacer()
+                    Picker("手动天气", selection: $settings.atmoWxManual) {
+                        Text("无").tag(0); Text("雨").tag(1); Text("雪").tag(2); Text("雾").tag(3); Text("晴夜星尘").tag(4)
+                    }
+                }
+            }
+            Text("氛围强度").foregroundColor(AppTheme.text)
+            Picker("氛围强度", selection: $settings.atmoStrength) {
+                Text("轻").tag(0); Text("标准").tag(1); Text("浓").tag(2)
+            }
+            .pickerStyle(.segmented)
+            Toggle("锁定皮肤（节日/天气不打扰）", isOn: $settings.atmoLock).foregroundColor(AppTheme.text).tint(ContentView.pink)
+            if !settings.atmoDesc.isEmpty { Text(settings.atmoDesc).font(.caption2).foregroundColor(ContentView.sub) }
+            Text("氛围只叠加粒子与挂件，不换地图主题；高速自动减密度，HUD 永远在氛围之上。").font(.caption2).foregroundColor(ContentView.sub)
         }
     }
     private var favoritesCard: some View {

@@ -15,6 +15,17 @@ final class Weather: ObservableObject {
     private var cacheLifetime: TimeInterval = 600
     private var retryAt = Date.distantPast
     private var messages: [String] = []
+    /// 0.16.2.225 氛围层结构化快照（图标码/降水柱/AQI/预警/风力/时间），供 Settings 算 #ATMO
+    struct Snapshot { var icon: Int; var bars: [Int]; var aqi: Int; var alertLevel: Int; var windScale: Int; var at: Date }
+    private(set) var snapshot: Snapshot?
+    private var silentNext = false
+    /// 导航中静默刷新：只拉数据更新快照与 #W/#WX，不重发天气文字图
+    func requestSilent() {
+        guard !host.isEmpty, !key.isEmpty else { return }
+        if Date().timeIntervalSince(lastAt) < cacheLifetime { Settings.shared.syncAtmosphere(); return }
+        silentNext = true
+        request()
+    }
     private var images: [(Int, TextImage.Img?)] = []
     private let geocoder = CLGeocoder()
 
@@ -137,7 +148,11 @@ final class Weather: ObservableObject {
         detailParts.append("预警可能延迟，请以官方最新发布为准。更新：\(f.string(from: Date()))")
         detail = detailParts.joined(separator: "\n\n")
         info = "\(place) \(text) \(Int(temp.rounded()))°；逐小时 \(hours.count) 个" + (allNotes.isEmpty ? "" : "；" + allNotes.joined(separator: "；"))
-        lastAt = Date(); push()
+        snapshot = Snapshot(icon: Self.icon(text, night: night), bars: bars, aqi: aqi,
+                            alertLevel: top.map(level) ?? 0, windScale: integer(wind["scale"]), at: Date())
+        lastAt = Date()
+        if silentNext { silentNext = false; for m in messages { BleLink.shared.send(m) } } else { push() }
+        Settings.shared.syncAtmosphere()
     }
     private func push() {
         for (slot, im) in images { BleLink.shared.sendImage(slot: slot, w: im?.w ?? 0, h: im?.h ?? 0, data: im?.data ?? Data()) }

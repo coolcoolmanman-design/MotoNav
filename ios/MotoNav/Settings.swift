@@ -739,6 +739,102 @@ final class Settings: ObservableObject {
         BleLink.shared.send(on ? "#BC,1" : "#BC,0")
     }
 
+    // MARK: - 0.16.2.225 氛围层（节日/天气，元素层与 19 套主题正交，不新增主题）
+    /// 节日氛围三档：0 自动 / 1 手动 / 2 关
+    @Published var atmoFestMode = UserDefaults.standard.integer(forKey: "atmo_fest_mode") {
+        didSet { ud.set(atmoFestMode, forKey: "atmo_fest_mode"); syncAtmosphere() } }
+    /// 手动节日：0 无 1 春节 2 元宵 3 清明 4 端午 5 中秋 6 国庆 7 圣诞 8 元旦
+    @Published var atmoFestManual = UserDefaults.standard.integer(forKey: "atmo_fest_manual") {
+        didSet { ud.set(atmoFestManual, forKey: "atmo_fest_manual"); syncAtmosphere() } }
+    /// 天气氛围三档：0 自动 / 1 手动 / 2 关
+    @Published var atmoWxMode = UserDefaults.standard.integer(forKey: "atmo_wx_mode") {
+        didSet { ud.set(atmoWxMode, forKey: "atmo_wx_mode"); syncAtmosphere() } }
+    /// 手动天气：0 无 1 雨 2 雪 3 雾 4 晴夜星尘
+    @Published var atmoWxManual = UserDefaults.standard.integer(forKey: "atmo_wx_manual") {
+        didSet { ud.set(atmoWxManual, forKey: "atmo_wx_manual"); syncAtmosphere() } }
+    /// 强度：0 轻 / 1 标准 / 2 浓
+    @Published var atmoStrength = UserDefaults.standard.object(forKey: "atmo_strength") as? Int ?? 1 {
+        didSet { ud.set(atmoStrength, forKey: "atmo_strength"); syncAtmosphere() } }
+    /// 锁定皮肤：节日/天气都不打扰
+    @Published var atmoLock = UserDefaults.standard.bool(forKey: "atmo_lock") {
+        didSet { ud.set(atmoLock, forKey: "atmo_lock"); syncAtmosphere() } }
+    @Published var atmoDesc = ""
+
+    static let atmoFestNames = ["无", "春节", "元宵", "清明", "端午", "中秋", "国庆", "圣诞", "元旦"]
+    /// 节日 → (粒子, 基础密度, 挂件)；粒子 1雨2雪3花瓣4星尘5金粉6雾7落叶，挂件 1灯笼2圆月3粽叶4星5松树6彩带
+    static let atmoFestStyle: [Int: (Int, Int, Int)] = [
+        1: (5, 50, 1), 2: (5, 35, 2), 3: (3, 35, 3), 4: (3, 30, 3),
+        5: (4, 40, 2), 6: (5, 40, 4), 7: (2, 55, 5), 8: (5, 50, 6)]
+
+    /// 今天的节日 id（自动模式）：公历 + 农历（.chinese，排除闰月）+ 清明日期窗
+    static func atmoFestivalToday(_ date: Date = Date()) -> Int {
+        let cal = Calendar.current
+        let m = cal.component(.month, from: date), d = cal.component(.day, from: date)
+        if m == 1 && d == 1 { return 8 }                       // 元旦
+        if m == 10 && d >= 1 && d <= 7 { return 6 }            // 国庆
+        if m == 12 && d >= 24 && d <= 26 { return 7 }          // 圣诞
+        if m == 4 && d >= 4 && d <= 6 { return 3 }             // 清明（节气日期窗，素雅克制）
+        var lunar = Calendar(identifier: .chinese)
+        lunar.timeZone = .current
+        func lunarMD(_ dt: Date) -> (Int, Int, Bool) {
+            let c = lunar.dateComponents([.month, .day, .isLeapMonth], from: dt)
+            return (c.month ?? 0, c.day ?? 0, c.isLeapMonth ?? false)
+        }
+        let (lm, ld, leap) = lunarMD(date)
+        if !leap {
+            if lm == 1 && ld <= 6 { return 1 }                 // 春节初一至初六
+            if lm == 1 && ld == 15 { return 2 }                // 元宵
+            if lm == 5 && ld == 5 { return 4 }                 // 端午
+            if lm == 8 && ld == 15 { return 5 }                // 中秋
+        }
+        // 除夕：明天是正月初一
+        if let tomorrow = cal.date(byAdding: .day, value: 1, to: date) {
+            let (tm, td, tleap) = lunarMD(tomorrow)
+            if tm == 1 && td == 1 && !tleap { return 1 }
+        }
+        return 0
+    }
+
+    /// 算好优先级只发一条综合 #ATMO（同前缀互斥，见 BleLink 去重键）：
+    /// 锁定 > 节日挂件保留 + 天气粒子优先 > 节日粒子。天气数据过期 >30 分钟回退。
+    func syncAtmosphere() {
+        if atmoLock {
+            atmoDesc = "已锁定皮肤，节日/天气氛围不打扰"
+            BleLink.shared.send("#ATMO,0,0,0,0")
+            return
+        }
+        let fest = atmoFestMode == 2 ? 0 : (atmoFestMode == 1 ? atmoFestManual : Self.atmoFestivalToday())
+        let festStyle = Self.atmoFestStyle[fest]
+        var particle = festStyle?.0 ?? 0
+        var density = festStyle?.1 ?? 0
+        let hang = festStyle?.2 ?? 0
+        var wxDesc = ""
+        if atmoWxMode == 1 {
+            let manual: [Int: (Int, Int)] = [1: (1, 55), 2: (2, 55), 3: (6, 60), 4: (4, 40)]
+            if let w = manual[atmoWxManual] { particle = w.0; density = w.1; wxDesc = "手动天气" }
+        } else if atmoWxMode == 0, let s = Weather.shared.snapshot,
+                  Date().timeIntervalSince(s.at) < 1800 {
+            let rainSum = s.bars.filter { $0 > 0 }.reduce(0, +)
+            switch s.icon {
+            case 3: particle = 1; density = rainSum > 200 ? 65 : 45; wxDesc = "雨"
+            case 4: particle = 1; density = 90; wxDesc = "大雨"
+            case 5: particle = 1; density = 70; wxDesc = "雷阵雨"
+            case 6, 8: particle = 2; density = 60; wxDesc = "雪"
+            case 7: particle = 6; density = s.aqi >= 150 ? 80 : 60; wxDesc = "雾"
+            case 9: particle = 7; density = 50; wxDesc = "沙尘落叶"
+            case 10: particle = 4; density = 35; wxDesc = "晴夜星尘"
+            default: break
+            }
+            if s.alertLevel >= 3 && particle != 0 { density = min(100, density + 15) }
+        }
+        let factor = [0.6, 1.0, 1.4][max(0, min(2, atmoStrength))]
+        density = particle == 0 ? 0 : max(5, min(100, Int((Double(density) * factor).rounded())))
+        let festName = fest > 0 ? Self.atmoFestNames[fest] : ""
+        atmoDesc = [festName.isEmpty ? "" : "\(festName)氛围", wxDesc].filter { !$0.isEmpty }.joined(separator: " + ")
+        if atmoDesc.isEmpty { atmoDesc = "当前无氛围（节日自动/天气自动待触发）" }
+        BleLink.shared.send("#ATMO,\(particle),\(density),\(hang),\(fest)")   // 0.16.2.225 第4参=节日车标 id，随三档同步
+    }
+
     /// 连上圆屏时把所有设置发一遍
     func pushAll() {
         let b = BleLink.shared
@@ -775,6 +871,7 @@ final class Settings: ObservableObject {
         b.send("#L\(leadMs)")
         b.send(clean ? "#w,1" : "#w,0")
         b.send(redlightZoom ? "#RZ,1" : "#RZ,0")
+        syncAtmosphere()                                // 0.16.2.225 氛围层
         b.send("#TQ,1")                                             // musicA.136：强制固件回写均衡（清 NVS 0）
     }
 
@@ -787,7 +884,14 @@ final class Settings: ObservableObject {
     /// App 启动时调用一次
     func startDayNight() {
         dayNightTimer?.invalidate()
-        dayNightTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.applyDayNight() }
+        dayNightTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.applyDayNight()
+            self?.syncAtmosphere()   // 0.16.2.225 跨零点节日切换
+            // 导航中静默刷新天气（600s 缓存节流在 Weather 内），驱动天气氛围
+            if NaviBridge.shared.navigating || NaviBridge.shared.cruising || WebMotorSession.shared.running {
+                Weather.shared.requestSilent()
+            }
+        }
         applyDayNight()
     }
 
