@@ -193,7 +193,7 @@ jobs:
             gh release delete "$TAG" --yes || true
           fi
           gh release create "$TAG" --target "$GITHUB_SHA" \
-            --title "MotoNav iOS ${VERSION} · 通用圆屏 musicA.214 · Android v47" \
+            --title "MotoNav iOS ${VERSION} · 通用圆屏 musicA.215 · Android v47" \
             --notes-file "docs/RELEASE-IOS-${VERSION}.md" --draft
           gh release upload "$TAG" output/ios/*.ipa output/ios/*.zip output/ios/*.md output/ios/SHA256SUMS.txt
           # Reaffirm draft in case a future edit flips it.

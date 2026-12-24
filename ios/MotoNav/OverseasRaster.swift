@@ -196,7 +196,10 @@ enum OverseasRaster {
                            completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
         let side = AmapCaptureHost.m04Side
         // Apple Maps 3D 建筑 LOD 门限约 zoom >= 17（camDist <= ~550m）；0.16.2.223 pitch 28°→24° 与 Google 新倾角对齐，切换数据源视角不跳变
-        let effectiveMpp = min(targetMpp, 0.55)
+        // 0.16.2.226：0.55→0.70 m/px 扩大帧覆盖（291→371m 见方）。旧窄帧 +
+        // 快照慢导致前景帧稀疏、后台缓存锚点间有洞，切后台地图消失；
+        // camDist 因子同步 1.55→1.40 保持 ~519m 在 LOD 关楼门限内。
+        let effectiveMpp = min(targetMpp, 0.70)
         let effectiveFwd = min(centerForward, 90.0)   // 0.16.2.224：65→90m，前向覆盖更远
         let tilt = 22.0   // 0.16.2.224：24→22°，与 Google 20° 靠拢减双重透视拉伸
         let rad = bearing * Double.pi / 180.0
@@ -204,7 +207,7 @@ enum OverseasRaster {
         let cy = ay + cos(rad) * effectiveFwd
         let centerCoord = CLLocationCoordinate2D(latitude: f.lat(cy), longitude: f.lng(cx))
         let spanM = Double(side) * effectiveMpp
-        let camDist = spanM * 1.55   // 0.16.2.224：525→~452m，离 LOD 关楼门限更远、挤出更确定
+        let camDist = spanM * 1.40   // 0.16.2.226：0.70m/px 下 ~519m，仍在 LOD 门限内
 
         // 0.16.2.223：完成回调只触发一次 + 15s 超时看门狗。MKMapSnapshotter 偶发不回调时
         // 若无看门狗，MapFeeder.mfcBusy 会永久置位、海外 3D 帧流卡死；超时后按失败回退，

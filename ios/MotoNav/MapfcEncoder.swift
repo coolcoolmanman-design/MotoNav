@@ -86,9 +86,14 @@ enum MapfcEncoder {
         let hard: Int
         let minPx: Int
         let minSide: Int
-        static let amap = Shading(roofTol: 0.04, sideFull: 0.15, bevel: false, directional: false, hard: 6, minPx: 12, minSide: 3)
-        static let google = Shading(roofTol: 0.02, sideFull: 0.08, bevel: true, directional: true, hard: 4, minPx: 6, minSide: 2)
-        static let apple = Shading(roofTol: 0.015, sideFull: 0.065, bevel: true, directional: true, hard: 3, minPx: 6, minSide: 2)
+        let bevelPx: Int   // 0.16.2.226：倒角补墙深度（px），按源 m/px 折算同一物理墙高
+        static let amap = Shading(roofTol: 0.04, sideFull: 0.15, bevel: false, directional: false, hard: 6, minPx: 12, minSide: 3, bevelPx: 0)
+        static let google = Shading(roofTol: 0.02, sideFull: 0.08, bevel: true, directional: true, hard: 4, minPx: 6, minSide: 2, bevelPx: 3)
+        // 0.16.2.226 Apple 白楼根因：realistic 屋顶/墙面同为近白、亮度差极小，
+        // 绝大多数楼像素落 roof 类（浅青屋顶色）+ 倒角仅 2~3px（Apple 0.70m/px
+        // 只折 1.4~2.1m 墙），整栋读成一片白。阈值再压（0.008/0.045）让微弱
+        // 墙面明暗进 side 类，倒角加深到 6px（≈4.2m）保证前/右侧墙三阶齐全。
+        static let apple = Shading(roofTol: 0.008, sideFull: 0.045, bevel: true, directional: true, hard: 3, minPx: 6, minSide: 2, bevelPx: 6)
     }
 
     private static func lum(_ c: UInt32) -> Int {
@@ -200,22 +205,27 @@ enum MapfcEncoder {
         // 侧墙容易被分类吞掉：对楼块底边/右侧边缘补齐 2~3px 立体倒角，
         // 让每栋海外楼在样式 16/17/18 下都呈现与国内高德 M04 一致的屋顶 + 立体侧墙层次。
         if shading.bevel && count > 0 {
+            let bp = max(2, shading.bevelPx)
             for y in 0..<h {
                 let row = y * w
                 for x in 0..<w {
                     let p = row + x
                     guard alpha[p] == 255, dark[p] == 0 else { continue }
-                    let below1 = (y + 1 < h) ? alpha[p + w] : 0
-                    let below2 = (y + 2 < h) ? alpha[p + 2 * w] : 0
-                    let below3 = (y + 3 < h) ? alpha[p + 3 * w] : 0
-                    if below1 == 0 || below2 == 0 {
+                    // 到楼块底边的距离（向下 bp+1 内找非楼像素）
+                    var belowDist = bp + 1
+                    for d in 1...(bp + 1) {
+                        if y + d >= h || alpha[p + d * w] == 0 { belowDist = d; break }
+                    }
+                    if belowDist <= 2 {
                         dark[p] = 220   // 前侧阴影墙（sideDark）
-                    } else if below3 == 0 {
+                    } else if belowDist <= bp {
                         dark[p] = 155   // 过渡侧墙（sideMid）
                     } else {
-                        let right1 = (x + 1 < w) ? alpha[p + 1] : 0
-                        let right2 = (x + 2 < w) ? alpha[p + 2] : 0
-                        if right1 == 0 || right2 == 0 {
+                        var rightDist = bp + 1
+                        for d in 1...(bp + 1) {
+                            if x + d >= w || alpha[p + d] == 0 { rightDist = d; break }
+                        }
+                        if rightDist <= max(2, bp - 2) {
                             dark[p] = 105 // 右侧受光墙（sideLit）
                         }
                     }

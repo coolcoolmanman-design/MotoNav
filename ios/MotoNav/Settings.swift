@@ -761,10 +761,13 @@ final class Settings: ObservableObject {
     @Published var atmoDesc = ""
 
     static let atmoFestNames = ["无", "春节", "元宵", "清明", "端午", "中秋", "国庆", "圣诞", "元旦"]
-    /// 节日 → (粒子, 基础密度, 挂件)；粒子 1雨2雪3花瓣4星尘5金粉6雾7落叶，挂件 1灯笼2圆月3粽叶4星5松树6彩带
+    /// 节日 → (粒子, 基础密度, 挂件)；粒子 1雨2雪3花瓣4星尘5金粉6雾7落叶8彩带9柳竹叶10桂花，
+    /// 挂件 1灯笼对2圆月3叶簇4五星5松树6彩带弧7灯笼+圆月8双松雪9柳枝10粽子11月+桂枝12双星红弧
+    /// 0.16.2.226 八节日补齐：元宵灯笼+月、清明柳叶粒子+柳枝、端午竹叶+粽子、
+    /// 中秋桂花粒子+月桂、 国庆双星、圣诞双松、元旦彩带粒子（原金粉与春节无区别）。
     static let atmoFestStyle: [Int: (Int, Int, Int)] = [
-        1: (5, 50, 1), 2: (5, 35, 2), 3: (3, 35, 3), 4: (3, 30, 3),
-        5: (4, 40, 2), 6: (5, 40, 4), 7: (2, 55, 5), 8: (5, 50, 6)]
+        1: (5, 50, 1), 2: (5, 35, 7), 3: (9, 40, 9), 4: (9, 35, 10),
+        5: (10, 45, 11), 6: (5, 40, 12), 7: (2, 55, 8), 8: (8, 55, 6)]
 
     /// 今天的节日 id（自动模式）：公历 + 农历（.chinese，排除闰月）+ 清明日期窗
     static func atmoFestivalToday(_ date: Date = Date()) -> Int {
@@ -820,7 +823,10 @@ final class Settings: ObservableObject {
             let manual: [Int: (Int, Int)] = [1: (1, 55), 2: (2, 55), 3: (6, 60), 4: (4, 40)]
             if let w = manual[atmoWxManual] { particle = w.0; density = w.1; wxDesc = "手动天气" }
         } else if atmoWxMode == 0, let s = Weather.shared.snapshot,
-                  Date().timeIntervalSince(s.at) < 1800 {
+                  Date().timeIntervalSince(s.at) < 1800,
+                  // 0.16.2.226：快照城市与当前模拟/导航位置差 >50km 时不用旧城市天气
+                  // （上海下雨模拟到东京的根因之一），等跨城重查回来再上氛围。
+                  Weather.targetCoordinate().map({ s.lat.isNaN || NaviBridge.distM($0.lat, $0.lng, s.lat, s.lng) <= 50_000 }) ?? true {
             let rainSum = s.bars.filter { $0 > 0 }.reduce(0, +)
             switch s.icon {
             case 3: particle = 1; density = rainSum > 200 ? 65 : 45; wxDesc = "雨"

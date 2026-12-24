@@ -282,6 +282,7 @@ final class WebMotorSession: ObservableObject {
             if let timer { RunLoop.main.add(timer, forMode: .common) }
         } else { RideRecorder.shared.start("网页路线导航"); LocationService.shared.setPrecise(true) }
         render(route.points[0], off: 0)
+        Weather.shared.requestSilent()   // 0.16.2.226：按模拟/导航起点城市查天气（跨城缓存失效）
     }
     func stop(sendCancel:Bool=true) {
         // 0.16.2.220（审核 M10）：没在跑就直接返回。旧版无条件清屏蔽/熄屏：

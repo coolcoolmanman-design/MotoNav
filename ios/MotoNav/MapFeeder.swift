@@ -453,9 +453,17 @@ final class MapFeeder: ObservableObject {
                     return
                 } else {
                     mfcBgMissCount += 1
-                    if mfcBgMissCount >= 3 && !mfcBgFallbackSent {
+                    // 0.16.2.226：有过好帧就不再 #mfc,0 清图（Apple 切后台地图消失）——
+                    // 保留固件最后一帧，车出帧范围/超 90s 时固件自己退 2D；
+                    // 同时走下方 2D 取图补底图。从未有帧才立即退 2D。
+                    if mfcBgMissCount >= 3 && !mfcBgFallbackSent && mfcBytes == nil {
                         mfcBgFallbackSent = true
                         BleLink.shared.send("#mfc,0")
+                    }
+                    if enabled, !fetching,
+                       (!haveChunk || hypot(x - chunkCx, y - chunkCy) > 600),
+                       Date().timeIntervalSince(lastFetchFail) > 10 {
+                        fetchChunk(f, x, y)
                     }
                 }
             }
@@ -1002,6 +1010,7 @@ final class MapFeeder: ObservableObject {
         let y: Double
         let bearing: Double
         let data: Data
+        var covM: Double = 230   // 0.16.2.226：帧几何覆盖半径（按 mmX 折算），后台命中判据
     }
     private var mfcCache: [MfcCachedFrame] = []
     private var mfcCacheKey = ""
@@ -1012,13 +1021,17 @@ final class MapFeeder: ObservableObject {
     private var mfcBgMissCount = 0   // 0.16.2.224：后台连续未命中计数，满 3 次才发 #mfc,0，瞬时未命中不清好帧
     private var mfcZeroBldStreak = 0 // 0.16.2.224：海外连续零楼帧计数（质量兜底防抖）
 
-    private func cacheMfcFrame(frameId: Int, x: Double, y: Double, bearing: Double, data: Data) {
-        if mfcCache.count >= 90 { mfcCache.removeFirst() }
-        // 替换 80m 内同位置旧帧，避免重复占位
-        if let idx = mfcCache.firstIndex(where: { $0.frameId == frameId && hypot($0.x - x, $0.y - y) < 80 }) {
-            mfcCache[idx] = MfcCachedFrame(frameId: frameId, x: x, y: y, bearing: bearing, data: data)
+    private func cacheMfcFrame(frameId: Int, x: Double, y: Double, bearing: Double, data: Data, mmX: Int = 1000) {
+        if mfcCache.count >= 120 { mfcCache.removeFirst() }
+        // 0.16.2.226：覆盖半径 = 帧半宽（265px × mmX）封顶 230、下限 120；
+        // Apple 帧窄（0.70m/px→185m）旧版一律按 230m 命中会发几何盖不住车位的帧，
+        // 固件 cu/cv 检查拒绝后整图消失。替换半径海外收紧到 50m 保留更多锚点。
+        let cov = max(120.0, min(230.0, 265.0 * Double(mmX) / 1000.0))
+        let replaceR = Settings.shared.overseasNav ? 50.0 : 80.0
+        if let idx = mfcCache.firstIndex(where: { $0.frameId == frameId && hypot($0.x - x, $0.y - y) < replaceR }) {
+            mfcCache[idx] = MfcCachedFrame(frameId: frameId, x: x, y: y, bearing: bearing, data: data, covM: cov)
         } else {
-            mfcCache.append(MfcCachedFrame(frameId: frameId, x: x, y: y, bearing: bearing, data: data))
+            mfcCache.append(MfcCachedFrame(frameId: frameId, x: x, y: y, bearing: bearing, data: data, covM: cov))
         }
     }
 
@@ -1026,10 +1039,10 @@ final class MapFeeder: ObservableObject {
     private func trySendCachedMfc(frameId: Int, x: Double, y: Double, force: Bool) -> Bool {
         guard BleLink.shared.isReady else { return false }
         var bestIdx = -1
-        var bestD = 230.0
+        var bestD = Double.greatestFiniteMagnitude
         for (i, item) in mfcCache.enumerated() where item.frameId == frameId {
             let d = hypot(item.x - x, item.y - y)
-            if d < bestD { bestD = d; bestIdx = i }
+            if d < item.covM && d < bestD { bestD = d; bestIdx = i }   // 0.16.2.226 按帧覆盖命中
         }
         guard bestIdx >= 0 else { return false }
         mfcBgFallbackSent = false
@@ -1059,7 +1072,7 @@ final class MapFeeder: ObservableObject {
         guard Date().timeIntervalSince(mfcLastTry) >= 1.2 else { return }
         // 0.16.2.224：前景优先——车已移动 ≥12m（前景帧即将到期）时海外预缓存让行，
         // 不再占用同一 GMS 宿主把前景周期拉长；静止/缓行时照常填前方缓存供后台。
-        if Settings.shared.overseasNav, let a = mfcAnchor, hypot(x - a.x, y - a.y) >= 12 { return }
+        if Settings.shared.overseasNav, let a = mfcAnchor, hypot(x - a.x, y - a.y) >= 20 { return }   // 0.16.2.226：12→20m，移动中也给预缓存留窗口（旧门闸下海外预缓存几乎永不运行）
         if !Settings.shared.overseasNav && Settings.shared.amapKeyInUse.isEmpty { return }
 
         // 找离当前车位最近的路线点，沿前方每隔 260m 选一个尚未预缓存的锚点（最多预拍前方 ~4km）
@@ -1071,7 +1084,9 @@ final class MapFeeder: ObservableObject {
             if d < nearD { nearD = d; nearIdx = i }
         }
         var acc = 0.0
-        var nextStop = 240.0
+        // 0.16.2.226：海外锚点加密（Apple 帧覆盖 ~185m，260m 间距必留洞）
+        let warmStep = Settings.shared.overseasNav ? 170.0 : 260.0
+        var nextStop = Settings.shared.overseasNav ? 170.0 : 240.0
         var target: (x: Double, y: Double, brg: Double)?
         for i in nearIdx..<(pts.count - 1) {
             let a = pts[i], b = pts[i + 1]
@@ -1079,8 +1094,8 @@ final class MapFeeder: ObservableObject {
             acc += seg
             if acc > 4200 { break }
             if acc >= nextStop {
-                nextStop += 260.0
-                let already = mfcCache.contains { $0.frameId == f.id && hypot($0.x - b.x, $0.y - b.y) < 160 }
+                nextStop += warmStep
+                let already = mfcCache.contains { $0.frameId == f.id && hypot($0.x - b.x, $0.y - b.y) < (Settings.shared.overseasNav ? 110 : 160) }
                 if !already {
                     var brg = atan2(b.x - a.x, b.y - a.y) * 180.0 / .pi
                     if brg < 0 { brg += 360.0 }
@@ -1123,7 +1138,7 @@ final class MapFeeder: ObservableObject {
                         self.mfcBusy = false
                         // 0.16.2.224：零楼帧不入缓存，避免后台回放无楼帧冒充 3D
                         if let encoded, encoded.bldCount > 0 {
-                            self.cacheMfcFrame(frameId: f.id, x: ax, y: ay, bearing: shot.bearing, data: encoded.data)
+                            self.cacheMfcFrame(frameId: f.id, x: ax, y: ay, bearing: shot.bearing, data: encoded.data, mmX: shot.mmX)
                             self.offlineStatus = "沿线 3D 预缓存：已备好 \(self.mfcCache.count) 帧（锁屏/后台可继续显示 3D）"
                         }
                     }
@@ -1152,17 +1167,19 @@ final class MapFeeder: ObservableObject {
         precondition(Thread.isMainThread)
         // 0.16.2.224：手动选 Apple 必须真走 Apple M04（旧版 overseasProvider 从未被 M04 路径读取，
         // 有 Key 时永远 Google，用户测不到 Apple 托底）。选 Google 时维持 Key/冷却选源。
+        // 0.16.2.226：centerForward 160→140m——160 时上带太远、楼像素太小，
+        // 覆盖率验收常因上带 <60px 触发重试（旧重试反复开关楼，见 GmsCaptureHost）。
         let useGoogle = Settings.shared.overseasProvider == .google
             && !Settings.shared.googleKeyInUse.isEmpty && Date() >= googleM04CooldownUntil
         if !useGoogle {
             OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                      targetMpp: 1.00, centerForward: 160.0) { res in
+                                      targetMpp: 1.00, centerForward: 140.0) { res in
                 completion(res, .apple)
             }
             return
         }
         GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                        targetMpp: 1.00, centerForward: 160.0) { [weak self] res in
+                                        targetMpp: 1.00, centerForward: 140.0) { [weak self] res in
             switch res {
             case .success:
                 self?.googleM04CooldownUntil = .distantPast
@@ -1180,7 +1197,7 @@ final class MapFeeder: ObservableObject {
                 self?.googleM04CooldownUntil = Date().addingTimeInterval(60)   // 0.16.2.224：冷却 120→60s
                 MapPipelineTrace.event("mfc-google-fallback-apple", ["reason": err.localizedDescription])
                 OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                          targetMpp: 1.00, centerForward: 160.0) { appleRes in
+                                          targetMpp: 1.00, centerForward: 140.0) { appleRes in
                     completion(appleRes, .apple)
                 }
             }
@@ -1271,7 +1288,7 @@ final class MapFeeder: ObservableObject {
                             }
                         } else {
                             self.mfcZeroBldStreak = 0
-                            self.cacheMfcFrame(frameId: f.id, x: axLead, y: ayLead, bearing: shot.bearing, data: encoded.data)
+                            self.cacheMfcFrame(frameId: f.id, x: axLead, y: ayLead, bearing: shot.bearing, data: encoded.data, mmX: shot.mmX)
                         }
                         self.mfcBytes = encoded.data
                         self.mfcId = (self.mfcId + 1) & 0xFF

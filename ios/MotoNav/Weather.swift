@@ -16,13 +16,41 @@ final class Weather: ObservableObject {
     private var retryAt = Date.distantPast
     private var messages: [String] = []
     /// 0.16.2.225 氛围层结构化快照（图标码/降水柱/AQI/预警/风力/时间），供 Settings 算 #ATMO
-    struct Snapshot { var icon: Int; var bars: [Int]; var aqi: Int; var alertLevel: Int; var windScale: Int; var at: Date }
+    struct Snapshot { var icon: Int; var bars: [Int]; var aqi: Int; var alertLevel: Int; var windScale: Int; var at: Date
+        var lat: Double = .nan; var lng: Double = .nan }   // 0.16.2.226：快照坐标，跨城后旧城市天气不冒充
     private(set) var snapshot: Snapshot?
     private var silentNext = false
+    private var lastLat = Double.nan, lastLng = Double.nan   // 0.16.2.226：上次查询坐标（跨城判据）
+    /// 0.16.2.226 天气位置：模拟/导航位置优先于手机真实定位。
+    /// 旧版恒用 LocationService 真实 GPS：人在上海模拟导航到东京，圆屏仍下上海的雨。
+    /// 海外路线点为 WGS-84；国内 WebMotor/高德为 GCJ-02，查和风前转回 WGS-84。
+    static func targetCoordinate() -> (lat: Double, lng: Double, simulated: Bool)? {
+        let web = WebMotorSession.shared
+        if web.running, let pos = web.position {
+            if Settings.shared.overseasNav { return (pos.lat, pos.lng, web.simulation) }
+            let w = MapGeo.gcjToWgs(pos.lat, pos.lng); return (w.lat, w.lng, web.simulation)
+        }
+        let navi = NaviBridge.shared
+        if navi.navigating || navi.cruising, let p = navi.myPosition() {
+            let w = MapGeo.gcjToWgs(p.lat, p.lng); return (w.lat, w.lng, navi.emulating)
+        }
+        if let loc = LocationService.shared.location, abs(loc.timestamp.timeIntervalSinceNow) < 120,
+           loc.horizontalAccuracy >= 0 {
+            return (loc.coordinate.latitude, loc.coordinate.longitude, false)
+        }
+        return nil
+    }
+    /// 当前目标与上次查询相距 >25km 视为跨城，600s 缓存失效立即重查。
+    private func movedFarFromCache() -> Bool {
+        guard !lastLat.isNaN, let t = Self.targetCoordinate() else { return false }
+        return NaviBridge.distM(t.lat, t.lng, lastLat, lastLng) > 25_000
+    }
     /// 导航中静默刷新：只拉数据更新快照与 #W/#WX，不重发天气文字图
     func requestSilent() {
         guard !host.isEmpty, !key.isEmpty else { return }
-        if Date().timeIntervalSince(lastAt) < cacheLifetime { Settings.shared.syncAtmosphere(); return }
+        if Date().timeIntervalSince(lastAt) < cacheLifetime && !movedFarFromCache() {
+            Settings.shared.syncAtmosphere(); return
+        }
         silentNext = true
         request()
     }
@@ -38,7 +66,7 @@ final class Weather: ObservableObject {
         }
         UserDefaults.standard.set(normalized, forKey: "qw_host")
         UserDefaults.standard.set(key, forKey: "qw_key")
-        generation += 1; busy = false; messages = []; images = []; lastAt = .distantPast; retryAt = .distantPast
+        generation += 1; busy = false; messages = []; images = []; lastAt = .distantPast; retryAt = .distantPast; lastLat = .nan; lastLng = .nan; snapshot = nil
         info = "配置已保存，请切换到天气页查询"; detail = info
         clearScreen()
     }
@@ -47,10 +75,13 @@ final class Weather: ObservableObject {
     }
     func request(force: Bool = false) {
         guard !host.isEmpty, !key.isEmpty else { info = "请先配置和风天气"; clearScreen(); return }
-        if !force && !messages.isEmpty && Date().timeIntervalSince(lastAt) < cacheLifetime { push(); return }
+        if !force && !messages.isEmpty && Date().timeIntervalSince(lastAt) < cacheLifetime
+            && !movedFarFromCache() { push(); return }
         guard !busy, Date() >= retryAt else { return }
-        guard let loc = LocationService.shared.location, abs(loc.timestamp.timeIntervalSinceNow) < 120,
-              loc.horizontalAccuracy >= 0 else { info = "等待手机定位，请稍后重试"; LocationService.shared.start(); return }
+        guard let target = Self.targetCoordinate() else {
+            info = "等待手机定位，请稍后重试"; LocationService.shared.start(); return
+        }
+        let loc = CLLocation(latitude: target.lat, longitude: target.lng)
         busy = true; info = "正在查天气…"
         generation += 1
         let id = generation, accountHost = host, accountKey = key
@@ -82,10 +113,10 @@ final class Weather: ObservableObject {
         }
         guard generation == id else { return }
         busy = false
-        do { try build(results, place: place, notes: notes) }
+        do { try build(results, place: place, notes: notes, lat: loc.coordinate.latitude, lng: loc.coordinate.longitude) }
         catch { info = "天气数据无效"; retryAt = Date().addingTimeInterval(30); clearScreen() }
     }
-    private func build(_ r: [[String: Any]?], place: String, notes: [String]) throws {
+    private func build(_ r: [[String: Any]?], place: String, notes: [String], lat: Double, lng: Double) throws {
         func dict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
         func number(_ v: Any?) -> Double? {
             let n = (v as? NSNumber)?.doubleValue ?? Double(v as? String ?? "")
@@ -149,8 +180,9 @@ final class Weather: ObservableObject {
         detail = detailParts.joined(separator: "\n\n")
         info = "\(place) \(text) \(Int(temp.rounded()))°；逐小时 \(hours.count) 个" + (allNotes.isEmpty ? "" : "；" + allNotes.joined(separator: "；"))
         snapshot = Snapshot(icon: Self.icon(text, night: night), bars: bars, aqi: aqi,
-                            alertLevel: top.map(level) ?? 0, windScale: integer(wind["scale"]), at: Date())
-        lastAt = Date()
+                            alertLevel: top.map(level) ?? 0, windScale: integer(wind["scale"]), at: Date(),
+                            lat: lat, lng: lng)
+        lastAt = Date(); lastLat = lat; lastLng = lng
         if silentNext { silentNext = false; for m in messages { BleLink.shared.send(m) } } else { push() }
         Settings.shared.syncAtmosphere()
     }

@@ -454,6 +454,8 @@ final class NaviBridge: NSObject, ObservableObject {
         if ok && arrival.acceptsGuidance(token) {
             if !emulate { RideRecorder.shared.start("导航") }
             info = emulate ? "模拟导航中" : "导航中"
+            // 0.16.2.226：天气跟随模拟/导航位置；延迟 3s 等模拟定位落到路线起点再查
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { Weather.shared.requestSilent() }
             tick?.invalidate()
             tick = Timer(timeInterval: NaviBridge.TICK, repeats: true) { [weak self] _ in
                 guard let self = self, self.arrival.acceptsGuidance(token) else { return }
