@@ -247,6 +247,40 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     func mapViewSnapshotReady(_ mapView: GMSMapView) {
         guard let cur = job else { return }
         if cur.stage == .waitPlain {
+            scheduleCapture(jobId: cur.id, delay: 0.12)
+        } else if cur.stage == .waitBuildings {
+            scheduleCapture(jobId: cur.id, delay: 0.18)
+        }
+    }
+
+    private func scheduleCapture(jobId: Int, delay: TimeInterval) {
+        settleWork?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.performCapture(jobId: jobId)
+        }
+        settleWork = item
+        // 不早于本阶段最小沉降时刻（关楼后 plain 里的楼消失、开楼后挤出都要时间；
+        // snapshotReady 只能顺延不能提前，否则 plain 残留楼影与 with 差分≈0）。
+        let floor = job?.earliestCapture.timeIntervalSinceNow ?? 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, floor), execute: item)
+    }
+
+    private func performCapture(jobId: Int) {
+        guard var cur = job, cur.id == jobId, let m = map, pending != nil else { return }
+        guard UIApplication.shared.applicationState == .active else { cancel(); return }
+        if Date().timeIntervalSince(started) > 13.5 {
+            finish(.failure(MapProcessingError.invalid("Google M04 瓦片未就绪")))
+            return
+        }
+        let side = Self.m04Side
+        guard let pixels = snapshotPixels(of: m, width: side, height: side),
+              Self.hasRenderedMap(pixels, side: side) else {
+            scheduleCapture(jobId: jobId, delay: 0.45)
+            return
+        }
+        if cur.stage == .waitPlain {
+            // .227/.228 plain 先拍（.223 已实测顺序）：关楼状态下 plain 保证无楼，
+            // 再开楼等挤出拍 with；重试只重拍 with、plain 复用，不再关楼打掉远景。
             cur.plainPixels = pixels
             cur.stage = .waitBuildings
             cur.earliestCapture = Date().addingTimeInterval(0.65)
