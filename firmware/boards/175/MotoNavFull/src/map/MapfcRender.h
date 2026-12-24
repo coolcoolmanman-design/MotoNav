@@ -125,24 +125,24 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
   uint32_t route, edge, passed, roof, side;
   if (themeIdx == ST_DAYNIGHT_GLASS) {
     if (nightOn) {
-      // 样式16 昼夜通透·夜（musicA.196）：与 THEMES_NIGHT[16] 后台底色 100% 一致（OLED 纯黑 0x0000 / 暗钢蓝路 / 深林绿 / 午夜蓝水）
-      col[0] = 0x000000;
-      col[1] = 0x213442;
-      col[2] = 0x081C10;
-      col[3] = 0x001429;
-      roof   = overseas ? 0x31465C : 0x1E3347;   // 海外冷钢蓝（略亮于国内，保留微差）
-      side   = overseas ? 0x121E2A : 0x0A131C;
+      // 样式16 昼夜通透·夜（musicA.218 提亮）：与 THEMES_NIGHT[16] 一致（深蓝底 / 钢蓝路 / 深林绿 / 午夜蓝水）
+      col[0] = 0x0D1E30;
+      col[1] = 0x2A465E;
+      col[2] = 0x0F2E22;
+      col[3] = 0x0A2A44;
+      roof   = overseas ? 0x3E6084 : 0x35536E;   // musicA.218 夜提亮：深蓝底+蓝建筑块可辨（海外略亮保留微差）
+      side   = overseas ? 0x1A344F : 0x16283C;
       route  = 0xFFDA6B;
       edge   = 0x422031;
       passed = 0x6B6E7B;
     } else {
-      // 样式16 昼夜通透·昼（musicA.212）：国内冰蓝楼宇 / 海外同档冷色（屋顶略偏青 #93E6DE + 海蓝侧墙 #2A7CA3，去暖象牙白）
-      col[0] = 0x39AECE;
-      col[1] = 0xFFFFFF;
-      col[2] = 0x63C694;
-      col[3] = 0x319AD6;
-      roof   = overseas ? 0x74D2E8 : 0x9BE5F8;   // musicA.215：海外屋顶再压深一档（Apple 近白墙全落 roof 类时不再读成白）
-      side   = overseas ? 0x14506E : 0x1A6884;
+      // 样式16 昼夜通透·昼（musicA.218 压暗）：国内冰蓝楼宇 / 海外同档冷色
+      col[0] = 0x359FC0;
+      col[1] = 0xE8F1F2;
+      col[2] = 0x57B586;
+      col[3] = 0x2E8CC4;
+      roof   = overseas ? 0x6FC4DC : 0x8FD3E8;   // musicA.218 昼压暗：雾白路/冰蓝顶防过曝（海外顶更深防 Apple 白片）
+      side   = overseas ? 0x12546E : 0x175E7A;
       route  = 0xFFDA6B;
       edge   = 0xAD0031;
       passed = 0x94969C;
@@ -198,11 +198,12 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     // musicA.217 借鉴实拍海外底图/建筑（国内管线不动，Google/Apple 同一语义帧共用本表）：
     // 昼 = 浅青灰通透地面 + 白/浅屋顶靠侧墙三阶与楼边描边分形 + 青色水系 + 道路深于地面一档；
     // 夜 = 深蓝地面 + 蓝建筑块（屋顶亮于地面约 50 明度，侧墙三阶间隔约 10-19）。
-    // 离线明度（0.2126R+0.7152G+0.0722B）：16昼 地210/路176/绿189/水183/顶245/亮189/中152/暗120，
-    // 顶-地36、顶-亮56、亮-中38、中-暗31；16夜 地27/路54/顶76/亮58/中47/暗37，顶-地49。
+    // musicA.218 昼压暗/夜提亮向实拍靠。离线明度：16昼海外 地187/路163/绿170/水165/顶233/侧177/140/109
+    // （旧210/176/189/183/245/189/152/120）；16夜海外 地35/路69/顶91/侧72/59/48（旧27/54/76/58/47/37）。
+    // 国内16昼 地139/路239/顶198/侧145/110/81（旧151/255/215/159/121/89）；夜 地28/路66/顶79/侧60/48/38（旧0/49/48/35/25/18）。
     if (themeIdx == ST_DAYNIGHT_GLASS) {
-      if (nightOn) { col[0]=0x0A1E33; col[1]=0x1D3A56; col[2]=0x0E2A22; col[3]=0x0B2E4A; roof=0x33506E; side=0x12283F; }
-      else         { col[0]=0xC3D5DB; col[1]=0x9DB4BC; col[2]=0xA9C6A4; col[3]=0x7FC4D8; roof=0xF2F6F7; side=0x5E7E8F; }
+      if (nightOn) { col[0]=0x10263E; col[1]=0x274A6B; col[2]=0x14362A; col[3]=0x0F3552; roof=0x3E6084; side=0x1A344F; }
+      else         { col[0]=0xA9BFC7; col[1]=0x8FA8B2; col[2]=0x93B48E; col[3]=0x6FB2C8; roof=0xE2EBEC; side=0x547282; }
     } else if (themeIdx == ST_VICE_GLASS) {
       // GTA 保留暖灰/靛紫主题身份，仅地面降饱和、建筑统一白顶蓝灰墙（昼）/蓝块（夜）
       if (nightOn) { col[0]=0x141A33; col[1]=0x2A3358; col[2]=0x14281F; col[3]=0x102E4A; roof=0x3A4E73; side=0x16233A; }
@@ -215,7 +216,7 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
   mapfc_cls_pal(col, route, edge, passed, roof, side, cls);
   if (overseas) {
     // 海外形态强化（仅海外）：道路三级分层（支路浅/主路深）、楼边描边加深（白楼靠描边分形，
-    // 昼楼边明度约140 vs 地面210/屋顶245）、特殊屋顶微青与普通屋顶区分。
+    // 昼楼边明度约129 vs 地面187/屋顶233）、特殊屋顶微青与普通屋顶区分。
     cls[MAPFC_C_ROAD_MINOR] = mapfc_mix(col[1], col[0], 90);
     cls[MAPFC_C_ROAD_MAIN]  = mapfc_mix(col[1], side, 70);
     cls[MAPFC_C_BLD_EDGE]   = nightOn ? mapfc_mix(col[0], roof, 70) : mapfc_mix(col[0], side, 190);
@@ -384,7 +385,7 @@ bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   // musicA.217 海外帧远景雾色跟海外地面（昼浅青灰/夜深蓝），不与新底图打架；国内不变
   mfcCtx.fogC = (mfcCur.h.tok == 2)
       ? mapfc_to565(themeIdx == ST_VICE_GLASS ? (nightOn ? 0x141A33 : 0xE3D5CE)
-                    : themeIdx == ST_DAYNIGHT_GLASS ? (nightOn ? 0x0A1E33 : 0xC3D5DB)
+                    : themeIdx == ST_DAYNIGHT_GLASS ? (nightOn ? 0x10263E : 0xA9BFC7)
                     : (nightOn ? 0x0D2138 : 0xCBD8DC))
       : (isGlassStyle() ? C_BLOCK : mapfc_to565(nightOn ? 0x2A3542 : 0xDCDDDA));
   mfcCtx.W = h->w; mfcCtx.H = h->h;
