@@ -141,8 +141,8 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
       col[1] = 0xFFFFFF;
       col[2] = 0x63C694;
       col[3] = 0x319AD6;
-      roof   = overseas ? 0x93E6DE : 0x9BE5F8;
-      side   = overseas ? 0x2A7CA3 : 0x1A6884;
+      roof   = overseas ? 0x74D2E8 : 0x9BE5F8;   // musicA.215：海外屋顶再压深一档（Apple 近白墙全落 roof 类时不再读成白）
+      side   = overseas ? 0x1F6E96 : 0x1A6884;
       route  = 0xFFDA6B;
       edge   = 0xAD0031;
       passed = 0x94969C;
@@ -165,8 +165,8 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
       col[1] = 0xFFEACE;
       col[2] = 0xFFBD6B;
       col[3] = 0xE7A6CE;
-      roof   = overseas ? 0xBFE8EE : 0xFFD9C7;   // 海外粉彩青（与 GTA 粉橙底图互补）
-      side   = overseas ? 0x2E6E7E : 0xB85E58;   // 海外深青侧墙
+      roof   = overseas ? 0x9FD4E6 : 0xFFD9C7;   // musicA.215 海外粉彩青压深（防白）
+      side   = overseas ? 0x256B7A : 0xB85E58;   // 海外深青侧墙
       route  = 0xEF1C63;
       edge   = 0xB51442;
       passed = 0x8C455A;
@@ -188,8 +188,8 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     col[1] = 0xFBFBFA;   // C_ROAD 白色路面
     col[2] = 0xC5DDBF;   // C_GREEN 绿地
     col[3] = 0xA8C6E6;   // C_WATER 水面
-    roof   = overseas ? 0xBCD9EE : 0xF0F0F0;   // 海外浅蓝屋顶（与浅灰地面拉开）
-    side   = overseas ? 0x5B7A94 : 0xA7A8A6;   // 海外深蓝灰侧墙
+    roof   = overseas ? 0x9CC4E2 : 0xF0F0F0;   // musicA.215 海外浅蓝屋顶压深（防白）
+    side   = overseas ? 0x4E708C : 0xA7A8A6;   // 海外深蓝灰侧墙
     route  = 0x7CC596;
     edge   = 0x2B5FD0;
     passed = 0x646E74;

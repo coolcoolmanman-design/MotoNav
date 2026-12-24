@@ -49,6 +49,7 @@
 #include "src/power/BatteryPolling.h"
 #include "src/connectivity/Notifications.h"
 #include "src/map/MapPrimitives.h"
+#include "src/graphics/FestivalSkin.h"    // musicA.215 节日调色板（须早于 MapHud/CameraOverlay/HUD/Atmosphere）
 #include "src/map/MapHud.h"
 #include "src/map/CameraOverlay.h"
 #include "src/map/NavigationMarkers.h"
