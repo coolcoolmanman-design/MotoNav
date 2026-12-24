@@ -241,4 +241,6 @@ void makeBleName();
 void setup();
 void idlePowerOffShutdown();
 void drawTrafficLightLab(uint32_t now);
+bool tlTakeoverActive();   // musicA.217 读秒大徽接管顶部（玻璃 HUD / 车速让位判定）
+bool tlOverlayDirty();     // musicA.217 读秒签名变化需整帧重绘（大数字无胶囊底防残影）
 void loop();

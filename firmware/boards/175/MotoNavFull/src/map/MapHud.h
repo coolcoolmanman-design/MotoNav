@@ -52,9 +52,27 @@ void dimRect(int x, int y, int w, int h, int r, int keep) {
   }
 }
 
+// musicA.217 借鉴实拍：底部路名/转向区渐变压暗托底（昼夜都托白字，中性黑不随节日）。
+// 与玻璃样式 dnGlassBottomScrim 同曲线；非玻璃地图样式由 drawMapBadge 调用。
+void drawBottomScrim() {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const int y0 = 330, y1 = LCD_HEIGHT;
+  for (int y = y0; y < y1; y++) {
+    const int k = 255 - (int)(175.0f * powf((float)(y - y0) / (y1 - y0), 0.7f));
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    for (int x = 0; x < LCD_WIDTH; x++) {
+      const uint16_t c = row[x];
+      row[x] = (uint16_t)(((((c >> 11) & 0x1F) * k) >> 8 << 11) | ((((c >> 5) & 0x3F) * k) >> 8 << 5) | (((c & 0x1F) * k) >> 8));
+    }
+  }
+}
+
 // 车速（浮在顶部）+ 测速牌
 void drawMapSpeed(bool over) {
   if (speedKmh < 0) return;
+  // musicA.217 读秒大徽接管顶部时车速/测速牌让位（层级：读秒>路名>车道/车速；超速仍有外圈红环）
+  if (tlTakeoverActive()) return;
   // musicA.28 起路口图浮窗压住上半屏：单位改到数字右侧同一行，测速牌挪到浮窗右上角（CrossImage.h）。
   // musicA.32 浮窗上沿下移到 96 后，车速数字（44 起、size4 约到 74）不再被窗口压住。
   const bool crossUI = crossReady();
@@ -127,7 +145,8 @@ void drawMapLanes() {
   if (crossReady()) return;      // musicA.33：浮窗模式改由 drawCrossLanes() 画到卡片下方（须在浮窗之后）
   const int H = 30, MAXW = 210;
   int lw = (int)(fminf(36.0f * H / 32, (float)MAXW / laneN) * laneN);
-  int y = hasCam ? 114 : 100;
+  // musicA.217 读秒接管时车道条下移到大徽下方成组（徽底约 y130）
+  int y = tlTakeoverActive() ? 142 : (hasCam ? 114 : 100);
   dimRect(CX - lw / 2 - 9, y - 5, lw + 18, H + 10, 11, 70);
   drawLanesAt(CX, y, MAXW, H);
 }

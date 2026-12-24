@@ -584,6 +584,7 @@ void loop() {
     delay(1);
     return;
   }
+  if (inNav && tlOverlayDirty()) navDirty = true;   // musicA.217 读秒秒变先整帧重绘防大数字残影
   if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding) {
     drawNavFrame();
     navDirty = false;

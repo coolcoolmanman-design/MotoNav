@@ -79,6 +79,7 @@ void drawMapLights(float cx, float cy, float sc, float cs, float sn) {
 
 // 转向箭头 + 距离（浮在底部）；离路口 150 米内变大，车道放在半透明深色底上
 void drawMapBadge() {
+  drawBottomScrim();                                   // musicA.217 底部渐变压暗托底（昼夜托白字）
   if (cruiseOn) {                                      // v4.8 巡航：底部只写个“巡航”标记
     printOutlined("CRUISE", CX, 392, 2, C_CYAN);
     return;

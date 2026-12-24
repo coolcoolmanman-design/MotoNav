@@ -125,6 +125,24 @@ void laneRender() {
 
 void drawLanes(int y0) { drawLanesAt(CX, y0, 300, 32); }
 
+// musicA.217 推荐车道逐格青绿圆角底板（半透明混合，昼夜同色；节日联动在玻璃 HUD 的 dnGlassLanes）
+static void lanePlate(int x0, int y0, int w, int h, int r, uint16_t col, int alpha) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || w <= 0 || h <= 0) return;
+  if (r > w / 2) r = w / 2;
+  if (r > h / 2) r = h / 2;
+  for (int dy = 0; dy < h; dy++) {
+    const int y = y0 + dy;
+    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+    int inset = 0;
+    if (dy < r) { int ry = r - 1 - dy; inset = r - (int)sqrtf((float)(r * r - ry * ry)); }
+    else if (dy >= h - r) { int ry = dy - (h - r); inset = r - (int)sqrtf((float)(r * r - ry * ry)); }
+    const int xa = max(0, x0 + inset), xb = min(LCD_WIDTH - 1, x0 + w - 1 - inset);
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    for (int x = xa; x <= xb; x++) row[x] = blend565(row[x], col, alpha);
+  }
+}
+
 // v2.1 在指定位置画车道：cx = 中心 x，maxW = 最大总宽，h = 高度
 void drawLanesAt(float centerX, float y0, float maxW, float h) {
   if (laneN <= 0) return;
@@ -138,12 +156,17 @@ void drawLanesAt(float centerX, float y0, float maxW, float h) {
   }
   float lw = fminf(36 * h / 32, maxW / laneN);
   float x0 = centerX - lw * laneN / 2;
+  // 0. musicA.217 推荐车道逐格青绿底板（#0E9F7A，alpha 235）；非推荐无底板
+  for (int i = 0; i < laneN; i++)
+    if (laneFr[i] != 0xF)
+      lanePlate(rnd(x0 + lw * i + 2), rnd(y0 - 2), rnd(lw - 4), rnd(h + 4), 8, 0x0CEF, 235);
   // 1. 记录所有车道的图形
   primN = 0; recIcon = true;
   for (int i = 0; i < laneN; i++) {
     float cx = x0 + lw * (i + 0.5f);
     bool rec = laneFr[i] != 0xF;
-    drawLaneGlyph(cx, y0, h, laneFlags(laneBg[i]), rec ? C_SEP : C_DIM);   // 底层：这条车道能走的方向
+    // 底层：这条车道能走的方向（推荐格在青绿底上改浅青白 #A8E6CF，推荐方向纯白压顶）
+    drawLaneGlyph(cx, y0, h, laneFlags(laneBg[i]), rec ? 0xAF39 : C_DIM);
     if (rec) drawLaneGlyph(cx, y0, h, laneFlags(laneFr[i]), C_WHITE);       // 推荐方向：白色
   }
   recIcon = false;

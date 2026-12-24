@@ -708,8 +708,10 @@ static void dnGlassLanes(float cx, float y0, float cell, float h) {
       if (festActive()) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, festPal().accent, 255);  // musicA.215 车道底板联动
       else if (vg) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, 0xFDED, 200);          // GTA: 橙金描边
       else if (nightOn) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, 0xADF8, 210); // 夜景：浅灰蓝描边
-      dnGradPill(px, py, pw, ph, 9, festActive() ? festPal().plate : (vg ? 0xE8EC : (nightOn ? 0x09E8 : 0x12CC)),
-                                   festActive() ? festPal().plate2 : (vg ? 0x8A2B : (nightOn ? 0x0146 : 0x0988)), 255);
+      // musicA.217 借鉴实拍：推荐车道逐格青绿底板（昼 #0E9F7A→#0B7A5E / 夜 #0B8566→#09664E）；
+      // 节日 plate 与 GTA 紫底保持原联动/主题语言，非推荐车道仍无底板灰箭头。
+      dnGradPill(px, py, pw, ph, 9, festActive() ? festPal().plate : (vg ? 0xE8EC : (nightOn ? 0x0C2C : 0x0CEF)),
+                                   festActive() ? festPal().plate2 : (vg ? 0x8A2B : (nightOn ? 0x0B29 : 0x0BCB)), 255);
     }
   primN = 0; recIcon = true;
   for (int i = 0; i < laneN; i++) {
@@ -782,7 +784,10 @@ static void drawDayNightGlassHud() {
     dnGlassRightBadges(402);
   } else {
     // ---- 常态 ----
-    if (festActive()) {
+    // musicA.217 读秒接管：顶部让给大徽+大数字（叠加层画），转向箭头/距离缩为右上小字，
+    // 节日顶部胶囊同步让位（挂件/车道/底部联动不变，徽语义色不随节日）。
+    const bool tlTake = tlTakeoverActive();
+    if (festActive() && !tlTake) {
       // musicA.215 顶部转向胶囊联动（对照 v2：箭头+距离整块节日底+accent 描边；
       // 旧版只有挂件+车标，胶囊/图标不变，用户实测「太简陋」）。避开双侧挂件与车道行。
       dnGlassPill(102, 56, 272, 108, 26, festPal().accent, 255);
@@ -800,22 +805,32 @@ static void drawDayNightGlassHud() {
     drawGlyphText(GA_M, ts, DN_HUD_CX, 33, ink, GA_CENTER);
     HUDT_MARK(0);
 
-    // 大距离：X 档（Bahnschrift Bold Condensed，cap 89、格宽 41），字面左 212、顶 71；影向右下 (2,4)、羽化 3
-    const int nx = 207, ny = 71;
-    int nw = gaWidth(GA_X, num);
-    if (nw > 4 * 41 + 20) nw = 4 * 41 + 20;
-    drawGlyphShadowS(GA_SM_NUM, GA_X, num, nx, ny, GA_LEFT, 2, 5, 3, 185);
-    HUDT_MARK(1);
-    // 单位：S 档（"m" x 高 22），跟在数字后 6px，基线 160（"m" 的 ink 顶在档位顶 +12）
-    const int ux = nx + nw + 6, uy = 160 - 33;
-    drawGlyphShadowS(GA_SM_UNIT, GA_S, unit, ux, uy, GA_LEFT, 1, 3, 2, 120);
-    drawGlyphText(GA_S, unit, ux, uy, sub, GA_LEFT);
-    drawGlyphText(GA_X, num, nx, ny, ink, GA_LEFT);
-    HUDT_MARK(2);
+    if (tlTake) {
+      // 转向距离缩为右上小字（小箭头+距离），不消失、复杂路口不丢信息
+      drawGlassArrowAt(navDir, ink, 384, 78, 122, 40, 3, 130);
+      const int dw = gaWidth(GA_A, num) + 3 + gaWidth(GA_F, unit);
+      drawGlyphShadowS(GA_SM_NUM, GA_A, num, 384 - dw / 2, 128, GA_LEFT, 1, 2, 2, 140);
+      drawGlyphText(GA_A, num, 384 - dw / 2, 128, ink, GA_LEFT);
+      drawGlyphText(GA_F, unit, 384 - dw / 2 + gaWidth(GA_A, num) + 3, 134, sub, GA_LEFT);
+      HUDT_MARK(1); HUDT_MARK(2); HUDT_MARK(3);
+    } else {
+      // 大距离：X 档（Bahnschrift Bold Condensed，cap 89、格宽 41），字面左 212、顶 71；影向右下 (2,4)、羽化 3
+      const int nx = 207, ny = 71;
+      int nw = gaWidth(GA_X, num);
+      if (nw > 4 * 41 + 20) nw = 4 * 41 + 20;
+      drawGlyphShadowS(GA_SM_NUM, GA_X, num, nx, ny, GA_LEFT, 2, 5, 3, 185);
+      HUDT_MARK(1);
+      // 单位：S 档（"m" x 高 22），跟在数字后 6px，基线 160（"m" 的 ink 顶在档位顶 +12）
+      const int ux = nx + nw + 6, uy = 160 - 33;
+      drawGlyphShadowS(GA_SM_UNIT, GA_S, unit, ux, uy, GA_LEFT, 1, 3, 2, 120);
+      drawGlyphText(GA_S, unit, ux, uy, sub, GA_LEFT);
+      drawGlyphText(GA_X, num, nx, ny, ink, GA_LEFT);
+      HUDT_MARK(2);
 
-    // 转向箭头：细笔画 + 大圆角肘 + V 形头，框 x117..195 / y64..161，真羽化 + 软投影
-    drawGlassArrowAt(navDir, ink, 156, 65.5f, 160.5f, 82, 4, 150);
-    HUDT_MARK(3);
+      // 转向箭头：细笔画 + 大圆角肘 + V 形头，框 x117..195 / y64..161，真羽化 + 软投影
+      drawGlassArrowAt(navDir, ink, 156, 65.5f, 160.5f, 82, 4, 150);
+      HUDT_MARK(3);
+    }
 
     dnGlassSpeedBadge(ink, sub, over, 76, 222);
     HUDT_MARK(4);

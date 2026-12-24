@@ -265,12 +265,14 @@ void dnGlassPlayer(float x, float y) {
 }
 
 // musicA.150 样式16：底部渐变遮罩（参考稿路名/底部胶囊下方的地面压到近黑）
+// musicA.217 借鉴实拍：托底提前到 y330 并改 0.7 次幂曲线，路名（中心 y364）整行落在压暗区，
+// 昼间浅底白字同样可读；底部峰值压暗 175（保留 80），中性黑不随节日换色。
 void dnGlassBottomScrim() {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
-  const int y0 = 366, y1 = LCD_HEIGHT;
+  const int y0 = 330, y1 = LCD_HEIGHT;
   for (int y = y0; y < y1; y++) {
-    const int k = 255 - (150 * (y - y0) / (y1 - y0));   // musicA.151 减轻: 225->150
+    const int k = 255 - (int)(175.0f * powf((float)(y - y0) / (y1 - y0), 0.7f));
     uint16_t *row = fb + (size_t)y * LCD_WIDTH;
     for (int x = 0; x < LCD_WIDTH; x++) {
       const uint16_t c = row[x];
