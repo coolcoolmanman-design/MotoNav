@@ -220,7 +220,7 @@ static bool w3dCmdAllowed(const uint8_t *d, size_t len) {
     "#v,", "#e", "#g", "#c", "#u", "#x,", "#y,", "#h", "#o", "#r,", "#z,",
     "#k", "#j", "#p,", "#G,", "#TP,", "#TIME,", "#W,", "#WX,", "#i,",
     "#TL,", "#TLS,", "#TLA,", "#mfc,0", "#3D,", "#P3D,", "#m,", "#n,",
-    "#w,", "#Q,", "#M1", "#M0", "#J", "#ML,", "#LY,",
+    "#w,", "#Q,", "#M1", "#M0", "#J", "#ML,", "#LY,", "#ATMO,",   // musicA.214 氛围为临时显示状态，可走 Wi-Fi
   };
   if (len > 2 && m[1] == 'O' && (isdigit((unsigned char)m[2]) || m[2] == '-')) return true;  // #O trip stats, not #OFF
   for (size_t i = 0; i < sizeof(kAllow) / sizeof(kAllow[0]); i++) {

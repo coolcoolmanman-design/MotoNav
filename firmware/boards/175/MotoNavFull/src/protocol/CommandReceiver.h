@@ -862,6 +862,14 @@ void handleText(const String &m) {
   if (m == "#o") { ghostN = 0; navDirty = true; return; }   // v4.4 不显示原路线
   if (m == "#WXRESET") { wxHave = false; wxExtra = false; wxDetail = 0; wxDirty = true; return; }
   if (m.startsWith("#WX,")) { parseWeatherExtra(m); return; }
+  if (m.startsWith("#ATMO,")) {                        // musicA.214 氛围：#ATMO,<粒子>,<密度0-100>,<挂件>
+    int p = 0, d = 50, h = 0, mk = 0;
+    sscanf(m.c_str(), "#ATMO,%d,%d,%d,%d", &p, &d, &h, &mk);
+    atmoApply((uint8_t)p, (uint8_t)d, (uint8_t)h, true, (uint8_t)mk);
+    pendingVehAck = "ATMO," + String(atmoParticle) + "," + String(atmoDensity) + "," + String(atmoHang);
+    navDirty = true;
+    return;
+  }
   if (m.startsWith("#W,")) { parseWeather(m); return; }   // v5.3 天气
   if (m.startsWith("#i,")) {                             // v5.1 来电："#i,1,号码" / "#i,0"
     bool on = m.charAt(3) == '1';

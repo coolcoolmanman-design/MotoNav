@@ -9,6 +9,7 @@ void sendPendingAck() {
     txChar->setValue((uint8_t *)"U,1", 3);
     txChar->notify();
     txChar->setValue((uint8_t *)"CAP,HID,1", 9); txChar->notify();
+    txChar->setValue((uint8_t *)"CAP,ATMO,1", 10); txChar->notify();   // musicA.214 氛围层
     txChar->setValue((uint8_t *)"CAP,LYR,1", 9); txChar->notify();
     // musicA.46：cached 须先于 CAP，避免 App 先收到 CAP 就强制整图重推
     if (bgFlashCached && bgCustomOn) {

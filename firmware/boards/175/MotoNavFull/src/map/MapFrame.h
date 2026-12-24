@@ -1,7 +1,7 @@
 #pragma once
 // 地图帧组合及帧率统计。由 MotoNav.ino 按依赖顺序包含，仅编译一次。
 // v5.8 分步计时（微秒累计，每 2 秒发一次）
-#define PROF_N 11
+#define PROF_N 12   // musicA.214：段 11 = 氛围层耗时（Q 包末字段）
 uint32_t profAcc[PROF_N];
 uint32_t profT = 0;
 static inline void profMark(int i) { uint32_t n = micros(); profAcc[i] += n - profT; profT = n; crumb((uint32_t)i); }   // musicA.143：同时记重启面包屑
@@ -248,8 +248,10 @@ void drawMapFrame() {
   // musicA.208：全样式（含样式16 昼夜通透 / 样式17 GTA通透）均开启地图电子眼与海外 OSM 交通图标
   if (!dragon) drawMapCams(cx, cy, sc, cs, sn);
   if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
-  if (isGlassStyle()) dnGlassPlayer(CX, MAP_CAR_Y);
-  else drawPlayer(CX, MAP_CAR_Y);
+  if (!atmoDrawMarker(CX, MAP_CAR_Y)) {   // musicA.214 节日车标优先（同级尺寸）
+    if (isGlassStyle()) dnGlassPlayer(CX, MAP_CAR_Y);
+    else drawPlayer(CX, MAP_CAR_Y);
+  }
   profMark(3);
   {
     int st = styleIdx();                                // v6.1 纸地图、蓝图、掌机像素不压暗边缘
@@ -262,6 +264,8 @@ void drawMapFrame() {
   // musicA.208：全样式（含样式16/17）均绘制电子眼/OSM 类型图标（清爽模式除外）
   if (!dragon && !cleanOn) drawCamIcons(cx, cy, sc, cs, sn);       // v3.8 电子眼图标（v4.9 清爽模式不画）
   profMark(5);
+  atmoDrawMapLayer();                                 // musicA.214 氛围层：地图之上、HUD 之下
+  profMark(11);
   unsigned long tMapDone = millis();                   // v2.6 统计：画地图用时
   mapMsAcc += tMapDone - t;
 

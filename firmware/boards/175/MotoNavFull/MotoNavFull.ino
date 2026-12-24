@@ -54,6 +54,7 @@
 #include "src/map/NavigationMarkers.h"
 #include "src/map/RadarEffects.h"
 #include "src/map/CrossImage.h"                 // musicA.26 路口放大图（bulk type 9），须在 MapHud/NavigationMarkers/RadarEffects 之后
+#include "src/graphics/Atmosphere.h"            // musicA.214 氛围粒子/挂件（须早于 MapFrame/CommandReceiver）
 #include "src/map/MapFrame.h"
 #include "src/pages/NavigationPage.h"
 #include "src/connectivity/Wifi3DStream.h"
@@ -92,6 +93,7 @@ void setup() {
       pr.putInt("qspi", 80);
       pr.putBool("qspi80_v144", true);
     }
+    atmoLoad(pr);                              // musicA.214 氛围状态 NVS 恢复
     screenRot = pr.getInt("rot", 0) & 3;                            // v6.2 圆屏方向
     setScreenDeg(pr.getInt("rotd", screenRot * 90), false);         // v6.4 任意角度
     autoRotateLoad();                                      // musicA.110 / FO-260 自适应旋转 NVS
