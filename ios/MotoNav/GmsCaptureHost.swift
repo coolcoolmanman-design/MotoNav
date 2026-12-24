@@ -186,9 +186,9 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         let cx = j.ax + sin(rad) * j.centerForward
         let cy = j.ay + cos(rad) * j.centerForward
         let center = CLLocationCoordinate2D(latitude: j.frame.lat(cy), longitude: j.frame.lng(cx))
-        // 0.16.2.224：反转双拍顺序——保持开楼热态先拍 withBuildings（远景挤出在上一帧后
-        // 一直加载，不再每帧关楼重挤、远景没等到就拍走），再关楼拍 plain，拍完立即重新开楼预热。
-        m.isBuildingsEnabled = true
+        // 0.16.2.227 回退 .224 反转双拍到 .223 已实测顺序：关楼先拍 plain，再开楼拍 with。
+        // 离线复现证明 plain 残留楼影 a>=0.95 时差分归零；先拍 with 再关楼无法保证 plain 干净。
+        m.isBuildingsEnabled = false
         let cam = GMSCameraPosition(
             target: center,
             zoom: j.zoom,
@@ -236,99 +236,39 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         cur.av = max(16, min(side - 16, Int(carPt.y.rounded())))
         cur.mmX = max(250, min(4000, mmX))
         cur.mmY = max(250, min(4000, mmY))
-        cur.stage = .waitBuildings
-        // 0.16.2.226：相机移动后远景挤出需沉降；旧版 0.35s 且 snapshotReady 可缩到 0.18s，
-        // 常拍到楼未挤出的 with 图。最小 0.55s，snapshotReady 只能顺延不能提前。
-        cur.earliestCapture = Date().addingTimeInterval(0.55)
+        cur.stage = .waitPlain
+        cur.earliestCapture = Date().addingTimeInterval(0.45)
         job = cur
-        scheduleCapture(jobId: cur.id, delay: 0.55)
+        scheduleCapture(jobId: cur.id, delay: 0.45)
     }
 
     // MARK: - GMSMapViewDelegate
 
     func mapViewSnapshotReady(_ mapView: GMSMapView) {
         guard let cur = job else { return }
-        if cur.stage == .waitBuildings {
-            scheduleCapture(jobId: cur.id, delay: 0.18)
-        } else if cur.stage == .waitPlain {
-            scheduleCapture(jobId: cur.id, delay: 0.12)
-        }
-    }
-
-    private func scheduleCapture(jobId: Int, delay: TimeInterval) {
-        settleWork?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.performCapture(jobId: jobId)
-        }
-        settleWork = item
-        // 0.16.2.226：不早于本阶段最小沉降时刻（关楼后 plain 里的楼消失、开楼后挤出都要时间；
-        // 旧版 snapshotReady 把 plain 缩到 0.12s，plain 仍含楼 → 与 with 差分≈0 → Google 零楼）。
-        let floor = job?.earliestCapture.timeIntervalSinceNow ?? 0
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, floor), execute: item)
-    }
-
-    private func performCapture(jobId: Int) {
-        guard var cur = job, cur.id == jobId, let m = map, pending != nil else { return }
-        guard UIApplication.shared.applicationState == .active else { cancel(); return }
-        if Date().timeIntervalSince(started) > 13.5 {
-            finish(.failure(MapProcessingError.invalid("Google M04 瓦片未就绪")))
-            return
-        }
-        let side = Self.m04Side
-        guard let pixels = snapshotPixels(of: m, width: side, height: side),
-              Self.hasRenderedMap(pixels, side: side) else {
-            scheduleCapture(jobId: jobId, delay: 0.45)
-            return
-        }
-        if cur.stage == .waitBuildings {
-            // 0.16.2.226 双拍时序修复（Google 建筑消失根因）：
-            // .224 反转顺序后 plain 只等 0.30s（snapshotReady 还可缩到 0.12s），
-            // 关楼动画/瓦片重绘未完成时 plain 仍含建筑，与 with 差分≈0 判零楼；
-            // 覆盖率重试又反复关/开楼，每次都把刚挤出的远景打掉，越重试越差，
-            // 连续 2 帧零楼后切 Apple 托底（用户看到的白楼）。修复：
-            // ① plain 最小沉降 0.55s；② 重试只重拍 with（plain 同相机复用，楼保持开着
-            // 持续挤出，不再关楼）；③ 保留楼像素最多的一张，不接受最后一张更差的。
-            if let plain = cur.plainPixels {
-                // 重试轮：直接与已拍 plain 做真掩膜验收
-                let mask = MapfcEncoder.buildingMask(plain: plain, with: pixels, w: side, h: side, shading: .google, bearing: cur.bearing)
-                let px = mask?.pixels ?? 0, top = mask?.topPixels ?? 0
-                if px > cur.bestPixels { cur.bestPixels = px; cur.withPixels = pixels }
-                let coverOK = px >= 600 && top >= 60
-                let goodEnough = px >= 600 && cur.bldRetries >= 2   // 上带稀疏可能是真地形（河/公园），不无限重试
-                if !coverOK && !goodEnough && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
-                    cur.bldRetries += 1
-                    cur.earliestCapture = Date().addingTimeInterval(0.50)
-                    job = cur
-                    scheduleCapture(jobId: jobId, delay: 0.50)   // 楼保持开着，只等挤出更全
-                    return
-                }
-                job = cur
-            } else {
-                cur.withPixels = pixels
-                cur.stage = .waitPlain
-                cur.earliestCapture = Date().addingTimeInterval(0.55)
-                job = cur
-                m.isBuildingsEnabled = false
-                scheduleCapture(jobId: jobId, delay: 0.55)
-                return
-            }
-        } else {
-            guard cur.stage == .waitPlain, let withB = cur.withPixels else { return }
+        if cur.stage == .waitPlain {
             cur.plainPixels = pixels
-            let checkMask = MapfcEncoder.buildingMask(plain: pixels, with: withB, w: side, h: side, shading: .google, bearing: cur.bearing)
-            cur.bestPixels = checkMask?.pixels ?? 0
-            let coverOK = (checkMask?.pixels ?? 0) >= 600 && (checkMask?.topPixels ?? 0) >= 60
-            if !coverOK && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
-                cur.bldRetries += 1
-                cur.stage = .waitBuildings
-                cur.earliestCapture = Date().addingTimeInterval(0.65)
-                job = cur
-                m.isBuildingsEnabled = true   // 重新开楼后只重拍 with，plain 复用（见上）
-                scheduleCapture(jobId: jobId, delay: 0.65)
-                return
-            }
+            cur.stage = .waitBuildings
+            cur.earliestCapture = Date().addingTimeInterval(0.65)
             job = cur
+            m.isBuildingsEnabled = true
+            scheduleCapture(jobId: jobId, delay: 0.65)
+            return
         }
+        guard cur.stage == .waitBuildings, let plain = cur.plainPixels else { return }
+        let mask = MapfcEncoder.buildingMask(plain: plain, with: pixels, w: side, h: side, shading: .google, bearing: cur.bearing)
+        let px = mask?.pixels ?? 0, top = mask?.topPixels ?? 0
+        if px > cur.bestPixels { cur.bestPixels = px; cur.withPixels = pixels }
+        let coverOK = px >= 600 && top >= 60
+        let goodEnough = px >= 600 && cur.bldRetries >= 2
+        if !coverOK && !goodEnough && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
+            cur.bldRetries += 1
+            cur.earliestCapture = Date().addingTimeInterval(0.50)
+            job = cur
+            scheduleCapture(jobId: jobId, delay: 0.50)
+            return
+        }
+        job = cur
         guard let plain = cur.plainPixels, let withB = cur.withPixels else { return }
         m.isBuildingsEnabled = true   // 立即重新开楼，为下一帧远景挤出预热
         let shot = AmapCaptureHost.M04Shot(

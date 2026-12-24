@@ -1019,7 +1019,8 @@ final class MapFeeder: ObservableObject {
     private var mfcBgLastIdx = -1
     private var mfcBgFallbackSent = false
     private var mfcBgMissCount = 0   // 0.16.2.224：后台连续未命中计数，满 3 次才发 #mfc,0，瞬时未命中不清好帧
-    private var mfcZeroBldStreak = 0 // 0.16.2.224：海外连续零楼帧计数（质量兜底防抖）
+    private var mfcZeroBldStreak = 0 // .227：仅 Google 连续零楼计数（Apple 不计、进冷却清零）
+    private var mfcLastGoodAt = Date.distantPast
 
     private func cacheMfcFrame(frameId: Int, x: Double, y: Double, bearing: Double, data: Data, mmX: Int = 1000) {
         if mfcCache.count >= 120 { mfcCache.removeFirst() }
@@ -1179,7 +1180,7 @@ final class MapFeeder: ObservableObject {
             return
         }
         GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                        targetMpp: 1.00, centerForward: 140.0) { [weak self] res in
+                                        targetMpp: 0.90, centerForward: 120.0) { [weak self] res in
             switch res {
             case .success:
                 self?.googleM04CooldownUntil = .distantPast
@@ -1277,26 +1278,32 @@ final class MapFeeder: ObservableObject {
                             MapPipelineTrace.event("mfc-failed", ["reason": "encode"])
                             return
                         }
-                        // 0.16.2.224 质量兜底：海外零楼帧不当成功——不入缓存（防毒化后台回放）；
-                        // Google 连续 2 帧零楼进 60s 冷却改走 Apple（Key 无效/瓦片无楼等静默失败场景）；
-                        // Apple 零楼明确报状态。帧本身仍下发保底图不断（真无建筑路段不黑屏）。
+                        // .227 原因码：区分没拍到/分类杀掉/验收丢弃/切源。bldCount=0 且像素=0 为
+                        // NO_BLD（差分无楼）；有像素但栋数少为 CLS_KILL；Google 冷却中走 Apple 为 SRC_SWITCH。
+                        let reason = !isOverseas ? "OK" : (encoded.bldPixels == 0 ? "NO_BLD" : (encoded.bldCount == 0 ? "CLS_KILL" : (baseKind == .apple && Settings.shared.overseasProvider == .google ? "SRC_SWITCH" : "OK")))
                         if isOverseas && encoded.bldCount == 0 {
-                            self.mfcZeroBldStreak += 1
-                            if baseKind == .googleSemantic && self.mfcZeroBldStreak >= 2 {
-                                self.googleM04CooldownUntil = Date().addingTimeInterval(60)
-                                MapPipelineTrace.event("mfc-google-zero-bld-fallback-apple", ["streak": self.mfcZeroBldStreak])
+                            if baseKind == .googleSemantic {
+                                self.mfcZeroBldStreak += 1
+                                if self.mfcZeroBldStreak >= 2 {
+                                    self.googleM04CooldownUntil = Date().addingTimeInterval(60)
+                                    self.mfcZeroBldStreak = 0
+                                    MapPipelineTrace.event("mfc-google-zero-bld-fallback-apple", ["reason": reason])
+                                }
                             }
                         } else {
                             self.mfcZeroBldStreak = 0
+                            self.mfcLastGoodAt = Date()
                             self.cacheMfcFrame(frameId: f.id, x: axLead, y: ayLead, bearing: shot.bearing, data: encoded.data, mmX: shot.mmX)
+                        }
+                        self.status = "M04 \(detail)：楼 \(encoded.bldCount) 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 原因:\(reason)"
+                        MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": encoded.data.count, "blds": encoded.bldCount, "bldPx": encoded.bldPixels, "topPx": encoded.topPixels, "reason": reason, "src": srcLabel])
+                        // 零楼帧不覆盖已有好帧（首帧无好帧时仍下发保底图）
+                        if isOverseas && encoded.bldCount == 0 && self.mfcBytes != nil && Date().timeIntervalSince(self.mfcLastGoodAt) < 90 {
+                            return
                         }
                         self.mfcBytes = encoded.data
                         self.mfcId = (self.mfcId + 1) & 0xFF
                         self.mfcAcked = false
-                        self.status = encoded.bldCount == 0 && isOverseas
-                            ? "⚠️ M04 帧 #\(self.mfcId)：\(detail) 未抠到建筑（连续 \(self.mfcZeroBldStreak) 帧）"
-                            : "M04 3D 帧 #\(self.mfcId)：\(encoded.data.count / 1024) KB，楼 \(encoded.bldCount) 栋，\(encoded.ncol) 色，\(detail)"
-                        MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": encoded.data.count, "blds": encoded.bldCount, "ncol": encoded.ncol, "src": srcLabel, "mmX": shot.mmX, "au": shot.au, "av": shot.av])
                         self.sendMapfc()
                     }
                 }

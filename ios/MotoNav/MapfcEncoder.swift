@@ -87,13 +87,14 @@ enum MapfcEncoder {
         let minPx: Int
         let minSide: Int
         let bevelPx: Int   // 0.16.2.226：倒角补墙深度（px），按源 m/px 折算同一物理墙高
+        var bevelUpgrade: Bool = false  // .227 Apple：补墙可升级已捕获的浅墙
         static let amap = Shading(roofTol: 0.04, sideFull: 0.15, bevel: false, directional: false, hard: 6, minPx: 12, minSide: 3, bevelPx: 0)
         static let google = Shading(roofTol: 0.02, sideFull: 0.08, bevel: true, directional: true, hard: 4, minPx: 6, minSide: 2, bevelPx: 3)
         // 0.16.2.226 Apple 白楼根因：realistic 屋顶/墙面同为近白、亮度差极小，
         // 绝大多数楼像素落 roof 类（浅青屋顶色）+ 倒角仅 2~3px（Apple 0.70m/px
         // 只折 1.4~2.1m 墙），整栋读成一片白。阈值再压（0.008/0.045）让微弱
         // 墙面明暗进 side 类，倒角加深到 6px（≈4.2m）保证前/右侧墙三阶齐全。
-        static let apple = Shading(roofTol: 0.008, sideFull: 0.045, bevel: true, directional: true, hard: 3, minPx: 6, minSide: 2, bevelPx: 6)
+        static let apple = Shading(roofTol: 0.008, sideFull: 0.030, bevel: true, directional: true, hard: 3, minPx: 6, minSide: 2, bevelPx: 6, bevelUpgrade: true)  // .227 离线变体C：side42.7% lit23.8/mid13.8/dark5.1
     }
 
     private static func lum(_ c: UInt32) -> Int {
@@ -210,23 +211,23 @@ enum MapfcEncoder {
                 let row = y * w
                 for x in 0..<w {
                     let p = row + x
-                    guard alpha[p] == 255, dark[p] == 0 else { continue }
+                    guard alpha[p] == 255, dark[p] == 0 || shading.bevelUpgrade else { continue }
                     // 到楼块底边的距离（向下 bp+1 内找非楼像素）
                     var belowDist = bp + 1
                     for d in 1...(bp + 1) {
                         if y + d >= h || alpha[p + d * w] == 0 { belowDist = d; break }
                     }
                     if belowDist <= 2 {
-                        dark[p] = 220   // 前侧阴影墙（sideDark）
+                        dark[p] = max(dark[p], shading.bevelUpgrade ? 240 : 220)   // 前侧阴影墙（sideDark）
                     } else if belowDist <= bp {
-                        dark[p] = 155   // 过渡侧墙（sideMid）
+                        dark[p] = max(dark[p], shading.bevelUpgrade ? 180 : 155)   // 过渡侧墙（sideMid）
                     } else {
                         var rightDist = bp + 1
                         for d in 1...(bp + 1) {
                             if x + d >= w || alpha[p + d] == 0 { rightDist = d; break }
                         }
                         if rightDist <= max(2, bp - 2) {
-                            dark[p] = 105 // 右侧受光墙（sideLit）
+                            dark[p] = max(dark[p], 105) // 右侧受光墙（sideLit）
                         }
                     }
                 }
@@ -389,7 +390,7 @@ enum MapfcEncoder {
 
     static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta,
                           hardThreshold: Int? = nil,
-                          baseKind: BaseKind = .amap) -> (data: Data, bldCount: Int, ncol: Int)? {
+                          baseKind: BaseKind = .amap) -> (data: Data, bldCount: Int, ncol: Int, bldPixels: Int, topPixels: Int)? {
         guard w > 0, h > 0, w <= 640, h <= 640, w * h <= 640 * 512 else { return nil }
         let n = w * h
         guard plain.count == n, withBuildings.count == n else { return nil }
@@ -493,7 +494,7 @@ enum MapfcEncoder {
         u16(mt.table.count); u16(0)
         for entry in mt.table { u16(Int(entry)) }
         out.append(z)
-        return (out, mask?.count ?? 0, mt.table.count)
+        return (out, mask?.count ?? 0, mt.table.count, mask?.pixels ?? 0, mask?.topPixels ?? 0)
     }
 
     /// 16×16 分块 8bit 布局（同 S3-Gate FullColor.pack8 / 固件 mapfc_tile_off）
