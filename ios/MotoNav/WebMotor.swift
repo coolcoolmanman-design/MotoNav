@@ -265,6 +265,9 @@ final class WebMotorSession: ObservableObject {
         // 轨迹 Tab：模拟导航不写入行程（含网页非机动车/摩托车模拟）
         RideRecorder.shared.setRecordingEnabled(!simulate)
         if simulate {
+            // 0.16.2.224：模拟导航也开后台定位保活，切后台 Timer/onLocation 继续跑、
+            // M04 缓存回放不断（旧版模拟切后台进程挂起、建筑约 25s 后消失）；stop 已有 setPrecise(false) 对应。
+            LocationService.shared.setPrecise(true)
             let generation = token
             timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 guard let self = self, self.running, self.token == generation else { return }

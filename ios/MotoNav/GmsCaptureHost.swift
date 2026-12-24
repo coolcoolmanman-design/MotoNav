@@ -17,7 +17,10 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     /// au/av 与 mmX/mmY 均由 calibrate() 按 projection 实测投影点重算（非 20° 写死标定），
     /// 帧头 tilt 取 shot.pitch 随帧下发，故锚点/比例随倾角自适应；24° 梯形收缩远小于
     /// .206 记录的 32° 露底情形，但圆屏左右上边缘覆盖仍需实机验证（见 .223 发布稿）。
-    static let m04Tilt: Double = 24.0
+    // 0.16.2.224：24°→20°。实测 24° 上半屏道路放射状拉伸：手机倾斜截图被固件当线性纹理
+    // 再做一次透视 warp，双重透视在远端非均匀放大；回落到与国内（18°）接近的 20°
+    // 同时减轻拉伸与梯形收缩（横向覆盖变宽），墙面投影靠倒角补墙/方向光照补偿。
+    static let m04Tilt: Double = 20.0
     private static var cachedZoom: Float = 17.2
 
     private struct Job {
@@ -35,6 +38,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         var mmX: Int
         var mmY: Int
         var plainPixels: [UInt32]?
+        var withPixels: [UInt32]?
         var bldRetries: Int
         var stage: Stage
     }
@@ -158,7 +162,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
                 zoom: Self.cachedZoom, calibTries: 0,
                 au: side / 2, av: 307,
                 mmX: Int((targetMpp * 1000).rounded()), mmY: Int((targetMpp * 1000).rounded()),
-                plainPixels: nil, bldRetries: 0, stage: .calibrating
+                plainPixels: nil, withPixels: nil, bldRetries: 0, stage: .calibrating
             )
             pending = completion
             job = j
@@ -180,7 +184,9 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         let cx = j.ax + sin(rad) * j.centerForward
         let cy = j.ay + cos(rad) * j.centerForward
         let center = CLLocationCoordinate2D(latitude: j.frame.lat(cy), longitude: j.frame.lng(cx))
-        m.isBuildingsEnabled = false
+        // 0.16.2.224：反转双拍顺序——保持开楼热态先拍 withBuildings（远景挤出在上一帧后
+        // 一直加载，不再每帧关楼重挤、远景没等到就拍走），再关楼拍 plain，拍完立即重新开楼预热。
+        m.isBuildingsEnabled = true
         let cam = GMSCameraPosition(
             target: center,
             zoom: j.zoom,
@@ -228,19 +234,19 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         cur.av = max(16, min(side - 16, Int(carPt.y.rounded())))
         cur.mmX = max(250, min(4000, mmX))
         cur.mmY = max(250, min(4000, mmY))
-        cur.stage = .waitPlain
+        cur.stage = .waitBuildings
         job = cur
-        scheduleCapture(jobId: cur.id, delay: 0.45)
+        scheduleCapture(jobId: cur.id, delay: 0.35)
     }
 
     // MARK: - GMSMapViewDelegate
 
     func mapViewSnapshotReady(_ mapView: GMSMapView) {
         guard let cur = job else { return }
-        if cur.stage == .waitPlain {
-            scheduleCapture(jobId: cur.id, delay: 0.12)
-        } else if cur.stage == .waitBuildings {
+        if cur.stage == .waitBuildings {
             scheduleCapture(jobId: cur.id, delay: 0.18)
+        } else if cur.stage == .waitPlain {
+            scheduleCapture(jobId: cur.id, delay: 0.12)
         }
     }
 
@@ -266,26 +272,34 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
             scheduleCapture(jobId: jobId, delay: 0.45)
             return
         }
-        if cur.stage == .waitPlain {
-            cur.plainPixels = pixels
-            cur.bldRetries = 0
+        if cur.stage == .waitBuildings {
+            // 覆盖率验收（0.16.2.224）：旧版只查「有任意一栋楼」，近景先到就整帧接受，
+            // 系统性拍到下半有楼、上半没楼。现在要求总楼像素与上带（远景）像素达标，
+            // 不达标每 0.35s 重拍 withBuildings（楼保持开着持续挤出），最多 3 次。
+            // plain 未拍时用「与上一帧 with 图差分」不可行，改用亮度纹理近似不可靠，
+            // 故先存 with 图、拍 plain 后在 waitPlain 阶段做真掩膜验收，不达标整轮重来。
+            cur.withPixels = pixels
+            cur.stage = .waitPlain
+            job = cur
+            m.isBuildingsEnabled = false
+            scheduleCapture(jobId: jobId, delay: 0.30)
+            return
+        }
+        guard cur.stage == .waitPlain, let withB = cur.withPixels else { return }
+        let plain = pixels
+        let checkMask = MapfcEncoder.buildingMask(plain: plain, with: withB, w: side, h: side, shading: .google, bearing: cur.bearing)
+        let coverOK = (checkMask?.pixels ?? 0) >= 600 && (checkMask?.topPixels ?? 0) >= 60
+        if !coverOK && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
+            cur.bldRetries += 1
             cur.stage = .waitBuildings
             job = cur
             m.isBuildingsEnabled = true
-            scheduleCapture(jobId: jobId, delay: 0.55)
-            return
-        }
-        guard cur.stage == .waitBuildings, let plain = cur.plainPixels else { return }
-        // 等待 Google Metal 3D 建筑真正绘制完成（isBuildingsEnabled 切换后有时需 0.6~1.4s 才完成挤出）
-        let checkMask = MapfcEncoder.buildingMask(plain: plain, with: pixels, w: side, h: side, hardThreshold: 5, shading: .google, bearing: cur.bearing)
-        if (checkMask?.count ?? 0) == 0 && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
-            cur.bldRetries += 1
-            job = cur
             scheduleCapture(jobId: jobId, delay: 0.45)
             return
         }
+        m.isBuildingsEnabled = true   // 立即重新开楼，为下一帧远景挤出预热
         let shot = AmapCaptureHost.M04Shot(
-            plain: plain, withBuildings: pixels,
+            plain: plain, withBuildings: withB,
             width: side, height: side,
             au: cur.au, av: cur.av, mmX: cur.mmX, mmY: cur.mmY,
             bearing: cur.bearing, pitch: Self.m04Tilt, zoom: Double(cur.zoom)

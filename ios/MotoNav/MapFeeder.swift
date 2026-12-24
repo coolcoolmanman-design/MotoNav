@@ -247,7 +247,9 @@ final class MapFeeder: ObservableObject {
             // 0.16.2.200：国内/海外样式 16/17/18 切后台优先继续发沿线预缓存的 M04 3D 帧；无缓存覆盖时再发 #mfc,0 瞬切 2D 兜底
             if Self.THEME_M04.contains(Settings.shared.theme), let f = frame, let p = pose {
                 if !trySendCachedMfc(frameId: f.id, x: p.x, y: p.y, force: true) {
-                    BleLink.shared.send("#mfc,0")
+                    // 0.16.2.224：单次未命中（BLE 未就绪/pose 瞬时为空）不立刻 #mfc,0 清掉固件好帧，
+                    // 保留现有帧靠固件新鲜度门闸（musicA.213 起 90s）过渡；从未发过帧才立即退 2D。
+                    if mfcBytes == nil { BleLink.shared.send("#mfc,0") }
                     if !Settings.shared.overseasNav, lockscreenHttpFallback, !fetching {
                         lastFetchFail = .distantPast
                         fetchChunk(f, p.x, p.y)
@@ -358,7 +360,7 @@ final class MapFeeder: ObservableObject {
                     guard let self else { return true }
                     if self.fetching || self.mfcBusy { return true }
                     // 0.16.2.198：国内样式 16/17/18 前台优先保证 M04 3D 帧发出并确认，避免与 RouteOfflineMaps 争抢同一个 AmapCaptureHost 导致双方互相打断
-                    if !Settings.shared.overseasNav && Self.THEME_M04.contains(Settings.shared.theme) {
+                    if Self.THEME_M04.contains(Settings.shared.theme) {   // 0.16.2.224：海外同等让路，沿线 2D 取图不再与 M04 抢 BLE/CPU 饿死预缓存
                         if !self.mfcAcked || Date().timeIntervalSince(self.mfcLastTry) < 6.0 { return true }
                     }
                     return false
@@ -449,9 +451,12 @@ final class MapFeeder: ObservableObject {
                     if ghostCoords != nil && ghostBytes == nil { encodeGhost() }
                     checkResend()
                     return
-                } else if !mfcBgFallbackSent {
-                    mfcBgFallbackSent = true
-                    BleLink.shared.send("#mfc,0")
+                } else {
+                    mfcBgMissCount += 1
+                    if mfcBgMissCount >= 3 && !mfcBgFallbackSent {
+                        mfcBgFallbackSent = true
+                        BleLink.shared.send("#mfc,0")
+                    }
                 }
             }
         }
@@ -1004,6 +1009,8 @@ final class MapFeeder: ObservableObject {
     private var mfcBgSentAt = Date.distantPast
     private var mfcBgLastIdx = -1
     private var mfcBgFallbackSent = false
+    private var mfcBgMissCount = 0   // 0.16.2.224：后台连续未命中计数，满 3 次才发 #mfc,0，瞬时未命中不清好帧
+    private var mfcZeroBldStreak = 0 // 0.16.2.224：海外连续零楼帧计数（质量兜底防抖）
 
     private func cacheMfcFrame(frameId: Int, x: Double, y: Double, bearing: Double, data: Data) {
         if mfcCache.count >= 90 { mfcCache.removeFirst() }
@@ -1026,6 +1033,7 @@ final class MapFeeder: ObservableObject {
         }
         guard bestIdx >= 0 else { return false }
         mfcBgFallbackSent = false
+        mfcBgMissCount = 0
         if !force && bestIdx == mfcBgLastIdx && Date().timeIntervalSince(mfcBgSentAt) < 12.0 {
             return true
         }
@@ -1049,6 +1057,9 @@ final class MapFeeder: ObservableObject {
         guard preparedCoords.count >= 2 else { return }
         guard Date().timeIntervalSince(mfcWarmLastAt) >= 2.2 else { return }
         guard Date().timeIntervalSince(mfcLastTry) >= 1.2 else { return }
+        // 0.16.2.224：前景优先——车已移动 ≥12m（前景帧即将到期）时海外预缓存让行，
+        // 不再占用同一 GMS 宿主把前景周期拉长；静止/缓行时照常填前方缓存供后台。
+        if Settings.shared.overseasNav, let a = mfcAnchor, hypot(x - a.x, y - a.y) >= 12 { return }
         if !Settings.shared.overseasNav && Settings.shared.amapKeyInUse.isEmpty { return }
 
         // 找离当前车位最近的路线点，沿前方每隔 260m 选一个尚未预缓存的锚点（最多预拍前方 ~4km）
@@ -1105,13 +1116,13 @@ final class MapFeeder: ObservableObject {
                     let encoded = MapfcEncoder.encodeM04(
                         plain: shot.plain, withBuildings: shot.withBuildings,
                         w: shot.width, h: shot.height, meta: meta,
-                        hardThreshold: MapfcEncoder.bldHard,
                         baseKind: baseKind
                     )
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         self.mfcBusy = false
-                        if let encoded {
+                        // 0.16.2.224：零楼帧不入缓存，避免后台回放无楼帧冒充 3D
+                        if let encoded, encoded.bldCount > 0 {
                             self.cacheMfcFrame(frameId: f.id, x: ax, y: ay, bearing: shot.bearing, data: encoded.data)
                             self.offlineStatus = "沿线 3D 预缓存：已备好 \(self.mfcCache.count) 帧（锁屏/后台可继续显示 3D）"
                         }
@@ -1139,16 +1150,19 @@ final class MapFeeder: ObservableObject {
     private func captureOverseasM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
                                     completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>, MapfcEncoder.BaseKind) -> Void) {
         precondition(Thread.isMainThread)
-        let useGoogle = !Settings.shared.googleKeyInUse.isEmpty && Date() >= googleM04CooldownUntil
+        // 0.16.2.224：手动选 Apple 必须真走 Apple M04（旧版 overseasProvider 从未被 M04 路径读取，
+        // 有 Key 时永远 Google，用户测不到 Apple 托底）。选 Google 时维持 Key/冷却选源。
+        let useGoogle = Settings.shared.overseasProvider == .google
+            && !Settings.shared.googleKeyInUse.isEmpty && Date() >= googleM04CooldownUntil
         if !useGoogle {
             OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                      targetMpp: 0.90, centerForward: 120.0) { res in
+                                      targetMpp: 1.00, centerForward: 160.0) { res in
                 completion(res, .apple)
             }
             return
         }
         GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                        targetMpp: 0.90, centerForward: 120.0) { [weak self] res in
+                                        targetMpp: 1.00, centerForward: 160.0) { [weak self] res in
             switch res {
             case .success:
                 self?.googleM04CooldownUntil = .distantPast
@@ -1163,10 +1177,10 @@ final class MapFeeder: ObservableObject {
                     completion(res, .googleSemantic)
                     return
                 }
-                self?.googleM04CooldownUntil = Date().addingTimeInterval(120)
+                self?.googleM04CooldownUntil = Date().addingTimeInterval(60)   // 0.16.2.224：冷却 120→60s
                 MapPipelineTrace.event("mfc-google-fallback-apple", ["reason": err.localizedDescription])
                 OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                          targetMpp: 0.90, centerForward: 120.0) { appleRes in
+                                          targetMpp: 1.00, centerForward: 160.0) { appleRes in
                     completion(appleRes, .apple)
                 }
             }
@@ -1185,12 +1199,13 @@ final class MapFeeder: ObservableObject {
         guard UIApplication.shared.applicationState == .active else { return "后台不取图" }
         if mfcBusy { return "正在取图" }
         // 0.16.2.173：上一帧 type 14 仍在蓝牙发送队列中时禁止发新帧，防止 bulkQ.replace 把在途帧掐断导致高速永远收不到新帧
-        if !force, BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) { return "上一帧正在蓝牙传输" }
+        // 0.16.2.224：海外允许 BLE 发送期间取下一帧（bulkQ latest-wins），流水线化省 0.15~0.3s/帧；国内保留 .173 防掐断门闸
+        if !force, !Settings.shared.overseasNav, BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) { return "上一帧正在蓝牙传输" }
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
         if Date().timeIntervalSince(mfcLastTry) > 6 { return nil }   // 0.16.2.179：每 6s 保活刷新，与固件 25s 门闸对齐消除空窗
         let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
-        let moveThreshold = isGlass ? 25.0 : Self.mfcMoveM
+        let moveThreshold = isGlass ? (Settings.shared.overseasNav ? 15.0 : 25.0) : Self.mfcMoveM   // 0.16.2.224：海外位移门闸 25→15m 提刷新
         if let a = mfcAnchor, hypot(x - a.x, y - a.y) < moveThreshold,
            !mfcBearing.isNaN, abs(bearing - mfcBearing) < Self.mfcTurnDeg { return "位移/转向不足" }
         return nil
@@ -1233,7 +1248,6 @@ final class MapFeeder: ObservableObject {
                     let encoded = MapfcEncoder.encodeM04(
                         plain: shot.plain, withBuildings: shot.withBuildings,
                         w: shot.width, h: shot.height, meta: meta,
-                        hardThreshold: MapfcEncoder.bldHard,
                         baseKind: baseKind
                     )
                     let srcLabel = baseKind == .apple ? "Apple源" : (baseKind == .googleSemantic ? "Google源" : "高德源")
@@ -1246,12 +1260,26 @@ final class MapFeeder: ObservableObject {
                             MapPipelineTrace.event("mfc-failed", ["reason": "encode"])
                             return
                         }
-                        self.cacheMfcFrame(frameId: f.id, x: axLead, y: ayLead, bearing: shot.bearing, data: encoded.data)
+                        // 0.16.2.224 质量兜底：海外零楼帧不当成功——不入缓存（防毒化后台回放）；
+                        // Google 连续 2 帧零楼进 60s 冷却改走 Apple（Key 无效/瓦片无楼等静默失败场景）；
+                        // Apple 零楼明确报状态。帧本身仍下发保底图不断（真无建筑路段不黑屏）。
+                        if isOverseas && encoded.bldCount == 0 {
+                            self.mfcZeroBldStreak += 1
+                            if baseKind == .googleSemantic && self.mfcZeroBldStreak >= 2 {
+                                self.googleM04CooldownUntil = Date().addingTimeInterval(60)
+                                MapPipelineTrace.event("mfc-google-zero-bld-fallback-apple", ["streak": self.mfcZeroBldStreak])
+                            }
+                        } else {
+                            self.mfcZeroBldStreak = 0
+                            self.cacheMfcFrame(frameId: f.id, x: axLead, y: ayLead, bearing: shot.bearing, data: encoded.data)
+                        }
                         self.mfcBytes = encoded.data
                         self.mfcId = (self.mfcId + 1) & 0xFF
                         self.mfcAcked = false
-                        self.status = "M04 3D 帧 #\(self.mfcId)：\(encoded.data.count / 1024) KB，楼 \(encoded.bldCount) 栋，\(encoded.ncol) 色，\(detail)"
-                        MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": encoded.data.count, "blds": encoded.bldCount, "ncol": encoded.ncol])
+                        self.status = encoded.bldCount == 0 && isOverseas
+                            ? "⚠️ M04 帧 #\(self.mfcId)：\(detail) 未抠到建筑（连续 \(self.mfcZeroBldStreak) 帧）"
+                            : "M04 3D 帧 #\(self.mfcId)：\(encoded.data.count / 1024) KB，楼 \(encoded.bldCount) 栋，\(encoded.ncol) 色，\(detail)"
+                        MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": encoded.data.count, "blds": encoded.bldCount, "ncol": encoded.ncol, "src": srcLabel, "mmX": shot.mmX, "au": shot.au, "av": shot.av])
                         self.sendMapfc()
                     }
                 }

@@ -53,6 +53,13 @@ enum MapfcEncoder {
         let dark: [UInt8]
         let count: Int
         let pixels: Int
+        /// 0.16.2.224：上三分之一带（远景）的楼像素数，覆盖率验收用。
+        var topPixels: Int {
+            let rows = h / 3
+            var c = 0
+            for i in 0..<(rows * w) where alpha[i] == 255 { c += 1 }
+            return c
+        }
     }
 
     static let bldHard = 6
@@ -73,9 +80,15 @@ enum MapfcEncoder {
         let sideFull: Float
         let bevel: Bool
         let directional: Bool
-        static let amap = Shading(roofTol: 0.04, sideFull: 0.15, bevel: false, directional: false)
-        static let google = Shading(roofTol: 0.02, sideFull: 0.08, bevel: true, directional: true)
-        static let apple = Shading(roofTol: 0.015, sideFull: 0.065, bevel: true, directional: true)
+        // 0.16.2.224：掩膜准入按源分开。海外屋顶与地面色差小、远景单栋像素少，
+        // 高德标定（差≥6、块≥12px、边≥3px）会把远景小楼整栋丢弃（上半屏无楼主因之一）；
+        // Google 放宽到 4/6/2，Apple 浅灰屋顶更柔用 3/6/2（与预检统一，修终检整片过滤）。
+        let hard: Int
+        let minPx: Int
+        let minSide: Int
+        static let amap = Shading(roofTol: 0.04, sideFull: 0.15, bevel: false, directional: false, hard: 6, minPx: 12, minSide: 3)
+        static let google = Shading(roofTol: 0.02, sideFull: 0.08, bevel: true, directional: true, hard: 4, minPx: 6, minSide: 2)
+        static let apple = Shading(roofTol: 0.015, sideFull: 0.065, bevel: true, directional: true, hard: 3, minPx: 6, minSide: 2)
     }
 
     private static func lum(_ c: UInt32) -> Int {
@@ -95,12 +108,12 @@ enum MapfcEncoder {
 
     /// bearing 为截图相机朝向（度，画面上方 = 前进方向），仅 directional 参数集（海外两源）使用。
     static func buildingMask(plain: [UInt32], with: [UInt32], w: Int, h: Int,
-                             hardThreshold: Int = bldHard,
+                             hardThreshold: Int? = nil,
                              shading: Shading = .amap,
                              bearing: Double = 0) -> BuildingMask? {
         let n = w * h
         guard plain.count == n, with.count == n else { return nil }
-        let hardTh = max(2, hardThreshold)
+        let hardTh = max(2, hardThreshold ?? shading.hard)
         let roofTol = shading.roofTol
         let sideFull = shading.sideFull
         var d = [Int](repeating: 0, count: n)
@@ -111,7 +124,15 @@ enum MapfcEncoder {
             d[i] = v
             if v >= hardTh { hard[i] = true; hardCount += 1 }
         }
-        if Double(hardCount) > Double(n) * bldMaxShare { return nil }
+        if Double(hardCount) > Double(n) * bldMaxShare {
+            // 0.16.2.224：差分超载（Apple realistic vs flat 的地形/标签全图差异等）不再直接判 nil
+            // （nil 会让建筑与地面同色、整帧无楼），自适应抬高阈值重算，上限 12。
+            if hardTh < 12 {
+                return buildingMask(plain: plain, with: with, w: w, h: h,
+                                    hardThreshold: hardTh + 3, shading: shading, bearing: bearing)
+            }
+            return nil
+        }
 
         var alpha = [UInt8](repeating: 0, count: n)
         var dark = [UInt8](repeating: 0, count: n)
@@ -142,7 +163,7 @@ enum MapfcEncoder {
                 if y + 1 < h && hard[p + w] && !seen[p + w] { seen[p + w] = true; q[tail] = p + w; tail += 1 }
             }
             let bw = x1 - x0 + 1, bh = y1 - y0 + 1
-            if tail < bldMinPx || bw < bldMinSide || bh < bldMinSide || tail * bldMinFill < bw * bh { continue }
+            if tail < shading.minPx || bw < shading.minSide || bh < shading.minSide || tail * bldMinFill < bw * bh { continue }
             var ls = [Int](repeating: 0, count: tail)
             for k in 0..<tail { ls[k] = lum(with[q[k]]) }
             ls.sort()
@@ -357,7 +378,7 @@ enum MapfcEncoder {
     }
 
     static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta,
-                          hardThreshold: Int = bldHard,
+                          hardThreshold: Int? = nil,
                           baseKind: BaseKind = .amap) -> (data: Data, bldCount: Int, ncol: Int)? {
         guard w > 0, h > 0, w <= 640, h <= 640, w * h <= 640 * 512 else { return nil }
         let n = w * h
