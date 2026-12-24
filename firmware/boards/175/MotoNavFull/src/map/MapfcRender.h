@@ -102,7 +102,10 @@ static bool mfcUsableAt(float cx, float cy) {
   if (!mfcCur.have || !isMapfcStyle()) return false;
   unsigned long age = millis() - mfcAt;
   if (age > 90000UL) return false;
-  if (rasterValid && age > 25000UL) return false;
+  // musicA.213：去掉「2D 底图有效时 25s 过期」的严门闸——切后台手机挂起/回放中断时，
+  // 海外 HTTP 2D 底图一直新鲜反而把建筑顶掉（约 25s 后消失）。统一 90s；
+  // 车开出帧范围仍由下方 cu/cv 检查拦截，过期帧不会与真实位置脱节显示。
+  (void)rasterValid;
   mapfc_xf_t xf;
   mapfc_xform(&mfcCur.h, cx, cy, 0, &xf);
   if (xf.cu < -16.0f || xf.cu >= (float)mfcCur.h.w + 16.0f ||
