@@ -142,7 +142,7 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
       col[2] = 0x63C694;
       col[3] = 0x319AD6;
       roof   = overseas ? 0x74D2E8 : 0x9BE5F8;   // musicA.215：海外屋顶再压深一档（Apple 近白墙全落 roof 类时不再读成白）
-      side   = overseas ? 0x1F6E96 : 0x1A6884;
+      side   = overseas ? 0x14506E : 0x1A6884;
       route  = 0xFFDA6B;
       edge   = 0xAD0031;
       passed = 0x94969C;
