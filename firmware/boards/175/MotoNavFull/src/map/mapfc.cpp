@@ -378,10 +378,12 @@ void mapfc_cls_pal(const uint32_t col[4], uint32_t route, uint32_t edge, uint32_
     out[MAPFC_C_GREEN] = col[2] & 0xFFFFFF;
     out[MAPFC_C_WATER] = col[3] & 0xFFFFFF;
     out[MAPFC_C_ROOF] = out[MAPFC_C_ROOF_SP] = roof;
-    out[MAPFC_C_SIDE_LIT] = mapfc_mix(g, side, 128);
-    out[MAPFC_C_SIDE_MID] = mapfc_mix(g, side, 192);
+    // musicA.212 A2：侧墙三阶以屋顶为锚（旧版以地面为锚，海外暖灰墙混完与地面同明度、墙面隐形；
+    // 夜版地面近黑还会把 lit 压得比 dark 还暗、层次倒置）。lit=mix(roof,side,45%)、mid=75%、edge=mix(ground,side,60%)。
+    out[MAPFC_C_SIDE_LIT] = mapfc_mix(roof, side, 115);
+    out[MAPFC_C_SIDE_MID] = mapfc_mix(roof, side, 192);
     out[MAPFC_C_SIDE_DARK] = side;
-    out[MAPFC_C_BLD_EDGE] = mapfc_mix(g, side, 96);
+    out[MAPFC_C_BLD_EDGE] = mapfc_mix(g, side, 154);
     out[MAPFC_C_ROUTE] = route & 0xFFFFFF;
     out[MAPFC_C_ROUTE_EDGE] = edge & 0xFFFFFF;
     out[MAPFC_C_PASSED] = passed & 0xFFFFFF;
