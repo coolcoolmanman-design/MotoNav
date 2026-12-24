@@ -194,7 +194,33 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     edge   = 0x2B5FD0;
     passed = 0x646E74;
   }
+  if (overseas) {
+    // musicA.217 借鉴实拍海外底图/建筑（国内管线不动，Google/Apple 同一语义帧共用本表）：
+    // 昼 = 浅青灰通透地面 + 白/浅屋顶靠侧墙三阶与楼边描边分形 + 青色水系 + 道路深于地面一档；
+    // 夜 = 深蓝地面 + 蓝建筑块（屋顶亮于地面约 50 明度，侧墙三阶间隔约 10-19）。
+    // 离线明度（0.2126R+0.7152G+0.0722B）：16昼 地210/路176/绿189/水183/顶245/亮189/中152/暗120，
+    // 顶-地36、顶-亮56、亮-中38、中-暗31；16夜 地27/路54/顶76/亮58/中47/暗37，顶-地49。
+    if (themeIdx == ST_DAYNIGHT_GLASS) {
+      if (nightOn) { col[0]=0x0A1E33; col[1]=0x1D3A56; col[2]=0x0E2A22; col[3]=0x0B2E4A; roof=0x33506E; side=0x12283F; }
+      else         { col[0]=0xC3D5DB; col[1]=0x9DB4BC; col[2]=0xA9C6A4; col[3]=0x7FC4D8; roof=0xF2F6F7; side=0x5E7E8F; }
+    } else if (themeIdx == ST_VICE_GLASS) {
+      // GTA 保留暖灰/靛紫主题身份，仅地面降饱和、建筑统一白顶蓝灰墙（昼）/蓝块（夜）
+      if (nightOn) { col[0]=0x141A33; col[1]=0x2A3358; col[2]=0x14281F; col[3]=0x102E4A; roof=0x3A4E73; side=0x16233A; }
+      else         { col[0]=0xE3D5CE; col[1]=0xB9A8A2; col[2]=0xB5C4A8; col[3]=0x8FC6D4; roof=0xEDF3F4; side=0x6E7F8C; }
+    } else {
+      if (nightOn) { col[0]=0x0D2138; col[1]=0x24425F; col[2]=0x123026; col[3]=0x0E3352; roof=0x38587A; side=0x162E47; }
+      else         { col[0]=0xCBD8DC; col[1]=0xA7BCC4; col[2]=0xB3CDB0; col[3]=0x86C2D6; roof=0xF4F7F7; side=0x64808F; }
+    }
+  }
   mapfc_cls_pal(col, route, edge, passed, roof, side, cls);
+  if (overseas) {
+    // 海外形态强化（仅海外）：道路三级分层（支路浅/主路深）、楼边描边加深（白楼靠描边分形，
+    // 昼楼边明度约140 vs 地面210/屋顶245）、特殊屋顶微青与普通屋顶区分。
+    cls[MAPFC_C_ROAD_MINOR] = mapfc_mix(col[1], col[0], 90);
+    cls[MAPFC_C_ROAD_MAIN]  = mapfc_mix(col[1], side, 70);
+    cls[MAPFC_C_BLD_EDGE]   = nightOn ? mapfc_mix(col[0], roof, 70) : mapfc_mix(col[0], side, 190);
+    cls[MAPFC_C_ROOF_SP]    = mapfc_mix(roof, col[3], 60);
+  }
   if (f->h.fmt == MAPFC_FMT_MIX8_DEFLATE && f->h.ncol > 0) {
     uint32_t mix[256];
     int n = f->h.ncol > 256 ? 256 : f->h.ncol;
@@ -355,7 +381,12 @@ bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   mfcCtx.fb = fb;
   mfcCtx.hasOld = hasOld;
   mfcCtx.hasBg2D = hasBg2D;
-  mfcCtx.fogC = isGlassStyle() ? C_BLOCK : mapfc_to565(nightOn ? 0x2A3542 : 0xDCDDDA);
+  // musicA.217 海外帧远景雾色跟海外地面（昼浅青灰/夜深蓝），不与新底图打架；国内不变
+  mfcCtx.fogC = (mfcCur.h.tok == 2)
+      ? mapfc_to565(themeIdx == ST_VICE_GLASS ? (nightOn ? 0x141A33 : 0xE3D5CE)
+                    : themeIdx == ST_DAYNIGHT_GLASS ? (nightOn ? 0x0A1E33 : 0xC3D5DB)
+                    : (nightOn ? 0x0D2138 : 0xCBD8DC))
+      : (isGlassStyle() ? C_BLOCK : mapfc_to565(nightOn ? 0x2A3542 : 0xDCDDDA));
   mfcCtx.W = h->w; mfcCtx.H = h->h;
   mfcCtx.OW = hasOld ? mfcOld.h.w : 0; mfcCtx.OH = hasOld ? mfcOld.h.h : 0;
   mfcCtx.invX = 1000.0f / (float)h->mmx;
