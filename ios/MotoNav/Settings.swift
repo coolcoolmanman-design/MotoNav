@@ -777,8 +777,15 @@ final class Settings: ObservableObject {
         var lunar = Calendar(identifier: .chinese)
         lunar.timeZone = .current
         func lunarMD(_ dt: Date) -> (Int, Int, Bool) {
-            let c = lunar.dateComponents([.month, .day, .isLeapMonth], from: dt)
-            return (c.month ?? 0, c.day ?? 0, c.isLeapMonth ?? false)
+            let c = lunar.dateComponents([.month, .day], from: dt)
+            let m = c.month ?? 0, d = c.day ?? 0
+            // isLeapMonth 需 iOS 17；回溯法：退到本月初一，前一天月号相同即闰月
+            var leap = false
+            if let first = cal.date(byAdding: .day, value: -(d - 1), to: dt),
+               let prev = cal.date(byAdding: .day, value: -1, to: first) {
+                leap = lunar.dateComponents([.month], from: prev).month == m
+            }
+            return (m, d, leap)
         }
         let (lm, ld, leap) = lunarMD(date)
         if !leap {
