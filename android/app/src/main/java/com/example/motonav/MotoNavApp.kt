@@ -13,6 +13,7 @@ class MotoNavApp : Application() {
         super.onCreate()
         RideRecorder.init(this)
         BootBrand.load(this)
+        Atmosphere.load(this)
         MusicBridge.init(this)
         CrashLog.install(this)
         Keys.apply(this)

@@ -132,6 +132,11 @@ object NaviBridge {
     private var camMinDist = Int.MAX_VALUE
     private var myLat = Double.NaN
     private var myLng = Double.NaN
+    /** v48 氛围：国内导航是否 active / 当前导航位置（高德 GCJ-02）。 */
+    val navActive: Boolean get() = active
+    fun currentPosition(): DoubleArray? =
+        if ((active || cruising) && myLat.isFinite() && myLng.isFinite() && !(myLat == 0.0 && myLng == 0.0))
+            doubleArrayOf(myLat, myLng) else null
     private var newLaneApi = false
     private var lastLaneMsg = ""
     private var lastRoadText = ""
@@ -199,6 +204,7 @@ object NaviBridge {
         // v47：无论 BLE/Wi-Fi 模式都清读秒（暂停期 send 只更新回放缓存，回 BLE 不重播旧灯）
         lastBleLightMsg = "#TL,0"
         BleLink.send("#TL,0")
+        if (WifiStreamLink.connected) WifiStreamLink.sendCommand("#TL,0")
         appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
         handler.post { if (arrivalSession.isCurrent(epoch)) resetState() }
         finish("C", "已退出导航", epoch)
@@ -236,6 +242,7 @@ object NaviBridge {
         NaviVoice.stopSpeech()
         lastBleLightMsg = "#TL,0"
         BleLink.send("#TL,0")
+        if (WifiStreamLink.connected) WifiStreamLink.sendCommand("#TL,0")
         BleLink.send("C")
         appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
         resetState()
@@ -254,6 +261,7 @@ object NaviBridge {
         handler.removeCallbacks(tick)
         lastBleLightMsg = "#TL,0"
         BleLink.send("#TL,0")
+        if (WifiStreamLink.connected) WifiStreamLink.sendCommand("#TL,0")
         BleLink.send("C")
         appContext?.let { AmapAutoTrafficReceiver.syncStopNav(it) }
         resetState()
@@ -480,9 +488,12 @@ object NaviBridge {
     private var lastBleLightMsg = ""
     private var lastBleLightAt = 0L
 
-    /** v40：BLE 导航模式下同步发送信号灯读秒到圆屏（#TL / #TLS，与 iOS 221 ExternalLightStore 协议完全一致）。 */
+    /**
+     * v40：同步发送信号灯读秒到圆屏（#TL / #TLS，与 iOS 221 ExternalLightStore 协议完全一致）。
+     * v48：Wi-Fi 3D 模式也发——BLE 进 lastState 回放（暂停期只更新缓存），Wi-Fi 双发 sendCommand
+     * （固件白名单含 #TL,/#TLS,）；非推流期 sendCommand 自动 no-op。
+     */
     private fun pushBleTrafficLights() {
-        if (!MapFeeder.useBleNav()) return
         val t = now()
         val multi = AmapAutoTrafficReceiver.currentMultiLights()
             .filter { it.color in 1..3 && it.seconds > 0 }
@@ -525,6 +536,7 @@ object NaviBridge {
             lastBleLightMsg = msg
             lastBleLightAt = t
             BleLink.send(msg)
+            if (WifiStreamLink.connected) WifiStreamLink.sendCommand(msg)
         }
     }
 

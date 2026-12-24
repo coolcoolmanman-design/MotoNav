@@ -53,6 +53,13 @@ object MapFeeder {
     private var mfcAnchorX = Double.NaN
     private var mfcAnchorY = Double.NaN
     private var mfcBearing = Double.NaN
+    // v48 Google 建筑管线：零楼 streak/冷却、好帧保留、帧状态原因码
+    private var mfcZeroStreak = 0
+    private var mfcCooldownUntil = 0L
+    private var mfcLastGoodAt = 0L
+    private var mfcSrcOverseas: Boolean? = null
+    @Volatile var frameStatus = "帧状态：暂无 M04 帧"
+        private set
 
     // v2.3 地图来源
     const val SRC_AMAP = 3
@@ -449,7 +456,9 @@ object MapFeeder {
         handler.post { haveChunk = false; lastFetchFail = 0L }
     }
 
-    fun sourceName() = "高德"
+    /** v48 修正硬编码误标：海外 Google 导航时显示 Google。 */
+    fun sourceName() = if (GoogleOverseasGuide.active) "Google" else "高德"
+    fun frameStatusText(): String = frameStatus
 
     fun setEnabled(on: Boolean) {
         enabled = on
@@ -530,6 +539,8 @@ object MapFeeder {
         mfcAnchorX = Double.NaN
         mfcAnchorY = Double.NaN
         mfcBearing = Double.NaN
+        mfcZeroStreak = 0
+        mfcCooldownUntil = 0L
     }
 
     private fun maybePushMapfc(f: MapGeo.Frame, x: Double, y: Double, bearing: Double, kmh: Int, force: Boolean = false) {
@@ -548,12 +559,21 @@ object MapFeeder {
         val isOverseas = GoogleOverseasGuide.active
         if (isOverseas && !GoogleCaptureHost.hasManifestKey(c)) return
         if (!isOverseas && !Keys.hasAmap(c)) return
+        // v48 源切换清 streak/冷却（安卓无 Apple 托底，SRC_SWITCH 不触发）
+        if (mfcSrcOverseas != null && mfcSrcOverseas != isOverseas) {
+            mfcZeroStreak = 0
+            mfcCooldownUntil = 0L
+        }
+        mfcSrcOverseas = isOverseas
+        // v48 Google 零楼冷却期：停 Google M04，保留旧帧/2D 栅格保底
+        if (isOverseas && nowMs < mfcCooldownUntil) {
+            status = "Google M04 零楼冷却中（${(mfcCooldownUntil - nowMs) / 1000}s），保留旧帧/2D 保底"
+            return
+        }
 
         mfcLastTry = nowMs
         mfcBusy = true
-        mfcAnchorX = x
-        mfcAnchorY = y
-        mfcBearing = bearing
+        // v48 锚点只在成功下发后更新；失败/零楼清锚点，不抑制后续重试（见 onShot）
         val leadM = (kmh / 3.6 * 2.0).coerceIn(0.0, 65.0)
         val rad = Math.toRadians(bearing)
         val axLead = (x + sin(rad) * leadM).roundToInt().toDouble()
@@ -564,6 +584,8 @@ object MapFeeder {
         val onShot: (MapfcEncoder.M04Shot?, String?) -> Unit = { shot, reason ->
             if (shot == null) {
                 mfcBusy = false
+                // 失败不更新锚点：下次定位即可重试（600ms 节流仍在）
+                mfcAnchorX = Double.NaN; mfcAnchorY = Double.NaN; mfcBearing = Double.NaN
                 if (!reason.isNullOrBlank()) status = "M04 取图：$reason"
             } else {
                 worker.execute {
@@ -592,19 +614,44 @@ object MapFeeder {
                         w = shot.width,
                         h = shot.height,
                         meta = meta,
-                        hardThreshold = MapfcEncoder.BLD_HARD,
+                        params = if (isOverseas) MapfcEncoder.GOOGLE_PARAMS else MapfcEncoder.AMAP_PARAMS,
                         baseKind = if (isOverseas) MapfcEncoder.BaseKind.GOOGLE_SEMANTIC else MapfcEncoder.BaseKind.AMAP
                     )
                     handler.post {
                         mfcBusy = false
                         if (encoded == null) {
+                            mfcAnchorX = Double.NaN; mfcAnchorY = Double.NaN; mfcBearing = Double.NaN
                             status = "M04 编码失败"
+                            return@post
+                        }
+                        val srcName = if (isOverseas) "Google" else "高德"
+                        frameStatus = "帧状态：$srcName · 楼 ${encoded.bldCount} 栋 · 像素 ${encoded.pixels} · 上带 ${encoded.topPixels} · ${encoded.reason}"
+                        val nowMs2 = now()
+                        if (encoded.bldCount > 0) {
+                            mfcLastGoodAt = nowMs2
+                            if (isOverseas) mfcZeroStreak = 0
+                        } else if (isOverseas) {
+                            // v48 仅 Google 源零楼 streak+1，>=2 进 60s 冷却并清零
+                            mfcZeroStreak++
+                            if (mfcZeroStreak >= 2) {
+                                mfcCooldownUntil = nowMs2 + 60_000L
+                                mfcZeroStreak = 0
+                            }
+                        }
+                        // v48 零楼帧不覆盖好帧：已有好帧且距 lastGood<90s 时不下发不重发；
+                        // 无好帧或超 90s 照发保底。零楼不清好帧缓存，checkResend 只会重发旧好帧。
+                        if (encoded.bldCount == 0 && mfcBytes != null &&
+                            mfcLastGoodAt != 0L && nowMs2 - mfcLastGoodAt < 90_000L) {
+                            mfcAnchorX = Double.NaN; mfcAnchorY = Double.NaN; mfcBearing = Double.NaN
+                            status = "M04 零楼帧（${encoded.reason}）未下发，保留好帧"
                             return@post
                         }
                         mfcBytes = encoded.data
                         mfcId = (mfcId + 1) and 0xFF
                         mfcAcked = false
-                        status = "M04 3D 帧 #$mfcId：${encoded.data.size / 1024} KB，楼 ${encoded.bldCount} 栋，${encoded.ncol} 色"
+                        // 成功下发才更新锚点（车位而非前移点）
+                        mfcAnchorX = x; mfcAnchorY = y; mfcBearing = bearing
+                        status = "M04 3D 帧 #$mfcId：${encoded.data.size / 1024} KB，楼 ${encoded.bldCount} 栋，像素 ${encoded.pixels}，上带 ${encoded.topPixels}，${encoded.reason}，${encoded.ncol} 色"
                         if (theme in THEME_M04) {
                             BleLink.sendBulk(TYPE_MAPFC, mfcId, encoded.data, prio = true)
                             mfcSentAt = now()
@@ -612,7 +659,7 @@ object MapFeeder {
                     }
                   } catch (e: Throwable) {
                     // v47：编码异常 finally 清 busy，M04 不再卡死到换主题/重启
-                    handler.post { mfcBusy = false; status = "M04 编码异常：${e.javaClass.simpleName}" }
+                    handler.post { mfcBusy = false; mfcAnchorX = Double.NaN; mfcAnchorY = Double.NaN; mfcBearing = Double.NaN; status = "M04 编码异常：${e.javaClass.simpleName}" }
                   }
                 }
             }

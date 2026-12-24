@@ -146,7 +146,7 @@ import androidx.appcompat.app.AppCompatActivity
  *         设置分成「圆屏显示 / 导航语音 / 圆屏设置 / 地图 Key」四组，可折叠，收起时显示一行当前设置；
  *         调试信息、测试按钮、屏幕速度、地图来源、帧率等挪进「开发者选项」，默认隐藏（连点 5 下版本号打开）
  */
-const val APP_VERSION = "v8.3.42"
+const val APP_VERSION = "v8.3.43"
 
 class MainActivity : AppCompatActivity() {
     // ---------------- 配色（罪恶都市夜景：深紫黑底、霓虹粉、青色） ----------------
@@ -946,6 +946,59 @@ class MainActivity : AppCompatActivity() {
         card.addView(subhead("预判（减少慢半拍）", top = 14))
         card.addView(segmented(listOf(0 to "关", 300 to "0.3 秒", 600 to "0.6 秒"), { MapFeeder.leadMs }) { MapFeeder.setLead(it) })
         card.addView(note("地图和路口距离提前一点显示，抵消定位和蓝牙的延迟。还是慢就选 0.6 秒，提示太早就选小一点"))
+
+        // v48 皮肤氛围 MVP：节日挂件/粒子 + 天气粒子覆盖（#ATMO，同步 iOS）
+        Atmosphere.load(this)
+        card.addView(divider(top = 12))
+        card.addView(subhead("皮肤氛围", top = 8))
+        card.addView(settingRow("锁定氛围", "锁定后圆屏保持标准画面，不显示节日/天气氛围",
+            toggle({ Atmosphere.lock }) { Atmosphere.setLock(it) }))
+        card.addView(subhead("节日氛围"))
+        card.addView(segmented(listOf(0 to "自动", 1 to "手动", 2 to "关"),
+            { Atmosphere.festMode }) { Atmosphere.setFestMode(it) })
+        val festManualSub = label("", 12f, SUB)
+        val festManualRow = settingRow("手动节日", null, textLink("选择") {
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("选择节日氛围")
+                .setSingleChoiceItems(Atmosphere.festLabels, Atmosphere.festManual) { dialog, which ->
+                    Atmosphere.setFestManual(which)
+                    festManualSub.text = Atmosphere.festLabels[which]
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null).show()
+        }, festManualSub)
+        card.addView(festManualRow)
+        card.addView(subhead("天气氛围"))
+        card.addView(segmented(listOf(0 to "自动", 1 to "手动", 2 to "关"),
+            { Atmosphere.wxMode }) { Atmosphere.setWxMode(it) })
+        val wxManualSub = label("", 12f, SUB)
+        val wxManualRow = settingRow("手动天气", null, textLink("选择") {
+            android.app.AlertDialog.Builder(this, android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("选择天气氛围")
+                .setSingleChoiceItems(Atmosphere.wxManualLabels, Atmosphere.wxManual) { dialog, which ->
+                    Atmosphere.setWxManual(which)
+                    wxManualSub.text = Atmosphere.wxManualLabels[which]
+                    dialog.dismiss()
+                }
+                .setNegativeButton("取消", null).show()
+        }, wxManualSub)
+        card.addView(wxManualRow)
+        card.addView(subhead("氛围强度"))
+        card.addView(segmented(listOf(0 to "轻", 1 to "标准", 2 to "浓"),
+            { Atmosphere.strength }) { Atmosphere.setStrength(it) })
+        val atmoSub = note("")
+        card.addView(atmoSub)
+        // v48 M04 帧状态行（源/楼栋/像素/上带/原因码）
+        val frameSub = note("")
+        card.addView(frameSub)
+        refreshers += {
+            festManualRow.visibility = if (Atmosphere.festMode == 1) View.VISIBLE else View.GONE
+            wxManualRow.visibility = if (Atmosphere.wxMode == 1) View.VISIBLE else View.GONE
+            festManualSub.text = Atmosphere.festLabels[Atmosphere.festManual]
+            wxManualSub.text = Atmosphere.wxManualLabels[Atmosphere.wxManual]
+            atmoSub.text = Atmosphere.summary()
+            frameSub.text = MapFeeder.frameStatusText()
+        }
     }
 
     private fun mapSummary(): String =

@@ -732,6 +732,7 @@ object BleLink {
         MusicBridge.syncSettings()
         MusicBridge.refresh(true)
         BootBrand.sync()
+        Atmosphere.sync(force = true)      // v48 氛围：重连强制下发（lastState 已含 #ATMO 时队列同 key 替换）
         MapFeeder.onLinkReady()            // v2.0 地图块和路线重发
         TpmsManager.onLinkReady()          // TPMS：重连后立即补发当前胎压读数
     }
@@ -805,15 +806,18 @@ object BleLink {
             if (!paused) enqueue(k, msg.toByteArray(Charsets.UTF_8))
         }
         if (!paused) pump()
+        // v48 清屏 C 会清掉圆屏氛围且 lastState 已清空：C 之后强制补发 #ATMO（同值去重不拦 force）
+        if (msg == "C") Atmosphere.sync(force = true)
     }
 
     /** v47：进规划/新会话时清掉回放状态（保留亮度/时钟），避免只规划时圆屏重播旧导航。 */
     fun clearReplayState() {
         synchronized(lock) {
-            val b = lastState["#b"]; val t = lastState["#TIME"]
+            val b = lastState["#b"]; val t = lastState["#TIME"]; val atmo = lastState["#ATMO"]
             lastState.clear()
             if (b != null) lastState["#b"] = b
             if (t != null) lastState["#TIME"] = t
+            if (atmo != null) lastState["#ATMO"] = atmo   // v48 氛围不随规划清回放
             lastImg.clear()
             pendingEvents.clear()
             queue.removeAll { it.key != null && it.key.startsWith("B") }

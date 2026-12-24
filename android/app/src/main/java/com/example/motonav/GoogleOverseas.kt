@@ -23,7 +23,7 @@ import kotlin.math.tan
  * - 输出直接收敛为现有 [WebMotorRoute]（WGS-84），复用 [WebMotorGuide] 与圆屏 BLE 协议，零固件改动。
  */
 object GoogleOverseas {
-    private const val UA = "MotoNav-Android/8.3.42 (Overseas-Google)"
+    private const val UA = "MotoNav-Android/8.3.43 (Overseas-Google)"
     private const val ROUTES_ENDPOINT = "https://routes.googleapis.com/directions/v2:computeRoutes"
     private const val PLACES_SEARCH_ENDPOINT = "https://places.googleapis.com/v1/places:searchText"
     private const val STATIC_MAPS_ENDPOINT = "https://maps.googleapis.com/maps/api/staticmap"

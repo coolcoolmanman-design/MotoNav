@@ -19,12 +19,22 @@ object MapfcEncoder {
     const val BLD_HARD = 6
 
     private const val BLD_SOFT = 2
-    private const val BLD_MIN_PX = 12
-    private const val BLD_MIN_SIDE = 3
     private const val BLD_MIN_FILL = 6
-    private const val BLD_ROOF_TOL = 0.04f
-    private const val BLD_SIDE_FULL = 0.15f
     private const val BLD_MAX_SHARE = 0.6
+
+    /**
+     * v48 建筑分类参数按源传参（MapfcEncoder 高德/Google 共用）：
+     * 国内高德保持原参数（hard6/minPx12/minSide3、roofTol0.04/sideFull0.15）；
+     * Google 对齐 iOS .223-.227（hard4/minPx6/minSide2、roofTol0.02/sideFull0.08、倒角补墙3px、方向光）。
+     */
+    data class Params(
+        val hard: Int, val minPx: Int, val minSide: Int,
+        val roofTol: Float, val sideFull: Float,
+        val chamferPx: Int = 0, val directional: Boolean = false
+    )
+    val AMAP_PARAMS = Params(hard = 6, minPx = 12, minSide = 3, roofTol = 0.04f, sideFull = 0.15f)
+    val GOOGLE_PARAMS = Params(hard = 4, minPx = 6, minSide = 2, roofTol = 0.02f, sideFull = 0.08f,
+        chamferPx = 3, directional = true)
 
     private const val SIDE_LIT_MAX = 160
     private const val SIDE_MID_MAX = 224
@@ -84,10 +94,19 @@ object MapfcEncoder {
         val alpha: ByteArray,
         val dark: ByteArray,
         val count: Int,
-        val pixels: Int
+        val pixels: Int,
+        /** 差分原始像素数（hard 阈值，分类前）：区分 NO_BLD(0) 与 CLS_KILL(>0 但栋数 0)。 */
+        val rawPixels: Int = pixels,
+        /** 上三分之一带内的建筑像素数（覆盖率验收用）。 */
+        val topPixels: Int = 0
     )
 
-    class Encoded(val data: ByteArray, val bldCount: Int, val ncol: Int)
+    class Encoded(
+        val data: ByteArray, val bldCount: Int, val ncol: Int,
+        val pixels: Int = 0, val topPixels: Int = 0,
+        /** v48 状态原因码：OK / NO_BLD(像素0) / CLS_KILL(像素>0栋数0)。SRC_SWITCH 安卓无 Apple 源不触发。 */
+        val reason: String = "OK"
+    )
 
     private fun lum(c: Int): Int =
         ((c shr 16) and 0xFF) * 299 + ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114
@@ -101,22 +120,30 @@ object MapfcEncoder {
 
     private fun pinkish(c: Int): Boolean = ((c shr 16) and 0xFF) > (c and 0xFF) + 4
 
-    fun buildingMask(plain: IntArray, withBld: IntArray, w: Int, h: Int, hardThreshold: Int = BLD_HARD): BuildingMask? {
+    fun buildingMask(plain: IntArray, withBld: IntArray, w: Int, h: Int, params: Params = AMAP_PARAMS): BuildingMask? {
         val n = w * h
         if (plain.size != n || withBld.size != n) return null
-        val hardTh = hardThreshold.coerceAtLeast(2)
+        val hardTh = params.hard.coerceAtLeast(2)
         val d = IntArray(n)
         val hard = BooleanArray(n)
         var hardCount = 0
+        var hardTop = 0
+        val topBand = h / 3
         for (i in 0 until n) {
             val v = chDiff(plain[i], withBld[i])
             d[i] = v
             if (v >= hardTh) {
                 hard[i] = true
                 hardCount++
+                if (i / w < topBand) hardTop++
             }
         }
-        if (hardCount.toDouble() > n.toDouble() * BLD_MAX_SHARE) return null
+        // v48 超载保护：hard 占比 >0.6（多半是整图位移/样式切换）时阈值 +3 递归，上限 12；
+        // 到上限仍超载则返回空掩膜（栋数 0、rawPixels>0 -> CLS_KILL），编码按 plain 底图保底。
+        if (hardCount.toDouble() > n.toDouble() * BLD_MAX_SHARE) {
+            if (hardTh < 12) return buildingMask(plain, withBld, w, h, params.copy(hard = minOf(12, hardTh + 3)))
+            return BuildingMask(w, h, ByteArray(n), ByteArray(n), 0, 0, hardCount, hardTop)
+        }
 
         val alpha = ByteArray(n)
         val dark = ByteArray(n)
@@ -124,6 +151,7 @@ object MapfcEncoder {
         val q = IntArray(n)
         var count = 0
         var pixels = 0
+        var topPixels = 0
 
         for (s in 0 until n) {
             if (!hard[s] || seen[s]) continue
@@ -150,7 +178,7 @@ object MapfcEncoder {
             }
             val bw = x1 - x0 + 1
             val bh = y1 - y0 + 1
-            if (tail < BLD_MIN_PX || bw < BLD_MIN_SIDE || bh < BLD_MIN_SIDE || tail * BLD_MIN_FILL < bw * bh) continue
+            if (tail < params.minPx || bw < params.minSide || bh < params.minSide || tail * BLD_MIN_FILL < bw * bh) continue
             val ls = IntArray(tail) { k -> lum(withBld[q[k]]) }
             Arrays.sort(ls)
             val roof = maxOf(1, ls[minOf(tail - 1, tail * 9 / 10)])
@@ -158,15 +186,57 @@ object MapfcEncoder {
                 val p = q[k]
                 val r = 1.0f - lum(withBld[p]).toFloat() / roof.toFloat()
                 alpha[p] = 255.toByte()
-                if (r < BLD_ROOF_TOL) {
+                if (r < params.roofTol) {
                     dark[p] = 0
                 } else {
-                    val frac = (r / BLD_SIDE_FULL).coerceIn(0.35f, 1.0f)
+                    val frac = (r / params.sideFull).coerceIn(0.35f, 1.0f)
                     dark[p] = (frac * 255.0f).roundToInt().coerceIn(0, 255).toByte()
                 }
             }
             count++
             pixels += tail
+            for (k in 0 until tail) if (q[k] / w < topBand) topPixels++
+        }
+
+        // v48 Google 倒角补墙：从已确认楼块向外扩 chamferPx 步（4 邻接 BFS），
+        // 只填差分 >= 软阈值的像素（楼体倒角/墙根过渡带），补成墙面（继承邻居 dark，屋顶邻居按中墙）。
+        if (params.chamferPx > 0 && count > 0) {
+            val dist = IntArray(n) { -1 }
+            var qh = 0; var qt = 0
+            for (i in 0 until n) if ((alpha[i].toInt() and 0xFF) == 255) { dist[i] = 0; q[qt++] = i }
+            while (qh < qt) {
+                val p = q[qh++]
+                if (dist[p] >= params.chamferPx) continue
+                val x = p % w; val y = p / w
+                val nbs = intArrayOf(if (x > 0) p - 1 else -1, if (x + 1 < w) p + 1 else -1,
+                    if (y > 0) p - w else -1, if (y + 1 < h) p + w else -1)
+                for (o in nbs) {
+                    if (o < 0 || dist[o] >= 0 || d[o] < BLD_SOFT) continue
+                    dist[o] = dist[p] + 1
+                    alpha[o] = 255.toByte()
+                    val nd = dark[p].toInt() and 0xFF
+                    dark[o] = (if (nd == 0) 160 else nd).toByte()
+                    pixels++
+                    if (o / w < topBand) topPixels++
+                    q[qt++] = o
+                }
+            }
+        }
+
+        // v48 Google 方向光：墙面按水平亮度梯度微调明暗（迎光面变亮、背光面变暗），屋顶不动。
+        if (params.directional && count > 0) {
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 0 until w) {
+                    val p = row + x
+                    val dk = dark[p].toInt() and 0xFF
+                    if (dk == 0 || (alpha[p].toInt() and 0xFF) != 255) continue
+                    val l = lum(withBld[row + maxOf(0, x - 1)])
+                    val r = lum(withBld[row + minOf(w - 1, x + 1)])
+                    val adj = ((r - l) / 1000).coerceIn(-40, 40)  // lum 为 0..255000 量级，梯度折算约 ±40
+                    dark[p] = (dk - adj).coerceIn(1, 255).toByte()
+                }
+            }
         }
 
         // 软边缘过渡像素
@@ -191,7 +261,7 @@ object MapfcEncoder {
                 dark[p] = dark[nb]
             }
         }
-        return BuildingMask(w, h, alpha, dark, count, pixels)
+        return BuildingMask(w, h, alpha, dark, count, pixels, hardCount, topPixels)
     }
 
     private fun mixPure(c: Int): Int = c or (c shl 4)
@@ -256,14 +326,14 @@ object MapfcEncoder {
         w: Int,
         h: Int,
         meta: Meta,
-        hardThreshold: Int = BLD_HARD,
+        params: Params = AMAP_PARAMS,
         baseKind: BaseKind = BaseKind.AMAP
     ): Encoded? {
         if (w <= 0 || h <= 0 || w > 640 || h > 640 || w * h > 640 * 512) return null
         val n = w * h
         if (plain.size != n || withBuildings.size != n) return null
 
-        val mask = buildingMask(plain, withBuildings, w, h, hardThreshold)
+        val mask = buildingMask(plain, withBuildings, w, h, params)
         val basePixels = if (mask != null) plain else withBuildings
 
         val baseRaw: ByteArray = when (baseKind) {
@@ -341,7 +411,13 @@ object MapfcEncoder {
         u16(table.size); u16(0)
         for (entry in table) u16(entry)
         out.write(z)
-        return Encoded(out.toByteArray(), mask?.count ?: 0, table.size)
+        val reason = when {
+            (mask?.count ?: 0) > 0 -> "OK"
+            (mask?.rawPixels ?: 0) == 0 -> "NO_BLD"
+            else -> "CLS_KILL"
+        }
+        return Encoded(out.toByteArray(), mask?.count ?: 0, table.size,
+            mask?.pixels ?: 0, mask?.topPixels ?: 0, reason)
     }
 
     private fun pack8(idx: ByteArray, w: Int, h: Int): ByteArray {

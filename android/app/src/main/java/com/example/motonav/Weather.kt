@@ -24,6 +24,12 @@ import java.util.concurrent.Executors
 
 /** 和风天气：按圆屏请求查询，10分钟缓存；高德仅用于定位及区县解析。 */
 object Weather {
+    /** v48 氛围用天气快照：icon(0-11)/分钟降水柱和/aqi/预警等级/查询时刻(elapsed)/查询坐标。 */
+    data class Snapshot(val icon: Int, val rainSum: Int, val aqi: Int, val warningLevel: Int,
+                        val atElapsed: Long, val lat: Double, val lng: Double)
+    @Volatile private var snap: Snapshot? = null
+    fun snapshot(): Snapshot? = snap
+
     private var qResult: QWeatherClient.Result? = null
     private var retryAt = 0L
     private var weatherCoordinateIsAmap = true
@@ -34,7 +40,7 @@ object Weather {
         val normalized = QWeatherClient.normalizeHost(host)
         require(key.isNotBlank() && key.none { it.isWhitespace() }) { "请填写有效的 API Key" }
         qPrefs().edit().putString("host", normalized).putString("key", key.trim()).apply()
-        ++requestId; busy = false; retryAt = 0; lastMsg = null; qResult = null; lastAt = 0
+        ++requestId; busy = false; retryAt = 0; lastMsg = null; qResult = null; snap = null; lastAt = 0
         BleLink.clearWeather()
         info = "和风配置已保存，滑到天气页查询"
     }
@@ -95,6 +101,23 @@ object Weather {
             if (lastMsg != null && now - lastAt < FRESH_MS) { push(); return@post }
             if (busy && now - busyAt < 90_000) return@post
             refresh()
+        }
+    }
+
+    /**
+     * v48 导航中静默刷新（氛围自动天气）：按目标坐标直接查和风，只更新快照，不推天气页/图片。
+     * isAmap=true 表示坐标为高德 GCJ-02；false 为 WGS-84（queryHourly 内转换）。
+     */
+    fun refreshSilent(lat: Double, lng: Double, isAmap: Boolean) {
+        main.post {
+            if (ctx == null || host().isBlank() || key().isBlank()) return@post
+            val now = SystemClock.elapsedRealtime()
+            if (now < retryAt) return@post
+            if (busy && now - busyAt < 90_000) return@post
+            val id = ++requestId
+            busy = true; busyAt = now
+            weatherCoordinateIsAmap = isAmap
+            queryHourly(lat, lng, id, silent = true)
         }
     }
 
@@ -252,7 +275,7 @@ object Weather {
         }
     }
 
-    private fun queryHourly(lat: Double, lng: Double, id: Int) {
+    private fun queryHourly(lat: Double, lng: Double, id: Int, silent: Boolean = false) {
         val host = host(); val key = key()
         Thread {
             try {
@@ -262,18 +285,27 @@ object Weather {
                 main.post {
                     if (id != requestId) return@post
                     qResult = data
+                    snap = Snapshot(data.icon, data.rainBars.filter { it > 0 }.sum(), data.aqi,
+                        data.warningLevel, SystemClock.elapsedRealtime(), lat, lng)
                     live = arrayOf(data.text, data.temperature.toString(), data.wind, "", data.humidity.removePrefix("湿度 ").removeSuffix("%"), java.time.LocalTime.now().toString().take(5))
                     hourly = data.hours.map { intArrayOf(it.hour, it.icon, it.temperature, it.probability) }
                     liveDone = true; fcDone = true; hourlyDone = true
-                    done()
+                    if (silent) {
+                        // 静默刷新只更新快照并重算氛围，不推天气页
+                        busy = false
+                        lastAt = SystemClock.elapsedRealtime()
+                        Atmosphere.sync()
+                    } else done()
                 }
             } catch (e: Exception) {
                 main.post {
                     if (id != requestId) return@post
                     busy = false
                     retryAt = SystemClock.elapsedRealtime() + 120_000L
-                    info = "和风天气查询失败：" + if (e is IllegalArgumentException || e is IllegalStateException) e.message else "网络或数据异常"
-                    BleLink.clearWeather()
+                    if (!silent) {
+                        info = "和风天气查询失败：" + if (e is IllegalArgumentException || e is IllegalStateException) e.message else "网络或数据异常"
+                        BleLink.clearWeather()
+                    }
                 }
             }
         }.start()

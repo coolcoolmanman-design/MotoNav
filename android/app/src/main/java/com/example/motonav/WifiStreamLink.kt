@@ -103,6 +103,9 @@ object WifiStreamLink {
         }
     }
 
+    /** v48：是否处于 Wi-Fi 推流期（氛围/读秒双发判定）。 */
+    val isRunning: Boolean get() = running.get()
+
     fun sendCommand(cmd: String) {
         if (!running.get() || cmd.isEmpty()) return
         cmdQueue.offer(cmd)

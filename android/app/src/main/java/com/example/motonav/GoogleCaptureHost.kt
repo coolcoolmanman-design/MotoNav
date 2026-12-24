@@ -9,6 +9,7 @@ import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.WindowManager
 import android.widget.FrameLayout
 import com.google.android.gms.maps.CameraUpdateFactory
@@ -140,6 +141,35 @@ object GoogleCaptureHost {
                 return gm.projection.toScreenLocation(LatLng(f.lat(ay + north), f.lng(ax + east)))
             }
 
+            // v48：沉降与覆盖率验收（同步 iOS .223-.227）：
+            // plain 拍前移相机后最小沉降 0.45s、with 沉降 0.65s（snapshot 回调只能顺延不能提前）；
+            // 楼像素>=600 且上三分之一带>=60 接受，或像素>=600 且已重试>=2 接受；
+            // 否则 0.5s 后只重拍 with（plain 复用、楼保持开），最多重试 3 次、总耗时 <11s，下发楼像素最多的一帧。
+            val captureStartAt = SystemClock.elapsedRealtime()
+            var lastCameraMoveAt = captureStartAt
+            var bestWith: IntArray? = null
+            var bestPixels = -1
+            var bestTop = -1
+
+            fun finishWith(plain: IntArray, withPx: IntArray, au: Int, av: Int, mmX: Int, mmY: Int, zoom: Float) {
+                finishM04(
+                    MapfcEncoder.M04Shot(
+                        plain = plain,
+                        withBuildings = withPx,
+                        width = M04_SIDE,
+                        height = M04_SIDE,
+                        au = au,
+                        av = av,
+                        mmX = mmX,
+                        mmY = mmY,
+                        bearing = bearing,
+                        pitch = M04_TILT.toDouble(),
+                        zoom = zoom.toDouble()
+                    ),
+                    null
+                )
+            }
+
             fun takeShot(plain: IntArray?, au: Int, av: Int, mmX: Int, mmY: Int, zoom: Float, bldRetries: Int) {
                 if (id != m04Serial || m04Pending == null) return
                 gm.snapshot { bmp ->
@@ -149,7 +179,10 @@ object GoogleCaptureHost {
                     }
                     try {
                         if (bmp == null) {
-                            finishM04(null, "Google M04 截图为空")
+                            // 重拍 with 失败但已有 best：下发 best，不整帧丢弃
+                            val bw = bestWith
+                            if (plain != null && bw != null) finishWith(plain, bw, au, av, mmX, mmY, zoom)
+                            else finishM04(null, "Google M04 截图为空")
                             return@snapshot
                         }
                         val px = IntArray(M04_SIDE * M04_SIDE)
@@ -162,32 +195,27 @@ object GoogleCaptureHost {
                         }
                         if (plain == null) {
                             gm.isBuildingsEnabled = true
-                            main.postDelayed({ takeShot(px, au, av, mmX, mmY, zoom, 0) }, 550L)
+                            main.postDelayed({ takeShot(px, au, av, mmX, mmY, zoom, 0) }, 650L)
                         } else {
-                            val check = MapfcEncoder.buildingMask(plain, px, M04_SIDE, M04_SIDE, hardThreshold = 5)
-                            if ((check?.count ?: 0) == 0 && bldRetries < 2) {
-                                main.postDelayed({ takeShot(plain, au, av, mmX, mmY, zoom, bldRetries + 1) }, 450L)
+                            // 零楼检查与编码同阈值（GOOGLE_PARAMS），不再用单独的 hard=5
+                            val check = MapfcEncoder.buildingMask(plain, px, M04_SIDE, M04_SIDE, MapfcEncoder.GOOGLE_PARAMS)
+                            val pixels = check?.pixels ?: 0
+                            val top = check?.topPixels ?: 0
+                            if (pixels > bestPixels || (pixels == bestPixels && top > bestTop)) {
+                                bestWith = px; bestPixels = pixels; bestTop = top
+                            }
+                            val accepted = (pixels >= 600 && top >= 60) || (pixels >= 600 && bldRetries >= 2)
+                            val elapsed = SystemClock.elapsedRealtime() - captureStartAt
+                            if (!accepted && bldRetries < 3 && elapsed < 10_000L) {
+                                main.postDelayed({ takeShot(plain, au, av, mmX, mmY, zoom, bldRetries + 1) }, 500L)
                                 return@snapshot
                             }
-                            finishM04(
-                                MapfcEncoder.M04Shot(
-                                    plain = plain,
-                                    withBuildings = px,
-                                    width = M04_SIDE,
-                                    height = M04_SIDE,
-                                    au = au,
-                                    av = av,
-                                    mmX = mmX,
-                                    mmY = mmY,
-                                    bearing = bearing,
-                                    pitch = M04_TILT.toDouble(),
-                                    zoom = zoom.toDouble()
-                                ),
-                                null
-                            )
+                            finishWith(plain, bestWith ?: px, au, av, mmX, mmY, zoom)
                         }
                     } catch (e: Throwable) {
-                        finishM04(null, e.message ?: "Google M04 截图异常")
+                        val bw = bestWith
+                        if (plain != null && bw != null) finishWith(plain, bw, au, av, mmX, mmY, zoom)
+                        else finishM04(null, e.message ?: "Google M04 截图异常")
                     } finally {
                         if (bmp != null && !bmp.isRecycled) bmp.recycle()
                     }
@@ -210,6 +238,7 @@ object GoogleCaptureHost {
                 if (abs(err - 1.0) > 0.03 && calibTries < 3) {
                     val nextZoom = (zoom + (ln(err) / ln(2.0)).toFloat()).coerceIn(14.5f, 19.5f)
                     m04CachedZoom = nextZoom
+                    lastCameraMoveAt = SystemClock.elapsedRealtime()
                     gm.moveCamera(CameraUpdateFactory.newCameraPosition(
                         CameraPosition.Builder().target(centerLatLng).zoom(nextZoom).tilt(M04_TILT).bearing(brg).build()
                     ))
@@ -223,10 +252,20 @@ object GoogleCaptureHost {
                 m04CachedZoom = zoom
                 val au = carPt.x.coerceIn(16, M04_SIDE - 16)
                 val av = carPt.y.coerceIn(16, M04_SIDE - 16)
-                takeShot(null, au, av, mmX.coerceIn(100, 5000), mmY.coerceIn(100, 5000), zoom, 0)
+                // plain 拍前最小沉降 0.45s（自最后一次移相机起算）
+                val settleLeft = 450L - (SystemClock.elapsedRealtime() - lastCameraMoveAt)
+                if (settleLeft > 0) {
+                    main.postDelayed({
+                        if (id == m04Serial && m04Pending != null)
+                            takeShot(null, au, av, mmX.coerceIn(100, 5000), mmY.coerceIn(100, 5000), zoom, 0)
+                    }, settleLeft)
+                } else {
+                    takeShot(null, au, av, mmX.coerceIn(100, 5000), mmY.coerceIn(100, 5000), zoom, 0)
+                }
             }
 
             val initZoom = m04CachedZoom
+            lastCameraMoveAt = SystemClock.elapsedRealtime()
             gm.moveCamera(CameraUpdateFactory.newCameraPosition(
                 CameraPosition.Builder().target(centerLatLng).zoom(initZoom).tilt(M04_TILT).bearing(brg).build()
             ))
@@ -376,6 +415,7 @@ object GoogleCaptureHost {
                             // v46：用 newLatLngBounds 精准对齐物理覆盖范围（自动适配任意手机 DPI），彻底告别 2~3x 放大锯齿！
                             gm.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds, snapSize, snapSize, 0))
                             gm.setOnMapLoadedCallback {
+                                // v48 plain 拍前最小沉降 0.45s
                                 main.postDelayed({
                                     val proj = gm.projection
                                     val tl = proj.toScreenLocation(LatLng(north, west))
@@ -397,15 +437,69 @@ object GoogleCaptureHost {
                                             latch.countDown()
                                             return@snapshot
                                         }
-                                        gm.isBuildingsEnabled = true
-                                        main.postDelayed({
+                                        // v48 栅格双拍零楼检查+重试（M04 验收简化版）：
+                                        // with 沉降 0.65s；步长 2 采样差分计数，楼像素>=150(≈600 全采样)
+                                        // 且上带>=15(≈60) 接受，或像素>=150 且已重试>=2 接受；
+                                        // 否则 0.5s 后只重拍 with（plain 复用、楼保持开），最多重试 2 次，保留 best。
+                                        val plainPx = IntArray(snap1.width * snap1.height)
+                                        snap1.getPixels(plainPx, 0, snap1.width, 0, 0, snap1.width, snap1.height)
+                                        val buildStartAt = SystemClock.elapsedRealtime()
+                                        var bestBld: Bitmap? = null
+                                        var bestCount = -1
+                                        var bestTop = -1
+                                        fun diffCount(bmp: Bitmap): IntArray {
+                                            if (bmp.width != snap1.width || bmp.height != snap1.height) return intArrayOf(0, 0)
+                                            val px = IntArray(bmp.width * bmp.height)
+                                            bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                                            var cnt = 0; var topCnt = 0
+                                            val topBand = bmp.height / 3
+                                            var y = 0
+                                            while (y < bmp.height) {
+                                                val row = y * bmp.width
+                                                var x = 0
+                                                while (x < bmp.width) {
+                                                    val a = plainPx[row + x]; val b = px[row + x]
+                                                    val dr = abs(((a shr 16) and 0xFF) - ((b shr 16) and 0xFF))
+                                                    val dg = abs(((a shr 8) and 0xFF) - ((b shr 8) and 0xFF))
+                                                    val db = abs((a and 0xFF) - (b and 0xFF))
+                                                    if (maxOf(dr, maxOf(dg, db)) >= 6) {
+                                                        cnt++
+                                                        if (y < topBand) topCnt++
+                                                    }
+                                                    x += 2
+                                                }
+                                                y += 2
+                                            }
+                                            return intArrayOf(cnt, topCnt)
+                                        }
+                                        fun takeWith(retries: Int) {
                                             gm.snapshot { snap2 ->
-                                                capRef.set(CapResult(snap1, snap2, left, top, right, bottom))
+                                                if (snap2 == null) {
+                                                    capRef.set(CapResult(snap1, bestBld, left, top, right, bottom))
+                                                    latch.countDown()
+                                                    return@snapshot
+                                                }
+                                                val (cnt, topCnt) = diffCount(snap2)
+                                                if (cnt > bestCount || (cnt == bestCount && topCnt > bestTop)) {
+                                                    if (bestBld != null && bestBld !== snap2) bestBld!!.recycle()
+                                                    bestBld = snap2; bestCount = cnt; bestTop = topCnt
+                                                } else {
+                                                    snap2.recycle()
+                                                }
+                                                val accepted = (cnt >= 150 && topCnt >= 15) || (cnt >= 150 && retries >= 2)
+                                                val elapsed = SystemClock.elapsedRealtime() - buildStartAt
+                                                if (!accepted && retries < 2 && elapsed < 9_000L) {
+                                                    main.postDelayed({ takeWith(retries + 1) }, 500L)
+                                                    return@snapshot
+                                                }
+                                                capRef.set(CapResult(snap1, bestBld, left, top, right, bottom))
                                                 latch.countDown()
                                             }
-                                        }, 550L)
+                                        }
+                                        gm.isBuildingsEnabled = true
+                                        main.postDelayed({ takeWith(0) }, 650L)
                                     }
-                                }, 380L)
+                                }, 450L)
                             }
                         }
                     }
@@ -508,7 +602,18 @@ object GoogleCaptureHost {
             }
             writeRle(out, n) { x, y -> idxOf(pPx[y * n + x]) }
         } else {
-            val useBldFlag = (bPx != null && bPx.size == n * n)
+            // v48 零楼不置建筑 flag：先数差分楼像素（与下方分类同阈值 dr+dg+db>=18）
+            var bldDiffCount = 0
+            if (bPx != null && bPx.size == n * n) {
+                for (k in 0 until n * n) {
+                    val c = pPx[k]; val c2 = bPx[k]
+                    val dr = abs(((c shr 16) and 0xFF) - ((c2 shr 16) and 0xFF))
+                    val dg = abs(((c shr 8) and 0xFF) - ((c2 shr 8) and 0xFF))
+                    val db = abs((c and 0xFF) - (c2 and 0xFF))
+                    if (dr + dg + db >= 18) bldDiffCount++
+                }
+            }
+            val useBldFlag = (bPx != null && bPx.size == n * n && bldDiffCount > 0)
             writeU16(if (useBldFlag) (2000 or AmapBuildings.FLAG) else 2000)
             val baseIdx = ByteArray(n * n)
             for (k in 0 until n * n) {
