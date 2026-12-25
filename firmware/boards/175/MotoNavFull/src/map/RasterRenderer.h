@@ -238,9 +238,9 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
     float s = (C.py - (y + 0.5f)) / C.span;
     if (s < -1.5f) s = -1.5f;
     const float k = 1.0f - s;
-    const float u = t3dCompressU(C.D * s / k);         // musicA.221：M04 融合路径接远景软压缩（与 2D 行表同公式，雾走 r.fog 0.62/210）
-    const float ry = u * invSc;
-    const float lat = invSc * (C.D + u) / C.D;
+    const float uc = t3dCompressU(C.D * s / k);         // musicA.221：M04 融合路径接远景软压缩（与 2D 行表同公式，雾走 r.fog 0.62/210）
+    const float ry = uc * invSc;
+    const float lat = invSc * (C.D + uc) / C.D;
     const float rx0 = (xa + 0.5f - CX) * lat;
 
     const float du0 = (rx0 * C.xf.cs + ry * C.xf.sn) * C.invX;

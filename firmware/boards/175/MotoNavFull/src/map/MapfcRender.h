@@ -274,9 +274,9 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
     }
     if (s < -1.5f) s = -1.5f;
     const float k = 1.0f - s;
-    const float u = t3dCompressU(C.D * s / k);         // musicA.221：独立 M04 路径接远景软压缩（与 2D 行表同公式）
-    const float ry = u * invSc;
-    const float lat = invSc * (C.D + u) / C.D;
+    const float uc = t3dCompressU(C.D * s / k);         // musicA.221：独立 M04 路径接远景软压缩（与 2D 行表同公式）
+    const float ry = uc * invSc;
+    const float lat = invSc * (C.D + uc) / C.D;
     const float rx0 = (xa + 0.5f - CX) * lat;
 
     const float du0 = (rx0 * C.xf.cs + ry * C.xf.sn) * C.invX;
@@ -377,7 +377,7 @@ bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   const bool hasOld = mfcOld.have && mfcOld.px &&
                       mfcOld.h.tok == mfcCur.h.tok && mfcOld.h.frame == mfcCur.h.frame &&
                       mapfc_classy(mfcOld.h.fmt) &&
-                      (millis() - (unsigned long)mfcOld.t_ms < (mfcBg ? 600000UL : 25000UL)));   // musicA.221：后台缓存期旧帧补边同步放宽
+                      (millis() - (unsigned long)mfcOld.t_ms < (mfcBg ? 600000UL : 25000UL));   // musicA.221：后台缓存期旧帧补边同步放宽
   if (hasOld) mfcBuildPalFor(&mfcOld, mfcPalOld, &mfcPalKeyOld);
 
   const mapfc_head_t *h = &mfcCur.h;
