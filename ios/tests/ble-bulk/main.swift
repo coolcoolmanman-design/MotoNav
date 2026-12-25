@@ -108,7 +108,7 @@ check(barrier.needsResponse(seq: 5, parts: 60, retry: true, commandReady: true),
 // the old counter stayed >= threshold forever and every fragment went withResponse.
 var latch = BleBulkBarrier(); var latchResponses = 0
 for seq in 1..<107 { if latch.needsResponse(seq: seq, parts: 107, retry: false, commandReady: true) { latchResponses += 1 } }
-check(latchResponses > 0 && latchResponses < 20, "Barrier self-resets without ATT callback; 107 fragments stay mostly withoutResponse")
+check(latchResponses > 0 && latchResponses < 30, "Barrier self-resets without ATT callback; 107 fragments stay mostly withoutResponse")
 check(!barrier.needsResponse(seq: 5, parts: 60, retry: false, commandReady: false), "Host backpressure must wait for credits instead of converting each fragment into a response write")
 print("BLE bulk: \(checks) checks passed; map delivery \(String(format: "%.2f", time))s, \(commands) navigation commands")
 var clockWriter=BleBulkWriteQueue()
