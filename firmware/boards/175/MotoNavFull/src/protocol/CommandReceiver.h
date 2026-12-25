@@ -6,7 +6,7 @@ void resetNavState() {
   cancelPendingRaster();
   // 审核 #7：断连/导航结束清 M04 与栅格有效标志，防重连后画上一趟导航的旧地图；
   // 路口图同理清掉，防下一趟导航开头闪出上个路口的图。
-  mfcCur.have = false; mfcOld.have = false;
+  mfcCur.have = false; mfcOld.have = false; mfcBg = false;
   rasterValid = false; rasterBackValid = false; rasterViceValid = false;
   crossOn = false; crossPrevOn = false;
   trafficLightFrame.clear();trafficLightLab.clear();
@@ -42,11 +42,13 @@ int hexVal(char c) {
 // 处理文字类消息
 void handleText(const String &m) {
   if (m == "#mfc,0") {
-    // musicA.199：iOS 切后台主动通知，立即退出前台 M04 3D，瞬切后台 2D/3D 兜底底图
-    mfcCur.have = false; mfcOld.have = false;
+    // musicA.221：iOS 切后台不再清帧——保留缓存 M04 继续画建筑（年龄放宽 600s、驶出帧范围停用，
+    // 见 mfcUsableAt），帧外由后台 2D 底图接续；断连/导航结束 resetNavState 仍清帧防串趟。
+    mfcBg = true;
     navDirty = true;
     return;
   }
+  if (m == "#mfc,1") { mfcBg = false; navDirty = true; return; }   // musicA.221：回前台（新帧到达也会自动清 bg）
   if(m.startsWith("#TLA,")) {
     const int previous=trafficLightFrame.key;
     const bool accepted=trafficLightFrame.receive(m.c_str(),millis());

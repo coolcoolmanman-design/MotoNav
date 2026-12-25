@@ -131,8 +131,8 @@ void drawMapFrame() {
     if (p3dHasFrame()) viewScale = p3dSc;
     t3dBlend = 1.0f;
   }
-  if (mfcHas) {                                         // musicA.196：样式16/17 鸟瞰视角对齐 0.90 px/m（视野与后台一致且楼块清晰）；样式18 原生 1:1
-    viewScale = isGlassStyle() ? 0.90f : (1.0f / 0.65f);
+  if (mfcHas) {                                         // musicA.221：样式16/17 鸟瞰 0.90→0.68 px/m（近景线性尺寸 -24%，与后台 2D speedS 上限 0.6 更接近、前后台切换跳变小；手机 1.1m/px+cf150 时帧顶约 y=195，其上由 2D 底图+雾接续）；样式18 原生 1:1
+    viewScale = isGlassStyle() ? 0.68f : (1.0f / 0.65f);
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
   float viewR = (CX + (MAP_PY - CX) + 30) / sc;

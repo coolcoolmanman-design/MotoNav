@@ -13,6 +13,7 @@ static uint16_t mfcPalCur[256];
 static uint16_t mfcPalOld[256];
 static uint32_t mfcPalKeyCur = 0;
 static uint32_t mfcPalKeyOld = 0;
+static bool mfcBg = false;   // musicA.221：手机切后台（#mfc,0）后保留缓存帧继续画，年龄放宽到 600s（驶出帧范围仍拦截）
 
 static void *mfcAlloc(size_t n) { return ps_malloc(n); }
 static void mfcFree(void *p) { free(p); }
@@ -85,6 +86,7 @@ bool parseMapfc(const uint8_t *p, uint32_t len) {
     if (!keepOld) mfcOld.have = false;
   }
   mfcAt = millis();
+  mfcBg = false;   // musicA.221：新帧到达 = 回到前台推流
   mfcFrameId = h.frame;
   mfcPalKeyCur = 0;
   mfcPalKeyOld = 0;
@@ -97,11 +99,12 @@ bool parseMapfc(const uint8_t *p, uint32_t len) {
   return true;
 }
 
-// 语义帧现在能不能画：有帧、样式对、新鲜（切后台由 #mfc,0 瞬切 2D；前台宽裕 25s 绝不因 BLE 稍慢闪回 2D）、车还在帧范围内。
+// 语义帧现在能不能画：有帧、样式对、新鲜（前台 90s；musicA.221 切后台 #mfc,0 不再清帧，
+// 缓存帧年龄放宽到 600s 继续画建筑、帧外由 2D 底图接续）、车还在帧范围内（驶出即停用缓存）。
 static bool mfcUsableAt(float cx, float cy) {
   if (!mfcCur.have || !isMapfcStyle()) return false;
   unsigned long age = millis() - mfcAt;
-  if (age > 90000UL) return false;
+  if (age > (mfcBg ? 600000UL : 90000UL)) return false;
   // musicA.213：去掉「2D 底图有效时 25s 过期」的严门闸——切后台手机挂起/回放中断时，
   // 海外 HTTP 2D 底图一直新鲜反而把建筑顶掉（约 25s 后消失）。统一 90s；
   // 车开出帧范围仍由下方 cu/cv 检查拦截，过期帧不会与真实位置脱节显示。
@@ -195,22 +198,20 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     passed = 0x646E74;
   }
   if (overseas) {
-    // musicA.217 借鉴实拍海外底图/建筑（国内管线不动，Google/Apple 同一语义帧共用本表）：
-    // 昼 = 浅青灰通透地面 + 白/浅屋顶靠侧墙三阶与楼边描边分形 + 青色水系 + 道路深于地面一档；
-    // 夜 = 深蓝地面 + 蓝建筑块（屋顶亮于地面约 50 明度，侧墙三阶间隔约 10-19）。
-    // musicA.219 昼压暗/夜提亮向实拍靠。离线明度：16昼海外 地187/路163/绿170/水165/顶233/侧177/140/109
-    // （旧210/176/189/183/245/189/152/120）；16夜海外 地35/路69/顶91/侧72/59/48（旧27/54/76/58/47/37）。
-    // 国内16昼 地139/路239/顶198/侧145/110/81（旧151/255/215/159/121/89）；夜 地28/路66/顶79/侧60/48/38（旧0/49/48/35/25/18）。
+    // musicA.221：海外覆盖表按 .219 重写。.217 的浅青灰表（昼地#A9BFC7/路#8FA8B2/水#6FB2C8）
+    // 一直盖掉 .219 的海外昼色，实机饱和蓝/白楼即源于此（iOS 海外 2D 块不带 pal，饱和蓝在固件侧）。
+    // 样式16 海外 = .219 国内同档：昼灰蓝地#6E8FA8/雾白路#E8EEF2/白顶#DCE6EE+灰蓝侧墙三阶，
+    // 夜深蓝地#0A2438+蓝建筑块；仅侧墙略深于国内，帮白顶与雾白路分形。17 保 GTA 身份只降水体饱和，
+    // 18 昼地面压到灰蓝、路/顶回到雾白系，夜并入 #0A2438 系。Google/Apple 同一语义帧共用本表。
     if (themeIdx == ST_DAYNIGHT_GLASS) {
-      if (nightOn) { col[0]=0x10263E; col[1]=0x274A6B; col[2]=0x14362A; col[3]=0x0F3552; roof=0x3E6084; side=0x1A344F; }
-      else         { col[0]=0xA9BFC7; col[1]=0x8FA8B2; col[2]=0x93B48E; col[3]=0x6FB2C8; roof=0xE2EBEC; side=0x547282; }
+      if (nightOn) { col[0]=0x0A2438; col[1]=0x35506A; col[2]=0x0F2E22; col[3]=0x0A2A44; roof=0x3A5C7E; side=0x22425E; }
+      else         { col[0]=0x6E8FA8; col[1]=0xE8EEF2; col[2]=0x7FA08C; col[3]=0x5E93B8; roof=0xDCE6EE; side=0x6E8AA0; }
     } else if (themeIdx == ST_VICE_GLASS) {
-      // GTA 保留暖灰/靛紫主题身份，仅地面降饱和、建筑统一白顶蓝灰墙（昼）/蓝块（夜）
       if (nightOn) { col[0]=0x141A33; col[1]=0x2A3358; col[2]=0x14281F; col[3]=0x102E4A; roof=0x3A4E73; side=0x16233A; }
-      else         { col[0]=0xE3D5CE; col[1]=0xB9A8A2; col[2]=0xB5C4A8; col[3]=0x8FC6D4; roof=0xEDF3F4; side=0x6E7F8C; }
+      else         { col[0]=0xE3D5CE; col[1]=0xB9A8A2; col[2]=0xB5C4A8; col[3]=0x7FB0BE; roof=0xE6EEF2; side=0x6E7F8C; }
     } else {
-      if (nightOn) { col[0]=0x0D2138; col[1]=0x24425F; col[2]=0x123026; col[3]=0x0E3352; roof=0x38587A; side=0x162E47; }
-      else         { col[0]=0xCBD8DC; col[1]=0xA7BCC4; col[2]=0xB3CDB0; col[3]=0x86C2D6; roof=0xF4F7F7; side=0x64808F; }
+      if (nightOn) { col[0]=0x0A2438; col[1]=0x2C4A66; col[2]=0x123026; col[3]=0x0E3352; roof=0x38587A; side=0x1A344F; }
+      else         { col[0]=0xB8C9CE; col[1]=0xE8EEF2; col[2]=0xA8C0A8; col[3]=0x7FAEC6; roof=0xDCE6EE; side=0x5E7A8A; }
     }
   }
   mapfc_cls_pal(col, route, edge, passed, roof, side, cls);
@@ -273,8 +274,9 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
     }
     if (s < -1.5f) s = -1.5f;
     const float k = 1.0f - s;
-    const float ry = (C.D * s / k) * invSc;
-    const float lat = invSc / k;
+    const float u = t3dCompressU(C.D * s / k);         // musicA.221：独立 M04 路径接远景软压缩（与 2D 行表同公式）
+    const float ry = u * invSc;
+    const float lat = invSc * (C.D + u) / C.D;
     const float rx0 = (xa + 0.5f - CX) * lat;
 
     const float du0 = (rx0 * C.xf.cs + ry * C.xf.sn) * C.invX;
@@ -294,8 +296,8 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
       odv = (int32_t)lroundf((lat * C.oxf.sn * C.oInvY) * 65536.0f);
     }
 
-    float ff = (s - 0.78f) / (0.97f - 0.78f);
-    uint16_t fogA = ff <= 0 ? 0 : (ff >= 1.0f ? 180 : (uint16_t)(ff * 180.0f));
+    float ff = (s - 0.62f) / (0.97f - 0.62f);          // musicA.221：雾参数与融合路径同步 0.62/210
+    uint16_t fogA = ff <= 0 ? 0 : (ff >= 1.0f ? 210 : (uint16_t)(ff * 210.0f));
     const int W1 = (int)C.W - 1, H1 = (int)C.H - 1;
     const int OW1 = (int)C.OW - 1, OH1 = (int)C.OH - 1;
 
@@ -375,18 +377,18 @@ bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   const bool hasOld = mfcOld.have && mfcOld.px &&
                       mfcOld.h.tok == mfcCur.h.tok && mfcOld.h.frame == mfcCur.h.frame &&
                       mapfc_classy(mfcOld.h.fmt) &&
-                      (millis() - (unsigned long)mfcOld.t_ms < 25000UL);
+                      (millis() - (unsigned long)mfcOld.t_ms < (mfcBg ? 600000UL : 25000UL)));   // musicA.221：后台缓存期旧帧补边同步放宽
   if (hasOld) mfcBuildPalFor(&mfcOld, mfcPalOld, &mfcPalKeyOld);
 
   const mapfc_head_t *h = &mfcCur.h;
   mfcCtx.fb = fb;
   mfcCtx.hasOld = hasOld;
   mfcCtx.hasBg2D = hasBg2D;
-  // musicA.217 海外帧远景雾色跟海外地面（昼浅青灰/夜深蓝），不与新底图打架；国内不变
+  // musicA.221 海外帧远景雾色跟 .219 海外地面（16昼#6E8FA8/夜#0A2438，18昼#B8C9CE/夜#0A2438），不与新底图打架；国内不变
   mfcCtx.fogC = (mfcCur.h.tok == 2)
       ? mapfc_to565(themeIdx == ST_VICE_GLASS ? (nightOn ? 0x141A33 : 0xE3D5CE)
-                    : themeIdx == ST_DAYNIGHT_GLASS ? (nightOn ? 0x10263E : 0xA9BFC7)
-                    : (nightOn ? 0x0D2138 : 0xCBD8DC))
+                    : themeIdx == ST_DAYNIGHT_GLASS ? (nightOn ? 0x0A2438 : 0x6E8FA8)
+                    : (nightOn ? 0x0A2438 : 0xB8C9CE))
       : (isGlassStyle() ? C_BLOCK : mapfc_to565(nightOn ? 0x2A3542 : 0xDCDDDA));
   mfcCtx.W = h->w; mfcCtx.H = h->h;
   mfcCtx.OW = hasOld ? mfcOld.h.w : 0; mfcCtx.OH = hasOld ? mfcOld.h.h : 0;

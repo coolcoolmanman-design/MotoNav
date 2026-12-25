@@ -238,8 +238,9 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
     float s = (C.py - (y + 0.5f)) / C.span;
     if (s < -1.5f) s = -1.5f;
     const float k = 1.0f - s;
-    const float ry = (C.D * s / k) * invSc;
-    const float lat = invSc / k;
+    const float u = t3dCompressU(C.D * s / k);         // musicA.221：M04 融合路径接远景软压缩（与 2D 行表同公式，雾走 r.fog 0.62/210）
+    const float ry = u * invSc;
+    const float lat = invSc * (C.D + u) / C.D;
     const float rx0 = (xa + 0.5f - CX) * lat;
 
     const float du0 = (rx0 * C.xf.cs + ry * C.xf.sn) * C.invX;
@@ -332,6 +333,9 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
   RM.fb = gfx->getFramebuffer();
   if (rasHasPal) {                                     // v6.1 卫星图：用照片自带的颜色（夜间压暗）
     for (int i = 0; i < 16; i++) RM.pal[i] = (isGlassStyle() && nightOn) ? blendF(rasPal[i], C_BLACK, 210) : ((themeIdx != 0 && nightOn) ? blendF(rasPal[i], C_BLACK, 110) : rasPal[i]);
+    if (themeIdx == ST_DAYNIGHT_GLASS) {               // musicA.221 防御：样式16 海外 2D 块若带 pal，饱和蓝不得盖主题色，地/路/绿/水强制主题表
+      RM.pal[0] = C_BLOCK; RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
+    }
   } else {
     for (int i = 0; i < 16; i++) RM.pal[i] = C_BLOCK;
     RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
