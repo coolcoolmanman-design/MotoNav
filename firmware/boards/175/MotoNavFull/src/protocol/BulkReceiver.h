@@ -53,7 +53,7 @@ void handleBulk(const uint8_t *d, int n) {
   Bulk &b = bulks[type];
   BulkRxState &s = bulkRx[type];
   if (!b.buf || total == 0 || total > b.cap || parts == 0 || parts > 4096 || seq >= parts) {
-    if (type == 9 || type == 10) Serial.printf("[CROSS] 拒收 type=%d buf=%p total=%u cap=%u parts=%d seq=%d\n",
+    if (type == 9 || type == 10 || type == 14) Serial.printf("[BULK] 拒收 type=%d buf=%p total=%u cap=%u parts=%d seq=%d\n",
                                                type, (void*)b.buf, (unsigned)total, (unsigned)b.cap, parts, seq);
     return;
   }
@@ -62,7 +62,7 @@ void handleBulk(const uint8_t *d, int n) {
   bool restart = !newGen && seq == 0 && (b.got > 0 || b.done || s.poisoned);
   if (newGen || restart) {                            // 新的一份 / 同 id 整份重发：从头开始收
     if (type == 3) cancelPendingRaster();
-    if (type == 9 || type == 10) Serial.printf("[CROSS] rx start type=%d id=%d total=%u parts=%d\n",
+    if (type == 9 || type == 10 || type == 14) Serial.printf("[BULK] rx start type=%d id=%d total=%u parts=%d\n",
                                                type, id, (unsigned)total, parts);
     b.id = id; b.total = total; b.parts = (uint16_t)parts;
     bulkResetGen(type);
