@@ -1335,10 +1335,12 @@ final class MapFeeder: ObservableObject {
                     completion(res, .googleSemantic)
                     return
                 }
-                self?.googleM04CooldownUntil = Date().addingTimeInterval(60)   // 0.16.2.224：冷却 120→60s
+                // .234：截止/超时类失败只冷却 15s（.233 一帧超时锁 Google 60s、期间 Apple 双拍也完不成即零帧）；NO_BLD 等内容失败仍 60s
+                let isTimeout = err.localizedDescription.contains("截止") || err.localizedDescription.contains("超时")
+                self?.googleM04CooldownUntil = Date().addingTimeInterval(isTimeout ? 15 : 60)
                 // 0.16.2.229：SRC_SWITCH 可观测——Google 失败原因 + 冷却写 mfcStatus
                 if let self {
-                    self.setMfcResult("M04 Google源 \(self.mfcKeyState) 失败 SRC_SWITCH→Apple：\(err.localizedDescription)（Google冷却60s）")
+                    self.setMfcResult("M04 Google源 \(self.mfcKeyState) 失败 SRC_SWITCH→Apple：\(err.localizedDescription)（Google冷却\(isTimeout ? 15 : 60)s）")
                 }
                 MapPipelineTrace.event("mfc-google-fallback-apple", ["reason": err.localizedDescription])
                 // 0.16.2.233 硬截止：Google 已耗尽预算就不再串行回退 Apple 双拍
@@ -1356,12 +1358,15 @@ final class MapFeeder: ObservableObject {
         }
     }
 
-    /// 0.16.2.233：移动中取图硬截止。60km/h ≤6s，按车速缩放（100km/h→3.6s、
-    /// 30km/h→12s），夹在 [3.5, 15]s；低速/静止不设截止（nil，沿用各源看门狗）。
-    /// 宁可楼少不要迟到：截止后整帧放弃，下一 tick 按新车位重取。
+    /// 0.16.2.234 第九轮放宽：.233 截止 360/kmh（60km/h=6s）余量太薄——
+    /// 双拍固定沉降下限 1.65s、最坏重试链 4.3s，瓦片/渲染等待即全杀，
+    /// Google 超时进 60s 冷却直走 Apple、Apple 双拍 6s 内完不成，零 type14
+    /// （实测串口无 BULK/MFC、RAST age 增长）。改 600/kmh 夹 [8,15]s：
+    /// 60km/h=10s、100km/h=8s、40km/h=15s；迟到帧由前瞻+固件 partial-cover
+    /// 兜底，好过整帧放弃。低速/静止仍不设截止。
     private func mfcCaptureDeadline(kmh: Int) -> Date? {
         guard kmh >= 20 else { return nil }
-        return Date().addingTimeInterval(min(15.0, max(3.5, 360.0 / Double(kmh))))
+        return Date().addingTimeInterval(min(15.0, max(8.0, 600.0 / Double(kmh))))
     }
 
     /// 0.16.2.233 借鉴5：锚点位移阈值随车速——高速加密触发（锚点更贴车），
@@ -1502,12 +1507,12 @@ final class MapFeeder: ObservableObject {
                         }
                         // 0.16.2.233 流水线周期实测（取图→编码完成 +1.5s 传输余量）
                         // EMA 供下一帧锚点前瞻，夹 [3, 15]s 防单帧异常带偏 lead。
-                        let cycleSample = min(15.0, max(3.0, Date().timeIntervalSince(captureStartedAt) + 1.5))
+                        let cycleSample = min(15.0, max(3.0, Date().timeIntervalSince(captureStartedAt) + 3.0))   // .234 传输余量 1.5→3s（lead 原不含 BLE 传输时长）
                         self.mfcCycleEst = self.mfcCycleEst * 0.6 + cycleSample * 0.4
                         // 0.16.2.233 编码后新鲜度检查：车已开出本帧锚点覆盖（注定被
                         // 固件 out-of-frame 拒绝）则丢弃不发，下一 tick 按新车位重取，
                         // 不浪费 BLE 带宽发注定无用的 51KB。帧已入缓存供后台命中判定。
-                        let covM = max(120.0, min(230.0, 265.0 * Double(shot.mmX) / 1000.0))
+                        let covM = max(260.0, min(320.0, 265.0 * Double(shot.mmX) / 1000.0))   // .234 地板抬到 260>lead 封顶 210，mmX 异常时不再过冲全丢
                         if let p = self.pose, hypot(p.x - axLead, p.y - ayLead) > covM {
                             self.setMfcGate("本帧锚点已出覆盖（丢弃重取）")
                             MapPipelineTrace.event("mfc-stale-drop", ["kmh": p.kmh])
@@ -1691,6 +1696,14 @@ final class MapFeeder: ObservableObject {
         // 0.16.2.231：mfcBytes 未 ACK 同 id 补发、封顶 3 次。
         // 0.16.2.233：车已开出该帧锚点覆盖则不补发（补发只会再被固件
         // out-of-frame 拒绝并占带宽），放弃旧帧等下一帧新锚点。
+        // 0.16.2.234 队列卡死看门狗：type14 在途超 12s 判定 ATT 回调丢失/pump
+        // 停滞（pending 永久为真会让新鲜度后丢弃+guard+补发三处同源锁死、
+        // 帧永不发），作废在途分片解锁，下一帧照常发送。
+        if b.bulkPending(type: Self.TYPE_MAPFC), Date().timeIntervalSince(mfcSentAt) > 12.0 {
+            b.cancelBulk(type: Self.TYPE_MAPFC)
+            mfcAcked = true
+            setMfcGate("type14 在途超12s 已作废解锁")
+        }
         if mfcBytes != nil, !mfcAcked, mfcResendN < 3, Date().timeIntervalSince(mfcSentAt) > 4.0,
            !b.bulkPending(type: Self.TYPE_MAPFC) {
             let outOfCover = pose.flatMap { p in mfcSentAnchor.map { hypot(p.x - $0.x, p.y - $0.y) > mfcSentCovM } } ?? false

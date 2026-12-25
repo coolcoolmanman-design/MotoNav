@@ -83,7 +83,7 @@ struct BleBulkBarrier {
     /// barrier 次数 21→约 9（ATT 往返 ~100ms/次，传输数秒→约 1s 级）；
     /// 固件 RX 环 47 包 + BleWritePacer 6 片/20ms + canSendWriteWithoutResponse
     /// 背压三重限流，12 片一批不会冲爆接收环。
-    static let batch = 12
+    static let batch = 4   // .234 回退 .232 已实测值：.233 改 12 后国内海外 type14 全断、RAST age 增长，疑批量冲爆固件 RX 环致队列停滞；闩锁自清零修复保留
     private var commands = 0
     func requiresResponse(seq:Int,parts:Int,retry:Bool)->Bool {
         seq == 0 || seq == parts-1 || retry || commands>=Self.batch
