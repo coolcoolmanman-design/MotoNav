@@ -89,7 +89,7 @@ enum MapfcEncoder {
         let bevelPx: Int   // 0.16.2.226：倒角补墙深度（px），按源 m/px 折算同一物理墙高
         var bevelUpgrade: Bool = false  // .227 Apple：补墙可升级已捕获的浅墙
         static let amap = Shading(roofTol: 0.04, sideFull: 0.15, bevel: false, directional: false, hard: 6, minPx: 12, minSide: 3, bevelPx: 0)
-        static let google = Shading(roofTol: 0.02, sideFull: 0.08, bevel: true, directional: true, hard: 4, minPx: 6, minSide: 2, bevelPx: 3)
+        static let google = Shading(roofTol: 0.012, sideFull: 0.055, bevel: true, directional: true, hard: 3, minPx: 4, minSide: 2, bevelPx: 4, bevelUpgrade: true)  // .235 墙面加深
         // 0.16.2.226 Apple 白楼根因：realistic 屋顶/墙面同为近白、亮度差极小，
         // 绝大多数楼像素落 roof 类（浅青屋顶色）+ 倒角仅 2~3px（Apple 0.70m/px
         // 只折 1.4~2.1m 墙），整栋读成一片白。阈值再压（0.008/0.045）让微弱

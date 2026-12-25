@@ -1091,7 +1091,7 @@ final class MapFeeder: ObservableObject {
     // 0.16.2.233 第八轮（帧收齐但锚点出帧）：流水线周期实测 EMA（取图启动→编码
     // 完成 + 传输余量），锚点前瞻 = 车速 × 预估周期（初值 10s，封顶 210m）；
     // 上一帧发送锚点/覆盖供补发新鲜度判定（车已开出覆盖的旧帧不补发）。
-    private var mfcCycleEst: TimeInterval = 10.0
+    private var mfcCycleEst: TimeInterval = 5.5
     private var mfcSentAnchor: (x: Double, y: Double)?
     private var mfcSentCovM = 230.0
 
@@ -1320,7 +1320,7 @@ final class MapFeeder: ObservableObject {
             return
         }
         GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                        targetMpp: 1.10, centerForward: 150.0, deadline: deadline) { [weak self] res in   // 0.16.2.231 宽幅
+                                        targetMpp: 1.10, centerForward: 110.0, deadline: deadline) { [weak self] res in   // 0.16.2.231 宽幅
             switch res {
             case .success:
                 self?.googleM04CooldownUntil = .distantPast
@@ -1423,7 +1423,7 @@ final class MapFeeder: ObservableObject {
         // 10s，每帧编码完成 EMA 更新），封顶 210m。旧版固定 2s/65m，而真实
         // 周期 20-25s，帧收齐时车已开出锚点覆盖（[MFC] unusable out-of-frame）。
         // 硬截止+流水线把周期压回数秒后 lead 自动收敛，不会长期过度前瞻。
-        let leadM = min(150.0, max(0.0, Double(kmh) / 3.6 * mfcCycleEst))
+        let leadM = min(100.0, max(0.0, Double(kmh) / 3.6 * mfcCycleEst))
         let captureStartedAt = Date()
         let deadline = mfcCaptureDeadline(kmh: kmh)
         let rad = bearing * Double.pi / 180
@@ -1507,8 +1507,8 @@ final class MapFeeder: ObservableObject {
                         }
                         // 0.16.2.233 流水线周期实测（取图→编码完成 +1.5s 传输余量）
                         // EMA 供下一帧锚点前瞻，夹 [3, 15]s 防单帧异常带偏 lead。
-                        let cycleSample = min(15.0, max(3.0, Date().timeIntervalSince(captureStartedAt) + 3.0))   // .234 传输余量 1.5→3s（lead 原不含 BLE 传输时长）
-                        self.mfcCycleEst = self.mfcCycleEst * 0.6 + cycleSample * 0.4
+                        let cycleSample = min(15.0, max(3.0, Date().timeIntervalSince(captureStartedAt) + 1.5)) 传输余量 1.5→3s（lead 原不含 BLE 传输时长）
+                        self.mfcCycleEst = self.mfcCycleEst * 0.35 + cycleSample * 0.65
                         // 0.16.2.233 编码后新鲜度检查：车已开出本帧锚点覆盖（注定被
                         // 固件 out-of-frame 拒绝）则丢弃不发，下一 tick 按新车位重取，
                         // 不浪费 BLE 带宽发注定无用的 51KB。帧已入缓存供后台命中判定。
