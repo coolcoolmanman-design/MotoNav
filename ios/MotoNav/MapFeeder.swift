@@ -1507,7 +1507,7 @@ final class MapFeeder: ObservableObject {
                         }
                         // 0.16.2.233 流水线周期实测（取图→编码完成 +1.5s 传输余量）
                         // EMA 供下一帧锚点前瞻，夹 [3, 15]s 防单帧异常带偏 lead。
-                        let cycleSample = min(15.0, max(3.0, Date().timeIntervalSince(captureStartedAt) + 1.5)) 传输余量 1.5→3s（lead 原不含 BLE 传输时长）
+                        let cycleSample = min(15.0, max(3.0, Date().timeIntervalSince(captureStartedAt) + 1.5))  // .235 传输余量 1.5→3s（lead 原不含 BLE 传输时长）
                         self.mfcCycleEst = self.mfcCycleEst * 0.35 + cycleSample * 0.65
                         // 0.16.2.233 编码后新鲜度检查：车已开出本帧锚点覆盖（注定被
                         // 固件 out-of-frame 拒绝）则丢弃不发，下一 tick 按新车位重取，
