@@ -13,7 +13,7 @@ static uint16_t mfcPalCur[256];
 static uint16_t mfcPalOld[256];
 static uint32_t mfcPalKeyCur = 0;
 static uint32_t mfcPalKeyOld = 0;
-static bool mfcBg = false;   // musicA.221：手机切后台（#mfc,0）后保留缓存帧继续画，年龄放宽到 600s（驶出帧范围仍拦截）
+static bool mfcBg = false;   // musicA.221：手机切后台（#mfc,0）后保留缓存帧继续画，年龄放宽到 600s（.223 续作：完全驶出屏幕覆盖才停用，见 mfcUsableAt）
 
 static void *mfcAlloc(size_t n) { return ps_malloc(n); }
 static void mfcFree(void *p) { free(p); }
@@ -99,28 +99,68 @@ bool parseMapfc(const uint8_t *p, uint32_t len) {
   return true;
 }
 
+// musicA.223 续作：门闸改「屏幕覆盖」判定（旧版锚点 cu/cv 出帧+16px 就整帧停用，
+// 海外帧收齐却因锚点出帧被全有全无拦截，[MFC] unusable out-of-frame）。
+// 车在帧坐标 (cu,cv)（不钳制）：锚点出帧但帧矩形仍与屏幕视野相交 = 部分覆盖，
+// 照常渲染可见部分——逐像素采样本就查界，帧外由旧帧补边/2D 底图/雾色接续，
+// 帧缘 32px 羽化（mfcRows3D/mfcRows3DFused/mfcRows）。各方向允许的锚点出帧量
+// 按屏幕视野取（帧像素）：左右 ±240（屏半径 232）、车后 220（车头 y262 到屏底）、
+// 车前 420（3D 远景压缩 UMAX=560 下前方视野远大于帧高，帧在前方仍上屏）。
+// 完全出覆盖才停用；停用前先看旧帧：旧帧仍覆盖且年龄合格（后台 600s/前台 90s，
+// 与缓存策略一致）就把旧帧提升为当前帧降级显示，出覆盖的新帧作废留作解码槽。
+static bool mfcFrameCovers(const mapfc_t *f, float cx, float cy, float *cuOut, float *cvOut) {
+  mapfc_xf_t xf;
+  mapfc_xform(&f->h, cx, cy, 0, &xf);
+  if (cuOut) *cuOut = xf.cu;
+  if (cvOut) *cvOut = xf.cv;
+  return xf.cu >= -240.0f && xf.cu < (float)f->h.w + 240.0f &&
+         xf.cv >= -220.0f && xf.cv < (float)f->h.h + 420.0f;
+}
+
 // 语义帧现在能不能画：有帧、样式对、新鲜（前台 90s；musicA.221 切后台 #mfc,0 不再清帧，
-// 缓存帧年龄放宽到 600s 继续画建筑、帧外由 2D 底图接续）、车还在帧范围内（驶出即停用缓存）。
+// 缓存帧年龄放宽到 600s 继续画建筑、帧外由 2D 底图接续）、帧仍覆盖屏幕（部分覆盖也画）。
 static bool mfcUsableAt(float cx, float cy) {
   if (!mfcCur.have || !isMapfcStyle()) return false;
   unsigned long age = millis() - mfcAt;
   if (age > (mfcBg ? 600000UL : 90000UL)) return false;
   // musicA.213：去掉「2D 底图有效时 25s 过期」的严门闸——切后台手机挂起/回放中断时，
   // 海外 HTTP 2D 底图一直新鲜反而把建筑顶掉（约 25s 后消失）。统一 90s；
-  // 车开出帧范围仍由下方 cu/cv 检查拦截，过期帧不会与真实位置脱节显示。
+  // 车完全驶出帧的屏幕覆盖仍由下方覆盖检查拦截，过期帧不会与真实位置脱节显示。
   (void)rasterValid;
-  mapfc_xf_t xf;
-  mapfc_xform(&mfcCur.h, cx, cy, 0, &xf);
-  if (xf.cu < -16.0f || xf.cu >= (float)mfcCur.h.w + 16.0f ||
-      xf.cv < -16.0f || xf.cv >= (float)mfcCur.h.h + 16.0f) {
-    // musicA.222：车驶出帧覆盖时节流打印，串口区分「没收齐」与「收齐但过期/出覆盖」
-    static unsigned long lastLog = 0;
-    if (millis() - lastLog > 5000UL) { lastLog = millis();
-      Serial.printf("[MFC] unusable out-of-frame cu=%.0f cv=%.0f %ux%u age=%lus bg=%d\n",
-                    xf.cu, xf.cv, mfcCur.h.w, mfcCur.h.h, age / 1000UL, (int)mfcBg); }
-    return false;
+  float cu, cv;
+  if (mfcFrameCovers(&mfcCur, cx, cy, &cu, &cv)) {
+    if (cu < 0 || cu >= (float)mfcCur.h.w || cv < 0 || cv >= (float)mfcCur.h.h) {
+      // 锚点已出帧但帧仍部分上屏：降级渲染可见部分，节流打印与完全出覆盖区分
+      static unsigned long lastPartialLog = 0;
+      if (millis() - lastPartialLog > 5000UL) { lastPartialLog = millis();
+        Serial.printf("[MFC] partial-cover cu=%.0f cv=%.0f %ux%u age=%lus bg=%d (anchor out, frame on screen)\n",
+                      cu, cv, mfcCur.h.w, mfcCur.h.h, age / 1000UL, (int)mfcBg); }
+    }
+    return true;
   }
-  return true;
+  // 当前帧完全出覆盖：旧帧仍覆盖屏幕就提升旧帧降级显示（同 tok/frame 才同坐标系；
+  // 年龄从旧帧自身接收时刻算，后台 600s 与 mfcBg 缓存一致，前台 90s 同当前帧门闸）。
+  if (mfcOld.have && mfcOld.px && mapfc_classy(mfcOld.h.fmt) &&
+      mfcOld.h.tok == mfcCur.h.tok && mfcOld.h.frame == mfcCur.h.frame &&
+      millis() - (unsigned long)mfcOld.t_ms <= (mfcBg ? 600000UL : 90000UL) &&
+      mfcFrameCovers(&mfcOld, cx, cy, nullptr, nullptr)) {
+    mapfc_t tmp = mfcCur;
+    mfcCur = mfcOld;
+    mfcOld = tmp;
+    mfcOld.have = false;   // 出覆盖帧作废，px 缓冲留作下一帧解码槽（同 parseMapfc keepOld=false）
+    mfcAt = (uint32_t)mfcCur.t_ms;   // 年龄按提升帧自身接收时刻，不刷新
+    mfcPalKeyCur = 0;
+    mfcPalKeyOld = 0;
+    Serial.printf("[MFC] promote old frame (cur out-of-cover cu=%.0f cv=%.0f) age=%lus bg=%d\n",
+                  cu, cv, (millis() - mfcAt) / 1000UL, (int)mfcBg);
+    return true;
+  }
+  // 完全出覆盖且无旧帧可降级：停用回退 2D（打印保留，语义由 out-of-frame 改 out-of-cover）
+  static unsigned long lastLog = 0;
+  if (millis() - lastLog > 5000UL) { lastLog = millis();
+    Serial.printf("[MFC] unusable out-of-cover cu=%.0f cv=%.0f %ux%u age=%lus bg=%d\n",
+                  cu, cv, mfcCur.h.w, mfcCur.h.h, age / 1000UL, (int)mfcBg); }
+  return false;
 }
 static bool mfcUsable() { return mfcUsableAt(posX, posY); }
 
@@ -227,7 +267,12 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     // 昼楼边明度约129 vs 地面187/屋顶233）、特殊屋顶微青与普通屋顶区分。
     cls[MAPFC_C_ROAD_MINOR] = mapfc_mix(col[1], col[0], 90);
     cls[MAPFC_C_ROAD_MAIN]  = mapfc_mix(col[1], side, 70);
-    cls[MAPFC_C_BLD_EDGE]   = nightOn ? mapfc_mix(col[0], roof, 70) : mapfc_mix(col[0], side, 190);
+    // musicA.223 续作轮廓加深：楼边描边再压一档（昼 mix190->235 近侧墙深色、夜 70->110 提亮边），
+    // 屋顶-侧墙三阶拉开（lit 更亮/mid 更深/dark 再压暗），颜色语言不变（昼白顶、夜深蓝三阶）。
+    cls[MAPFC_C_BLD_EDGE]   = nightOn ? mapfc_mix(col[0], roof, 110) : mapfc_mix(col[0], side, 235);
+    cls[MAPFC_C_SIDE_LIT]   = mapfc_mix(roof, side, 90);
+    cls[MAPFC_C_SIDE_MID]   = mapfc_mix(roof, side, 205);
+    cls[MAPFC_C_SIDE_DARK]  = nightOn ? mapfc_mix(side, 0x000000, 48) : mapfc_mix(side, 0x14242F, 64);
     cls[MAPFC_C_ROOF_SP]    = mapfc_mix(roof, col[3], 60);
   }
   if (f->h.fmt == MAPFC_FMT_MIX8_DEFLATE && f->h.ncol > 0) {
@@ -248,6 +293,27 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
 static inline uint8_t mfcSampleIdx(const mapfc_t *f, int u, int v) {
   size_t off = mapfc_tile_off(f->h.w, f->h.h, u, v);
   return mapfc_idx(f, off);
+}
+
+// musicA.223 续作远景建筑渐隐：像素是不是建筑类（屋顶/侧墙/楼边 7..12）。
+// fmt3 下标是混色表条目，查表里 a/b 两类任一为建筑即算（抗锯齿边像素提前淡出正好柔边）；
+// fmt2 下标本身就是类别。只在远景行（bldExtra>0）调用，近景零开销。
+static inline bool mfcIsBld(const mapfc_t *f, uint8_t idx) {
+  if (f->h.fmt == MAPFC_FMT_MIX8_DEFLATE) {
+    uint16_t m = f->pal[idx];
+    uint8_t a = m & 15, b = (m >> 4) & 15;
+    return (a >= MAPFC_C_ROOF && a <= MAPFC_C_BLD_EDGE) || (b >= MAPFC_C_ROOF && b <= MAPFC_C_BLD_EDGE);
+  }
+  return idx >= MAPFC_C_ROOF && idx <= MAPFC_C_BLD_EDGE;
+}
+
+// 建筑层远端额外雾量（0..120）：s=0.43 起淡（正对应远景压缩 U0=180 的起点 u=D*s/(1-s)=180），
+// 早于地面雾 0.62；到地平线 s=0.97 时建筑总雾 210+120 封顶 256 全溶入地面雾色，
+// 地面/道路仍只吃原雾——建筑先渐隐、不在帧顶/远端硬切，与 U0=180/UMAX=560 压缩协调。
+static inline uint16_t mfcBldFogExtra(float s) {
+  if (s <= 0.43f) return 0;
+  float e = (s - 0.43f) / (0.97f - 0.43f) * 120.0f;
+  return e >= 120.0f ? 120 : (uint16_t)e;
 }
 
 struct MfcRowCtx {
@@ -305,35 +371,33 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
 
     float ff = (s - 0.62f) / (0.97f - 0.62f);          // musicA.221：雾参数与融合路径同步 0.62/210
     uint16_t fogA = ff <= 0 ? 0 : (ff >= 1.0f ? 210 : (uint16_t)(ff * 210.0f));
+    const uint16_t bldExtra = mfcBldFogExtra(s);       // musicA.223 续作：建筑层远端渐隐（见 mfcBldFogExtra）
     const int W1 = (int)C.W - 1, H1 = (int)C.H - 1;
     const int OW1 = (int)C.OW - 1, OH1 = (int)C.OH - 1;
 
     for (int x = xa; x <= xb; x++, u += du, v += dv, ou += odu, ov += odv) {
       int ui = u >> 16, vi = v >> 16;
       if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
-        uint16_t col = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
-        if (fogA) col = blendF(col, C.fogC, fogA);
-        if (C.hasBg2D) {
-          int ex = ui < (W1 - ui) ? ui : (W1 - ui);
-          int ey = vi < (H1 - vi) ? vi : (H1 - vi);
-          int ed = ex < ey ? ex : ey;
-          row[x] = (ed < 16) ? blendF(row[x], col, (uint32_t)(ed + 1) * 16) : col;
-        } else {
-          row[x] = col;
-        }
+        uint8_t idx = mfcSampleIdx(&mfcCur, ui, vi);
+        uint16_t col = mfcPalCur[idx];
+        uint32_t fogEff = fogA + ((bldExtra && mfcIsBld(&mfcCur, idx)) ? bldExtra : 0);
+        if (fogEff) col = blendF(col, C.fogC, fogEff > 256 ? 256 : fogEff);
+        // 帧缘羽化 16->32px（部分覆盖时帧边落在屏内，不硬切）；无 2D 底图时向雾色羽化
+        int ex = ui < (W1 - ui) ? ui : (W1 - ui);
+        int ey = vi < (H1 - vi) ? vi : (H1 - vi);
+        int ed = ex < ey ? ex : ey;
+        row[x] = (ed < 32) ? blendF(C.hasBg2D ? row[x] : C.fogC, col, (uint32_t)(ed + 1) * 8) : col;
       } else if (C.hasOld) {
         int oui = ou >> 16, ovi = ov >> 16;
         if ((uint32_t)oui < C.OW && (uint32_t)ovi < C.OH) {
-          uint16_t col = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
-          if (fogA) col = blendF(col, C.fogC, fogA);
-          if (C.hasBg2D) {
-            int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
-            int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
-            int ed = ex < ey ? ex : ey;
-            row[x] = (ed < 16) ? blendF(row[x], col, (uint32_t)(ed + 1) * 16) : col;
-          } else {
-            row[x] = col;
-          }
+          uint8_t idx = mfcSampleIdx(&mfcOld, oui, ovi);
+          uint16_t col = mfcPalOld[idx];
+          uint32_t fogEff = fogA + ((bldExtra && mfcIsBld(&mfcOld, idx)) ? bldExtra : 0);
+          if (fogEff) col = blendF(col, C.fogC, fogEff > 256 ? 256 : fogEff);
+          int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
+          int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
+          int ed = ex < ey ? ex : ey;
+          row[x] = (ed < 32) ? blendF(C.hasBg2D ? row[x] : C.fogC, col, (uint32_t)(ed + 1) * 8) : col;
         } else if (!C.hasBg2D) {
           row[x] = C.fogC;
         }
@@ -357,14 +421,25 @@ static void __attribute__((optimize("O3"))) mfcRows(int y0, int y1, int step) {
     int32_t ou = C.hasOld ? (int32_t)lroundf((C.oxf.cu + dx * C.oxf.cs - dy * C.oxf.sn - 0.5f) * 65536.0f) : 0;
     int32_t ov = C.hasOld ? (int32_t)lroundf((C.oxf.cv + dx * C.oxf.sn + dy * C.oxf.cs - 0.5f) * 65536.0f) : 0;
     uint16_t *row = C.fb + y * LCD_WIDTH;
+    const int W1 = (int)C.W - 1, H1 = (int)C.H - 1;
+    const int OW1 = (int)C.OW - 1, OH1 = (int)C.OH - 1;
     for (int x = xa; x <= xb; x++, u += C.fix, v += C.fiy, ou += C.ofix, ov += C.ofiy) {
       int ui = u >> 16, vi = v >> 16;
       if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
-        row[x] = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+        uint16_t col = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+        // musicA.223 续作：平面路径同样帧缘 32px 羽化向雾色（部分覆盖不硬切）
+        int ex = ui < (W1 - ui) ? ui : (W1 - ui);
+        int ey = vi < (H1 - vi) ? vi : (H1 - vi);
+        int ed = ex < ey ? ex : ey;
+        row[x] = (ed < 32 && !C.hasBg2D) ? blendF(C.fogC, col, (uint32_t)(ed + 1) * 8) : col;
       } else if (C.hasOld) {
         int oui = ou >> 16, ovi = ov >> 16;
         if ((uint32_t)oui < C.OW && (uint32_t)ovi < C.OH) {
-          row[x] = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+          uint16_t col = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+          int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
+          int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
+          int ed = ex < ey ? ex : ey;
+          row[x] = (ed < 32 && !C.hasBg2D) ? blendF(C.fogC, col, (uint32_t)(ed + 1) * 8) : col;
         } else if (!C.hasBg2D) {
           row[x] = C.fogC;
         }

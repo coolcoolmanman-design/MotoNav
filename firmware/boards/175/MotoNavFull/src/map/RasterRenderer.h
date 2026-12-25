@@ -263,17 +263,21 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
     int32_t rU = r.U0 + (xa - CX) * r.DU;
     int32_t rV = r.V0 + (xa - CX) * r.DV;
     const uint16_t fog = r.fog;
+    const uint16_t bldExtra = mfcBldFogExtra(s);   // musicA.223 续作：建筑层远端渐隐（s=0.43 起，早于地面雾 0.62）
 
     for (int x = xa; x <= xb; x++, u += du, v += dv, ou += odu, ov += odv, rU += r.DU, rV += r.DV) {
       int ui = u >> 16, vi = v >> 16;
       uint16_t color;
+      bool isBld = false;
       if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
-        color = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+        uint8_t midx = mfcSampleIdx(&mfcCur, ui, vi);
+        color = mfcPalCur[midx];
+        isBld = bldExtra && mfcIsBld(&mfcCur, midx);
         if (C.hasBg2D) {
           int ex = ui < (W1 - ui) ? ui : (W1 - ui);
           int ey = vi < (H1 - vi) ? vi : (H1 - vi);
           int ed = ex < ey ? ex : ey;
-          if (ed < 16) {
+          if (ed < 32) {   // musicA.223 续作：帧缘羽化 16->32px，部分覆盖帧边不硬切
             const int rui = rU >> 16, rvi = rV >> 16;
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
@@ -283,17 +287,19 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
             } else {
               bg = pal[idx];
             }
-            color = blendF(bg, color, (uint32_t)(ed + 1) * 16);
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 8);
           }
         }
       } else if (C.hasOld && (uint32_t)(ou >> 16) < C.OW && (uint32_t)(ov >> 16) < C.OH) {
         int oui = ou >> 16, ovi = ov >> 16;
-        color = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+        uint8_t midx = mfcSampleIdx(&mfcOld, oui, ovi);
+        color = mfcPalOld[midx];
+        isBld = bldExtra && mfcIsBld(&mfcOld, midx);
         if (C.hasBg2D) {
           int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
           int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
           int ed = ex < ey ? ex : ey;
-          if (ed < 16) {
+          if (ed < 32) {
             const int rui = rU >> 16, rvi = rV >> 16;
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
@@ -303,7 +309,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
             } else {
               bg = pal[idx];
             }
-            color = blendF(bg, color, (uint32_t)(ed + 1) * 16);
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 8);
           }
         }
       } else if (C.hasBg2D) {
@@ -318,7 +324,10 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
       } else {
         color = haze;
       }
-      if (fog) color = (fog >= 256) ? haze : blendF(color, haze, fog);
+      {   // 建筑像素吃额外雾量：远端先溶入地面雾色，地面/道路只吃原雾（不硬切）
+        uint32_t fogEff = fog + (isBld ? bldExtra : 0);
+        if (fogEff) color = (fogEff >= 256) ? haze : blendF(color, haze, fogEff);
+      }
       row[x] = color;
     }
   }
@@ -335,7 +344,7 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
     for (int i = 0; i < 16; i++) RM.pal[i] = (isGlassStyle() && nightOn) ? blendF(rasPal[i], C_BLACK, 210) : ((themeIdx != 0 && nightOn) ? blendF(rasPal[i], C_BLACK, 110) : rasPal[i]);
     if (themeIdx == ST_DAYNIGHT_GLASS) {               // musicA.221 防御：样式16 海外 2D 块若带 pal，饱和蓝不得盖主题色，地/路/绿/水强制主题表
       RM.pal[0] = C_BLOCK; RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
-      if (!nightOn) { RM.pal[4]=RM.pal[6]=RM.pal[11]=0xFFFF; RM.pal[5]=RM.pal[7]=RM.pal[12]=0x4B4F; RM.pal[8]=0x6C54; RM.pal[9]=0xF7BF; RM.pal[10]=0x6C54; }  // musicA.223 手机pal建筑索引不得盖主题白顶/深描边
+      if (!nightOn) { RM.pal[4]=RM.pal[6]=RM.pal[11]=0xFFFF; RM.pal[5]=RM.pal[7]=RM.pal[12]=0x324B; RM.pal[8]=0x5370; RM.pal[9]=0xF7BF; RM.pal[10]=0x5370;   // .223 续作描边/背光墙再压暗 }  // musicA.223 手机pal建筑索引不得盖主题白顶/深描边
     }
   } else {
     for (int i = 0; i < 16; i++) RM.pal[i] = C_BLOCK;

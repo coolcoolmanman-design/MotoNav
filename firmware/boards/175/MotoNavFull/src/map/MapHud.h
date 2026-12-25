@@ -158,7 +158,7 @@ void drawCrossLanes() {
   if (!(laneN > 0 && ringActive)) return;
   const int H = CROSS_LANE_H, MAXW = CROSS_LANE_MAXW;
   int lw = (int)(fminf(36.0f * H / 32, (float)MAXW / laneN) * laneN);
-  const int y = CROSS_LANE_Y;
+  const int y = crossLaneY();   // musicA.223 续作：随 inset 下沿（两段式尺寸）
   dimRect(CX - lw / 2 - 9, y - 4, lw + 18, H + 8, 10, 70);
   drawLanesAt(CX, y, MAXW, H);
 }

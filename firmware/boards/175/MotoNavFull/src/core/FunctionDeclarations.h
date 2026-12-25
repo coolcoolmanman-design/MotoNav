@@ -230,6 +230,8 @@ void drawMapFrame();
 bool parseCross(const uint8_t *b, uint32_t n, int gen);   // musicA.35 gen = bulk 头里的路口代 id
 bool crossReady();
 void drawCrossOverlay();                         // musicA.28 B 方案：路口图浮窗
+void crossDispRect(int &x, int &y, int &w, int &h);  // musicA.223 续作：居中 inset 矩形（两段式接管）
+int crossLaneY();                                // 车道胶囊 y（随 inset 下沿）
 void updateStats();
 void updateRingTarget();
 void animateRing();

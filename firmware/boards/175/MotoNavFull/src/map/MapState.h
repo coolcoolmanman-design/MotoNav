@@ -27,10 +27,18 @@ RouteSegmentCache<256> routeSegmentCache;
 //   （原来 size4 数字从 44 画到约 74，和窗口顶只差 2px，实机会压字）；下沿仍 246 让开 y=262 的车头。
 //   高度随之 174→150，比例 272:150 ≈ 1.81:1，更接近竞品的 1.78:1，看着像「一条横窗」而不是贴纸。
 //   圆角 18→6、去掉双层投影，卡片自身重量降下来，白天浅底时尤其不抢戏。
-#define CROSS_W       272
+#define CROSS_W       272           // 协议全图尺寸（缓冲/解析用，勿改）
 #define CROSS_H       150
-#define CROSS_X       97            // (466-272)/2，水平居中
-#define CROSS_Y       96
+// musicA.223 续作借鉴参考视频：显示改居中 inset 两段式（原固定 272x150 占屏宽 58%）。
+// 图到先以 216x119 小窗居中（46% 屏宽，不遮中央导航信息）；临近路口（navDist<=150m，
+// MAP_NEAR_M）接管放大到 248x137（约屏宽一半）。上沿固定 96 让开顶部车速，
+// 下沿 215/233 让开 y=262 车头；读秒大徽本就让位 crossReady，车道胶囊压 inset 下沿。
+// 实际矩形由 CrossImage.h crossDispRect() 按接管状态算（带锁存防边界抖动）。
+#define CROSS_DW_FAR  216
+#define CROSS_DH_FAR  119
+#define CROSS_DW_NEAR 248
+#define CROSS_DH_NEAR 137
+#define CROSS_DY      96
 #define CROSS_CORNER  6
 #define CROSS_HDR     38            // 2(magic+ver) + 2(w) + 2(h) + 32(调色板)
 #define CROSS_MAX     (150 * 1024)  // 压缩包上限
@@ -53,10 +61,10 @@ RouteSegmentCache<256> routeSegmentCache;
 // musicA.34：33 版压进卡片 12px 时胶囊底衬正好压到 MAP_PY=262，车头三角（244~276）
 // 只剩 262~276 一截梯形底、尖端没了，看着不像箭头。上移 10px（压入 22px）后底衬到 252，
 // 箭头露出约 24px、前方引导线也露出一点点；胶囊半透明（keep=70），多压的图仍隐约可见。
-// drawCrossLanes() 与 addHudObstacles() 共用这三个值，改一处即可。
+// drawCrossLanes() 与 addHudObstacles() 共用 crossLaneY()，改一处即可。
 #define CROSS_LANE_H     24
 #define CROSS_LANE_MAXW  140
-#define CROSS_LANE_Y     (CROSS_Y + CROSS_H - 22)   // 224（musicA.33 是 234）
+// 车道胶囊 y 随 inset 下沿走：CrossImage.h crossLaneY()（musicA.223 续作两段式尺寸）
 uint8_t  *crossIdx = nullptr;      // CROSS_W * CROSS_H 个索引（PSRAM，VectorMapReceiver 里分配）
 uint8_t  *crossPrev = nullptr;     // CROSS_PW * CROSS_PH 预览索引
 uint16_t  crossPal[16];            // 全图调色板（0..CROSS_PAL_N-1 有效）
@@ -163,16 +171,16 @@ static inline bool isVectorHeroTheme() { return themeIdx == ST_VECTOR; }
 // Option B 昼夜通透 3D 楼块 & 扩展索引配色（musicA.218：昼压暗雾白 + 夜提亮深蓝 + 双面光影墙 + 路缘描边 + 建筑投影）
 #define DN_D_ROOF      0xFFFF   // 日间雾白楼顶 (musicA.218 压暗防过曝)
 #define DN_D_ROOF_T    0xFFFF   // 日间高层雾白楼顶
-#define DN_D_ROOF_E    0x4B4F   // 日间冰蓝屋顶棱边
+#define DN_D_ROOF_E    0x324B   // 日间深灰蓝屋顶棱边（musicA.223 续作描边加深，原 0x4B4F）
 #define DN_D_WALL      0xBE5B   // 日间受光墙面（冰灰白）
 #define DN_D_WALL_LIT  0xBE5B
-#define DN_D_WALL_SHD  0x6C54   // 日间背光侧墙（冷蓝灰）
+#define DN_D_WALL_SHD  0x5370   // 日间背光侧墙（冷蓝灰，.223 续作压暗拉开屋顶-侧墙对比）
 #define DN_D_ROAD_CAS  0x23B1   // 日间道路外描边（抗锯齿）
 #define DN_D_ROAD_ART  0xE75D   // 日间主干道雾白
 #define DN_D_SHADOW    0x2412   // 日间建筑地面投影
 #define DN_N_ROOF      0x2A6D   // 夜间钢蓝楼顶 (musicA.218 提亮)
 #define DN_N_ROOF_T    0x4330   // 夜间高层楼顶（略亮）
-#define DN_N_ROOF_E    0x53D3   // 夜间青灰玻璃棱边
+#define DN_N_ROOF_E    0x64B6   // 夜间青灰玻璃棱边（.223 续作提亮，深蓝底上轮廓更清）
 #define DN_N_WALL      0x19CA   // 夜间受光侧墙
 #define DN_N_WALL_LIT  0x19CA
 #define DN_N_WALL_SHD  0x1147   // 夜间背光深蓝墙

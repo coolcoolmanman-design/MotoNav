@@ -284,7 +284,8 @@ void addHudObstacles() {
   if (laneN > 0 && ringActive) {                                    // 与倒计时及车道绘制同步
     if (crossReady()) {                                             // musicA.33：胶囊压在浮窗下沿
       int lw = (int)(fminf(36.0f * CROSS_LANE_H / 32, (float)CROSS_LANE_MAXW / laneN) * laneN);
-      obsAdd(CX - lw / 2 - 9, CROSS_LANE_Y - 4, CX + lw / 2 + 9, CROSS_LANE_Y + CROSS_LANE_H + 4);
+      const int laneY = crossLaneY();   // musicA.223 续作：随 inset 下沿
+      obsAdd(CX - lw / 2 - 9, laneY - 4, CX + lw / 2 + 9, laneY + CROSS_LANE_H + 4);
     } else {
       const int H = 30, MAXW = 210;
       int lw = (int)(fminf(36.0f * H / 32, (float)MAXW / laneN) * laneN);
