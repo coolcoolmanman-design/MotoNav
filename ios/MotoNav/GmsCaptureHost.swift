@@ -322,8 +322,8 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         let mask = MapfcEncoder.buildingMask(plain: plain, with: pixels, w: side, h: side, shading: .google, bearing: cur.bearing)
         let px = mask?.pixels ?? 0, top = mask?.topPixels ?? 0
         if px > cur.bestPixels { cur.bestPixels = px; cur.withPixels = pixels }
-        let coverOK = px >= 600 && top >= 60
-        let goodEnough = px >= 600 && cur.bldRetries >= 2
+        let coverOK = px >= 3000 && top >= 200  // .235 验收600px太低，淡出未完成帧过关致建筑淡
+        let goodEnough = px >= 3000 && cur.bldRetries >= 2
         // 0.16.2.233：硬截止剩余 ≤1s 不再重试——宁可楼少不要迟到，整帧放弃重取。
         if !coverOK && !goodEnough && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0
             && (cur.deadline.map { $0.timeIntervalSinceNow > 1.0 } ?? true) {

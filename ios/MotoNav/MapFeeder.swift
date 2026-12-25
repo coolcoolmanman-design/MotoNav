@@ -1423,7 +1423,7 @@ final class MapFeeder: ObservableObject {
         // 10s，每帧编码完成 EMA 更新），封顶 210m。旧版固定 2s/65m，而真实
         // 周期 20-25s，帧收齐时车已开出锚点覆盖（[MFC] unusable out-of-frame）。
         // 硬截止+流水线把周期压回数秒后 lead 自动收敛，不会长期过度前瞻。
-        let leadM = min(210.0, max(0.0, Double(kmh) / 3.6 * mfcCycleEst))
+        let leadM = min(150.0, max(0.0, Double(kmh) / 3.6 * mfcCycleEst))
         let captureStartedAt = Date()
         let deadline = mfcCaptureDeadline(kmh: kmh)
         let rad = bearing * Double.pi / 180

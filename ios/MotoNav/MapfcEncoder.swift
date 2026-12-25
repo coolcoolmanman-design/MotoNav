@@ -29,7 +29,7 @@ enum MapfcEncoder {
     static let srcEdge   = 0x0000FF
     static let srcPassed = 0xFF0000
 
-    static let sideLitMax = 160
+    static let sideLitMax = 110  // .235 墙面少落最浅sideLit，多sideMid加深轮廓
     static let sideMidMax = 224
 
     struct Meta {
