@@ -390,7 +390,7 @@ enum MapfcEncoder {
 
     static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta,
                           hardThreshold: Int? = nil,
-                          baseKind: BaseKind = .amap) -> (data: Data, bldCount: Int, ncol: Int, bldPixels: Int, topPixels: Int)? {
+                          baseKind: BaseKind = .amap) -> (data: Data, bldCount: Int, ncol: Int, bldPixels: Int, topPixels: Int, diffPixels: Int, maskNil: Bool)? {
         guard w > 0, h > 0, w <= 640, h <= 640, w * h <= 640 * 512 else { return nil }
         let n = w * h
         guard plain.count == n, withBuildings.count == n else { return nil }
@@ -403,6 +403,11 @@ enum MapfcEncoder {
         case .googleSemantic: shading = .google
         case .apple: shading = .apple
         }
+        // 0.16.2.229 原因码差分统计：diffPixels = 逐像素色差 ≥ hard 阈值的像素数，
+        // 区分 NO_BLD（差分=0，plain/with 无楼差）与 MASK_NIL（差分>0 但掩膜 nil）。
+        let hardTh = max(2, hardThreshold ?? shading.hard)
+        var diffPixels = 0
+        for i in 0..<n where chDiff(plain[i], withBuildings[i]) >= hardTh { diffPixels += 1 }
         let mask = buildingMask(plain: plain, with: withBuildings, w: w, h: h,
                                 hardThreshold: hardThreshold, shading: shading,
                                 bearing: meta.bearing)
@@ -494,7 +499,8 @@ enum MapfcEncoder {
         u16(mt.table.count); u16(0)
         for entry in mt.table { u16(Int(entry)) }
         out.append(z)
-        return (out, mask?.count ?? 0, mt.table.count, mask?.pixels ?? 0, mask?.topPixels ?? 0)
+        return (out, mask?.count ?? 0, mt.table.count, mask?.pixels ?? 0, mask?.topPixels ?? 0,
+                diffPixels, mask == nil)
     }
 
     /// 16×16 分块 8bit 布局（同 S3-Gate FullColor.pack8 / 固件 mapfc_tile_off）

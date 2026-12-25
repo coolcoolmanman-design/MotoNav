@@ -307,11 +307,21 @@ enum OverseasRaster {
                                 snapLegacy.start { s3, _ in
                                     DispatchQueue.global(qos: .userInitiated).async {
                                         var bestP2 = p2
+                                        var bestPx = m1?.pixels ?? 0
                                         if let cg3 = s3?.image.cgImage,
                                            let p3 = try? decodePixelsExact(cg3, width: side, height: side),
                                            let m3 = MapfcEncoder.buildingMask(plain: p1, with: p3, w: side, h: side, shading: .apple, bearing: bearing),
-                                           m3.pixels > (m1?.pixels ?? 0) {
+                                           m3.pixels > bestPx {
                                             bestP2 = p3
+                                            bestPx = m3.pixels
+                                        }
+                                        // 0.16.2.229 零楼不算成功（断点 1b Apple 同病）：realistic+legacy
+                                        // 两拍 best <600px 返回 failure 标记，不再无条件 success 发零楼帧。
+                                        guard bestPx >= 600 else {
+                                            DispatchQueue.main.async {
+                                                finish(.failure(Fail("Apple M04 无建筑 NO_BLD best=\(bestPx)px")))
+                                            }
+                                            return
                                         }
                                         let shot = AmapCaptureHost.M04Shot(
                                             plain: p1, withBuildings: bestP2, width: side, height: side,

@@ -43,6 +43,8 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         var earliestCapture = Date.distantPast   // 0.16.2.226：阶段最小沉降时刻，snapshotReady 不得提前
         var bldRetries: Int
         var stage: Stage
+        var plainRetried = false        // 0.16.2.229：差分零楼时 plain 自愈重拍只做一次
+        var buildingsOffAt = Date.distantPast  // 0.16.2.229：最近一次关楼时刻，plain 不得早于其后 1.0s
     }
 
     private enum Stage {
@@ -189,6 +191,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         // 0.16.2.227 回退 .224 反转双拍到 .223 已实测顺序：关楼先拍 plain，再开楼拍 with。
         // 离线复现证明 plain 残留楼影 a>=0.95 时差分归零；先拍 with 再关楼无法保证 plain 干净。
         m.isBuildingsEnabled = false
+        job?.buildingsOffAt = Date()   // 0.16.2.229：plain 最早时刻以关楼时刻为锚（≥关楼后 1.0s）
         let cam = GMSCameraPosition(
             target: center,
             zoom: j.zoom,
@@ -237,7 +240,10 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         cur.mmX = max(250, min(4000, mmX))
         cur.mmY = max(250, min(4000, mmY))
         cur.stage = .waitPlain
-        cur.earliestCapture = Date().addingTimeInterval(0.45)
+        // 0.16.2.229：plain 最早 = max(标定后 0.45s, 关楼后 1.0s)。旧版关楼→约 0.61s 就拍 plain，
+        // 上一帧 keepWarm 开楼的淡出未完 plain 带楼、差分归零且永不自愈（断点 1a）。
+        cur.earliestCapture = max(Date().addingTimeInterval(0.45),
+                                  cur.buildingsOffAt.addingTimeInterval(1.0))
         job = cur
         scheduleCapture(jobId: cur.id, delay: 0.45)
     }
@@ -261,8 +267,18 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         settleWork = item
         // 不早于本阶段最小沉降时刻（关楼后 plain 里的楼消失、开楼后挤出都要时间；
         // snapshotReady 只能顺延不能提前，否则 plain 残留楼影与 with 差分≈0）。
+        // 0.16.2.229 防饿死：同 stage 顺延上限 floor+0.5s——snapshotReady 高频回调
+        // 反复取消重排会把截图无限推后；已过 floor+0.5s 时立即拍（渲染守卫兜底重排）。
         let floor = job?.earliestCapture.timeIntervalSinceNow ?? 0
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, floor), execute: item)
+        let wait: TimeInterval
+        if floor > 0 {
+            wait = min(max(delay, floor), floor + 0.5)
+        } else if floor < -0.5 {
+            wait = 0
+        } else {
+            wait = delay
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: item)
     }
 
     private func performCapture(jobId: Int) {
@@ -275,6 +291,9 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         let side = Self.m04Side
         guard let pixels = snapshotPixels(of: m, width: side, height: side),
               Self.hasRenderedMap(pixels, side: side) else {
+            // 0.16.2.229：重置沉降锚点再重排，避免防饿死上限让空帧重试零间隔自旋
+            cur.earliestCapture = Date().addingTimeInterval(0.45)
+            job = cur
             scheduleCapture(jobId: jobId, delay: 0.45)
             return
         }
@@ -297,14 +316,35 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         let goodEnough = px >= 600 && cur.bldRetries >= 2
         if !coverOK && !goodEnough && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
             cur.bldRetries += 1
+            // 0.16.2.229 plain 自愈：差分零楼（best=0）先怀疑 plain 被上一帧楼影污染，
+            // 关楼等 ≥1.0s 重拍 plain 再开楼拍 with（只做一次）；旧版重试只重拍 with、
+            // plain 永不重拍，污染自持续永不自愈（断点 1a）。
+            if cur.bestPixels <= 0 && !cur.plainRetried {
+                cur.plainRetried = true
+                cur.stage = .waitPlain
+                cur.plainPixels = nil
+                cur.withPixels = nil
+                cur.bestPixels = -1
+                cur.buildingsOffAt = Date()
+                cur.earliestCapture = Date().addingTimeInterval(1.0)
+                job = cur
+                m.isBuildingsEnabled = false
+                scheduleCapture(jobId: jobId, delay: 1.0)
+                return
+            }
             cur.earliestCapture = Date().addingTimeInterval(0.50)
             job = cur
             scheduleCapture(jobId: jobId, delay: 0.50)
             return
         }
         job = cur
+        // 0.16.2.229 零楼不算成功（断点 1b）：best <600px 返回 failure，
+        // 触发 MapFeeder 同帧回退 Apple + Google 冷却，不再把零楼帧当成功下发。
+        guard cur.bestPixels >= 600 else {
+            finish(.failure(MapProcessingError.invalid("Google M04 无建筑 NO_BLD best=\(max(0, cur.bestPixels))px")))
+            return
+        }
         guard let plain = cur.plainPixels, let withB = cur.withPixels else { return }
-        m.isBuildingsEnabled = true   // 立即重新开楼，为下一帧远景挤出预热
         let shot = AmapCaptureHost.M04Shot(
             plain: plain, withBuildings: withB,
             width: side, height: side,
@@ -361,13 +401,9 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         timer?.invalidate(); timer = nil
         guard let done = pending else { return }
         pending = nil; job = nil; serial += 1
-        let t = Settings.shared.theme
-        let keepWarm = (UIApplication.shared.applicationState == .active
-                        && Settings.shared.overseasNav
-                        && (t == 16 || t == 17 || t == 18))
-        if !keepWarm {
-            map?.isBuildingsEnabled = false
-        }
+        // 0.16.2.229：finish 一律关楼，取消 keepWarm 预热——保开楼会让下一帧 plain
+        // 在楼淡出未完时拍到带楼底图、差分归零（断点 1a 自持续污染源头）。
+        map?.isBuildingsEnabled = false
         done(result)
     }
 

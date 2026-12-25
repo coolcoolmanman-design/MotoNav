@@ -1956,6 +1956,7 @@ struct ContentView: View {
                     if !map.buildingInfo.isEmpty { Text(map.buildingInfo).font(.caption).foregroundColor(ContentView.sub) }
                 }
                 if !map.status.isEmpty { Text(map.status).font(.caption).foregroundColor(ContentView.sub) }   // 0.16.2.224：显示 M04 帧源/楼数，可确认 Apple 托底是否在工作
+                Text(map.mfcStatus).font(.caption).foregroundColor(ContentView.sub)   // 0.16.2.229：M04 独立状态行（源/Key/楼数/原因码/门闸/冷却），不被 2D 块状态覆盖
                 Text(map.offlineStatus).font(.caption).foregroundColor(ContentView.sub)
                 Text(settings.overseasNav
                      ? "Google 源底图与 3D 建筑支持锁屏后台实时获取；Apple 源请在前台等沿线缓存完成后再锁屏。"
