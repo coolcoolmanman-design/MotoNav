@@ -478,6 +478,11 @@ final class BleLink: NSObject, ObservableObject {
     func sendBulk(type: Int, id: Int, data: Data, prio: Int = -1, pumpNow: Bool = true, append: Bool = false) {
         guard isReady else { return }
         if type==3,bulkPending(type:type,id:id) {return}
+        // 0.16.2.232：type14 大帧（实测 51KB/107片）BLE 发完需数秒，期间新帧/补发
+        // replace 会删掉在途帧剩余分片，固件永远收不齐整帧（串口 rx start 连跳 id、
+        // 无 [MFC] ok）。在途时新帧直接丢弃（下一周期再取），绝不 replace 掐断；
+        // ACK 丢失补发走队列已空路径，不受影响。
+        if type==14,bulkQ.contains(type:type) {return}
         let payload = maxWrite - BULK_HEADER
         if payload < 100 { return }                     // 没协商到大数据包就不发
         let parts = (data.count + payload - 1) / payload

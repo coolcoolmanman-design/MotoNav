@@ -12,6 +12,9 @@ struct BleBulkWriteQueue {
     private var acknowledged: [Int: Int] = [:]
     private(set) var inFlight: Part?
     var hasData: Bool { inFlight != nil || !parts.isEmpty }
+    func contains(type:Int)->Bool {
+        inFlight?.type == type || parts.contains{$0.type==type}
+    }
     func contains(type:Int,id:Int)->Bool {
         (inFlight?.type == type && inFlight?.id == id) || parts.contains{$0.type==type && $0.id==id}
     }

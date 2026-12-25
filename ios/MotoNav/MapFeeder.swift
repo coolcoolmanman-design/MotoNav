@@ -473,10 +473,18 @@ final class MapFeeder: ObservableObject {
             if appActive {
                 // 0.16.2.231：预缓存优先 tick（ACK 后前方有洞/每 3 帧触发）先 warm，
                 // warm 没启动（无目标/门闸）则清标志同 tick 照常前景帧，绝不饿死前景。
+                // 0.16.2.232 回归修复：.231 标志只在 warm 没启动时清零，成功启动后不清——
+                // warm 连环取图（前方 4km/170m 约23帧、只入缓存不发送）饿死前景帧，
+                // 车开出首帧覆盖后固件拦截，建筑整片消失（.230有楼/.231无楼）。
+                // 改一次性触发 + 前景锚点位移超阈值/好帧超6s 时前景优先不插队。
                 var warmed = false
-                if mfcWarmPriority && !mfcBusy {
+                let fgStale = (mfcAnchor.map { hypot(x - $0.x, y - $0.y) >= 15.0 } ?? true)
+                    || Date().timeIntervalSince(mfcLastGoodAt) > 6.0
+                if mfcWarmPriority && !mfcBusy && !fgStale {
                     warmed = warmNextRouteMfc(frame: f, x: x, y: y, priority: true)
-                    if !warmed { mfcWarmPriority = false }
+                    mfcWarmPriority = false
+                } else if fgStale {
+                    mfcWarmPriority = false
                 }
                 if !warmed {
                     maybePushMapfc(x: x, y: y, bearing: hdg, kmh: kmh)
