@@ -93,7 +93,7 @@ bool parseMapfc(const uint8_t *p, uint32_t len) {
   // 逐帧日志节流：高频推流时每帧格式化打印挤占渲染预算，只留首帧与每 60 帧抽样；
   // 失败日志（bad head/store fail）是状态变化，照常打。
   static uint32_t mfcOkCnt = 0;
-  if ((mfcOkCnt++ % 60) == 0)
+  if ((mfcOkCnt++ % 10) == 0)   // musicA.222 诊断期抽样 60->10 帧，串口确认收齐节奏
     Serial.printf("[MFC] ok #%u fmt=%d %ux%u au=%u,%u mm=%u,%u brg=%.1f ncol=%u\n",
                   (unsigned)mfcOkCnt, h.fmt, h.w, h.h, h.au, h.av, h.mmx, h.mmy, h.brg_x10 / 10.0f, h.ncol);
   return true;
@@ -112,7 +112,14 @@ static bool mfcUsableAt(float cx, float cy) {
   mapfc_xf_t xf;
   mapfc_xform(&mfcCur.h, cx, cy, 0, &xf);
   if (xf.cu < -16.0f || xf.cu >= (float)mfcCur.h.w + 16.0f ||
-      xf.cv < -16.0f || xf.cv >= (float)mfcCur.h.h + 16.0f) return false;
+      xf.cv < -16.0f || xf.cv >= (float)mfcCur.h.h + 16.0f) {
+    // musicA.222：车驶出帧覆盖时节流打印，串口区分「没收齐」与「收齐但过期/出覆盖」
+    static unsigned long lastLog = 0;
+    if (millis() - lastLog > 5000UL) { lastLog = millis();
+      Serial.printf("[MFC] unusable out-of-frame cu=%.0f cv=%.0f %ux%u age=%lus bg=%d\n",
+                    xf.cu, xf.cv, mfcCur.h.w, mfcCur.h.h, age / 1000UL, (int)mfcBg); }
+    return false;
+  }
   return true;
 }
 static bool mfcUsable() { return mfcUsableAt(posX, posY); }
