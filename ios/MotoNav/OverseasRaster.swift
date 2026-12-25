@@ -193,6 +193,7 @@ enum OverseasRaster {
     static func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
                            targetMpp: Double = AmapCaptureHost.m04GlassTargetMpp,
                            centerForward: Double = 95.0,
+                           deadline: Date? = nil,   // 0.16.2.233 移动中硬截止（与 Google 同一截止）
                            completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
         let side = AmapCaptureHost.m04Side
         // Apple Maps 3D 建筑 LOD 门限约 zoom >= 17（camDist <= ~550m）；0.16.2.223 pitch 28°→24° 与 Google 新倾角对齐，切换数据源视角不跳变
@@ -228,7 +229,10 @@ enum OverseasRaster {
             completion(.failure(Fail("海外 Apple M04 快照超时")))
         }
         timeoutWork = watchdog
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: watchdog)
+        // 0.16.2.233：看门狗收紧到硬截止（Google 回退 Apple 也受同一截止约束，
+        // 不再串行双拍最坏 15+15s）。
+        let budget = min(15.0, max(0.5, deadline?.timeIntervalSinceNow ?? 15.0))
+        DispatchQueue.main.asyncAfter(deadline: .now() + budget, execute: watchdog)
 
         func makeOpts(buildings: Bool, realistic: Bool) -> MKMapSnapshotter.Options {
             let opts = MKMapSnapshotter.Options()
@@ -302,6 +306,13 @@ enum OverseasRaster {
                                 return
                             }
                             // 兜底：若 realistic 因地形/护城河高差导致差分超阈或出楼过少，改用 flat+showsBuildings=true 重拍一次
+                            // 0.16.2.233：硬截止剩余 ≤1.5s 不再第三拍，宁可楼少不要迟到。
+                            if let deadline, deadline.timeIntervalSinceNow <= 1.5 {
+                                DispatchQueue.main.async {
+                                    finish(.failure(Fail("Apple M04 无建筑 NO_BLD best=\(m1?.pixels ?? 0)px（截止内不第三拍）")))
+                                }
+                                return
+                            }
                             DispatchQueue.main.async {
                                 let snapLegacy = MKMapSnapshotter(options: makeOpts(buildings: true, realistic: false))
                                 snapLegacy.start { s3, _ in

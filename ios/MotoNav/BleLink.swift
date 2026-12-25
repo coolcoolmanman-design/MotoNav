@@ -475,18 +475,23 @@ final class BleLink: NSObject, ObservableObject {
     /// 每片：'M' 类型 编号 总片数(2) 片序号(2) 总字节(4) 偏移(4) + 数据
     /// prio：插队优先级（预览 20 > 路口图全图/路线 10 > 底图 0）；pumpNow=false 只入队不启动，
     /// 让调用方能把两段数据按顺序摆好再一次性开闸（两段式路口图就靠这个）。
-    func sendBulk(type: Int, id: Int, data: Data, prio: Int = -1, pumpNow: Bool = true, append: Bool = false) {
-        guard isReady else { return }
-        if type==3,bulkPending(type:type,id:id) {return}
+    /// 0.16.2.233：返回是否真入队。guard 丢弃（type14 在途/BLE 未就绪/包太小）
+    /// 返回 false，调用方据此回滚状态——.232 静默丢弃后 mfcId/mfcAcked/补发
+    /// 计数照常递增，状态与固件实际不一致，补发指向从未发出的帧。
+    @discardableResult
+    func sendBulk(type: Int, id: Int, data: Data, prio: Int = -1, pumpNow: Bool = true, append: Bool = false) -> Bool {
+        guard isReady else { return false }
+        if type==3,bulkPending(type:type,id:id) {return false}
         // 0.16.2.232：type14 大帧（实测 51KB/107片）BLE 发完需数秒，期间新帧/补发
         // replace 会删掉在途帧剩余分片，固件永远收不齐整帧（串口 rx start 连跳 id、
         // 无 [MFC] ok）。在途时新帧直接丢弃（下一周期再取），绝不 replace 掐断；
-        // ACK 丢失补发走队列已空路径，不受影响。
-        if type==14,bulkQ.contains(type:type) {return}
+        // ACK 丢失补发走队列已空路径，不受影响。.233 流水线化后取图可与传输
+        // 并行，但发送端这条 guard 不变（.230 教训）。
+        if type==14,bulkQ.contains(type:type) {return false}
         let payload = maxWrite - BULK_HEADER
-        if payload < 100 { return }                     // 没协商到大数据包就不发
+        if payload < 100 { return false }               // 没协商到大数据包就不发
         let parts = (data.count + payload - 1) / payload
-        if parts == 0 || parts > 4000 { return }
+        if parts == 0 || parts > 4000 { return false }
         let total = data.count
         MapPipelineTrace.event("bulk-queued",["type":type,"id":id,"bytes":total,"parts":parts,"maxWrite":maxWrite,"payload":payload])
         var packets: [Data] = []
@@ -512,6 +517,7 @@ final class BleLink: NSObject, ObservableObject {
         bulkQ.replace(type:type,id:id,packets:packets,prioritize:p > 0,prio:p,append:append)
         bulkKB += total / 1024
         if pumpNow { pump() }
+        return true
     }
 
     /// 还有大块数据没发完
@@ -519,6 +525,9 @@ final class BleLink: NSObject, ObservableObject {
     func bulkPending(type:Int,id:Int)->Bool {
         bulkQ.contains(type:type,id:id) || (type==3 && mapReceipt.blocks(id:id,now:ProcessInfo.processInfo.systemUptime))
     }
+    /// 0.16.2.233：该类型是否有任意 id 在途（补发/流水线判定只看本类型，
+    /// 不被底图/路线等其它 bulk 挡住）。
+    func bulkPending(type:Int)->Bool { bulkQ.contains(type:type) }
     func cancelMapTransfers() {bulkQ.cancel(types:[1,3]);mapReceipt.reset();mapMeter.cancel()}
     /// 作废某一 bulk 类型尚未发完的分包（电子吧唧 type 7 在导航开始时调用）。
     func cancelBulk(type: Int) { bulkQ.cancel(types: [type]) }

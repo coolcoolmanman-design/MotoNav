@@ -1088,6 +1088,12 @@ final class MapFeeder: ObservableObject {
     private var mfcSentAt = Date.distantPast
     private var mfcResendN = 0
     private var mfcBgMissReason = ""   // 0.16.2.231：后台缓存未命中/未发送原因，mfcStatus 显示
+    // 0.16.2.233 第八轮（帧收齐但锚点出帧）：流水线周期实测 EMA（取图启动→编码
+    // 完成 + 传输余量），锚点前瞻 = 车速 × 预估周期（初值 10s，封顶 210m）；
+    // 上一帧发送锚点/覆盖供补发新鲜度判定（车已开出覆盖的旧帧不补发）。
+    private var mfcCycleEst: TimeInterval = 10.0
+    private var mfcSentAnchor: (x: Double, y: Double)?
+    private var mfcSentCovM = 230.0
 
     private func cacheMfcFrame(frameId: Int, x: Double, y: Double, bearing: Double, data: Data, mmX: Int = 1000) {
         if mfcCache.count >= 120 { mfcCache.removeFirst() }
@@ -1124,7 +1130,7 @@ final class MapFeeder: ObservableObject {
         let hit = mfcCache[bestIdx]
         // 0.16.2.231 切后台 force 不再无条件新 id 重发：上一帧 type14 在途时 replace 会掐断它
         // （后台消失主因之一），在途就等它发完；命中帧已 ACK 也不重发，固件已有此帧。
-        if BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) {
+        if BleLink.shared.bulkPending(type: Self.TYPE_MAPFC) {
             mfcBgMissReason = "上一帧传输中(保在途帧)"
             return true
         }
@@ -1143,8 +1149,13 @@ final class MapFeeder: ObservableObject {
         mfcId = (mfcId + 1) & 0xFF
         mfcAcked = false
         mfcResendN = 0
+        mfcSentAnchor = (hit.x, hit.y)
+        mfcSentCovM = hit.covM
         status = "后台 3D 缓存帧 #\(mfcId)（已缓 \(mfcCache.count) 帧，锚点距 \(Int(bestD.rounded()))m）"
-        sendMapfc()
+        if !sendMapfc() {   // 0.16.2.233 guard 丢弃不留未确认状态
+            mfcAcked = true
+            mfcBgMissReason = "type14 入队被拒"
+        }
         return true
     }
 
@@ -1290,6 +1301,7 @@ final class MapFeeder: ObservableObject {
     /// 取消（切后台/锁屏触发 GmsCaptureHost.cancel）不回退：此时 Apple 也必然因非前台失败，
     /// 直接上抛取消让调用方立刻释放 mfcBusy。回调恒在主队列（GMS/Apple 两边均如此）。
     private func captureOverseasM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
+                                    deadline: Date? = nil,   // 0.16.2.233 移动中硬截止（Google/Apple 共用同一截止）
                                     completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>, MapfcEncoder.BaseKind) -> Void) {
         precondition(Thread.isMainThread)
         // 0.16.2.224：手动选 Apple 必须真走 Apple M04（旧版 overseasProvider 从未被 M04 路径读取，
@@ -1302,13 +1314,13 @@ final class MapFeeder: ObservableObject {
             // 0.16.2.229：切源不再静默（断点 2/3）——手动 Apple/无 Key/冷却剩余都写 mfcStatus
             setMfcResult("M04 \(mfcIntendedSrc) \(mfcKeyState)：取图中共…")
             OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                      targetMpp: 0.85, centerForward: 140.0) { res in
+                                      targetMpp: 0.85, centerForward: 140.0, deadline: deadline) { res in
                 completion(res, .apple)
             }
             return
         }
         GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                        targetMpp: 1.10, centerForward: 150.0) { [weak self] res in   // 0.16.2.231 宽幅
+                                        targetMpp: 1.10, centerForward: 150.0, deadline: deadline) { [weak self] res in   // 0.16.2.231 宽幅
             switch res {
             case .success:
                 self?.googleM04CooldownUntil = .distantPast
@@ -1329,15 +1341,41 @@ final class MapFeeder: ObservableObject {
                     self.setMfcResult("M04 Google源 \(self.mfcKeyState) 失败 SRC_SWITCH→Apple：\(err.localizedDescription)（Google冷却60s）")
                 }
                 MapPipelineTrace.event("mfc-google-fallback-apple", ["reason": err.localizedDescription])
+                // 0.16.2.233 硬截止：Google 已耗尽预算就不再串行回退 Apple 双拍
+                // （旧版最坏 Google 15s + Apple 15s，帧注定出帧）；剩余够才回退，
+                // 且 Apple 受同一截止约束。宁可本帧放弃、下一 tick 按新车位重取。
+                if let deadline, deadline.timeIntervalSinceNow < 1.2 {
+                    completion(.failure(MapProcessingError.invalid("Google M04 失败且取图截止已到，不再回退 Apple：\(err.localizedDescription)")), .googleSemantic)
+                    return
+                }
                 OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                          targetMpp: 0.85, centerForward: 140.0) { appleRes in
+                                          targetMpp: 0.85, centerForward: 140.0, deadline: deadline) { appleRes in
                     completion(appleRes, .apple)
                 }
             }
         }
     }
 
-    private func mfcGate(x: Double, y: Double, bearing: Double, force: Bool) -> String? {
+    /// 0.16.2.233：移动中取图硬截止。60km/h ≤6s，按车速缩放（100km/h→3.6s、
+    /// 30km/h→12s），夹在 [3.5, 15]s；低速/静止不设截止（nil，沿用各源看门狗）。
+    /// 宁可楼少不要迟到：截止后整帧放弃，下一 tick 按新车位重取。
+    private func mfcCaptureDeadline(kmh: Int) -> Date? {
+        guard kmh >= 20 else { return nil }
+        return Date().addingTimeInterval(min(15.0, max(3.5, 360.0 / Double(kmh))))
+    }
+
+    /// 0.16.2.233 借鉴5：锚点位移阈值随车速——高速加密触发（锚点更贴车），
+    /// 低速放宽省电。实际出帧节奏仍由取图/传输周期决定，阈值只管触发时机。
+    private func mfcMoveThreshold(kmh: Int) -> Double {
+        let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
+        let base = isGlass ? (Settings.shared.overseasNav ? 15.0 : 25.0) : Self.mfcMoveM   // 0.16.2.224 海外 15m
+        if kmh >= 80 { return base * 0.7 }
+        if kmh >= 40 { return base }
+        if kmh >= 15 { return base * 1.6 }
+        return base * 2.5
+    }
+
+    private func mfcGate(x: Double, y: Double, bearing: Double, kmh: Int = 0, force: Bool) -> String? {
         guard Self.THEME_M04.contains(Settings.shared.theme) else { return "非 M04 样式" }
         if Settings.shared.overseasNav {
             // 0.16.2.223（E1）：海外不再要求 Google Key——有 Key 走 GMS 主力，
@@ -1348,14 +1386,16 @@ final class MapFeeder: ObservableObject {
         guard BleLink.shared.isReady else { return "BLE 未就绪" }
         guard UIApplication.shared.applicationState == .active else { return "后台不取图" }
         if mfcBusy { return "正在取图" }
-        // 0.16.2.173：上一帧 type 14 仍在蓝牙发送队列中时禁止发新帧，防止 bulkQ.replace 把在途帧掐断导致高速永远收不到新帧
-        // 0.16.2.224：海外允许 BLE 发送期间取下一帧（bulkQ latest-wins），流水线化省 0.15~0.3s/帧；国内保留 .173 防掐断门闸
-        if !force, BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) { return "上一帧正在蓝牙传输" }  // 0.16.2.230 撤销.224海外豁免
+        // 0.16.2.233 恢复流水线：上一帧 type14 BLE 传输期间允许取下一帧。
+        // .230 在途门闸把取图+传输串行化，周期拖到 20-25s、锚点出帧（第八轮）。
+        // 发送端仍绝不 replace 在途 type14：编码后新鲜度检查 + sendBulk guard
+        // 兜底（.230 教训不变），在途时新帧只入缓存不发送。
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
-        if Date().timeIntervalSince(mfcLastTry) > 6 { return nil }   // 0.16.2.179：每 6s 保活刷新，与固件 25s 门闸对齐消除空窗
-        let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
-        let moveThreshold = isGlass ? (Settings.shared.overseasNav ? 15.0 : 25.0) : Self.mfcMoveM   // 0.16.2.224：海外位移门闸 25→15m 提刷新
+        // 借鉴5 保活刷新随车速：高速 3s / 中速 6s / 低速 8s（固件 25s 门闸内消除空窗，低速省电）
+        let keepAlive: TimeInterval = kmh >= 60 ? 3.0 : (kmh >= 25 ? 6.0 : 8.0)
+        if Date().timeIntervalSince(mfcLastTry) > keepAlive { return nil }
+        let moveThreshold = mfcMoveThreshold(kmh: kmh)
         if let a = mfcAnchor, hypot(x - a.x, y - a.y) < moveThreshold,
            !mfcBearing.isNaN, abs(bearing - mfcBearing) < Self.mfcTurnDeg { return "位移/转向不足" }
         return nil
@@ -1363,7 +1403,7 @@ final class MapFeeder: ObservableObject {
 
     /// 国内 & 海外样式 16/17/18 统一 M04 3D 语义帧（国内高德双截图 / 海外 GMS 24° 主力 + Apple 24° 兜底双截图 → fmt 3 → type14）。
     private func maybePushMapfc(x: Double, y: Double, bearing: Double, kmh: Int = 0, force: Bool = false) {
-        let block = mfcGate(x: x, y: y, bearing: bearing, force: force)
+        let block = mfcGate(x: x, y: y, bearing: bearing, kmh: kmh, force: force)
         // 0.16.2.229：门闸拦截不再静默 return（断点 3），原因+实际源+冷却写 mfcStatus 门闸段
         if let block {
             let cd = googleCooldownLeft > 0 ? " Google冷却剩\(googleCooldownLeft)s" : ""
@@ -1374,8 +1414,13 @@ final class MapFeeder: ObservableObject {
         setMfcGate("")
         mfcLastTry = Date(); mfcBusy = true; mfcBgFallbackSent = false
         mfcAnchor = (x, y); mfcBearing = bearing
-        // 0.16.2.177：按车速前瞻 2.0s 提前布设锚点（如 60km/h 前移 33m），配 ~2s 出帧节奏衔接更紧
-        let leadM = min(65.0, max(0.0, Double(kmh) / 3.6 * 2.0))
+        // 0.16.2.233 锚点前瞻按实测流水线周期：lead = 车速 × 预估周期（初值
+        // 10s，每帧编码完成 EMA 更新），封顶 210m。旧版固定 2s/65m，而真实
+        // 周期 20-25s，帧收齐时车已开出锚点覆盖（[MFC] unusable out-of-frame）。
+        // 硬截止+流水线把周期压回数秒后 lead 自动收敛，不会长期过度前瞻。
+        let leadM = min(210.0, max(0.0, Double(kmh) / 3.6 * mfcCycleEst))
+        let captureStartedAt = Date()
+        let deadline = mfcCaptureDeadline(kmh: kmh)
         let rad = bearing * Double.pi / 180
         let axLead = (x + sin(rad) * leadM).rounded()
         let ayLead = (y + cos(rad) * leadM).rounded()
@@ -1455,36 +1500,62 @@ final class MapFeeder: ObservableObject {
                             self.setMfcResult("M04 \(srcLabel) \(self.mfcKeyState)：楼 0 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 差分\(encoded.diffPixels) 原因:\(reason)（零楼不发，保留2D块）\(cd)")
                             return
                         }
-                        // 0.16.2.230 发送端保险：取图期间上一帧仍未发完则丢弃本帧，绝不 replace 掐断在途帧
-                        if BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: self.mfcId) {
-                            self.setMfcGate("上一帧正在蓝牙传输（本帧丢弃保在途帧）")
+                        // 0.16.2.233 流水线周期实测（取图→编码完成 +1.5s 传输余量）
+                        // EMA 供下一帧锚点前瞻，夹 [3, 15]s 防单帧异常带偏 lead。
+                        let cycleSample = min(15.0, max(3.0, Date().timeIntervalSince(captureStartedAt) + 1.5))
+                        self.mfcCycleEst = self.mfcCycleEst * 0.6 + cycleSample * 0.4
+                        // 0.16.2.233 编码后新鲜度检查：车已开出本帧锚点覆盖（注定被
+                        // 固件 out-of-frame 拒绝）则丢弃不发，下一 tick 按新车位重取，
+                        // 不浪费 BLE 带宽发注定无用的 51KB。帧已入缓存供后台命中判定。
+                        let covM = max(120.0, min(230.0, 265.0 * Double(shot.mmX) / 1000.0))
+                        if let p = self.pose, hypot(p.x - axLead, p.y - ayLead) > covM {
+                            self.setMfcGate("本帧锚点已出覆盖（丢弃重取）")
+                            MapPipelineTrace.event("mfc-stale-drop", ["kmh": p.kmh])
+                            return
+                        }
+                        // 0.16.2.230/.233 发送端保险：上一帧 type14 仍在途则本帧只入
+                        // 缓存不发送，绝不 replace 掐断在途帧；id/acked/补发计数
+                        // 一律不递增（.232 状态不一致），下一 tick 流水线重取更新帧。
+                        if BleLink.shared.bulkPending(type: Self.TYPE_MAPFC) {
+                            self.setMfcGate("上一帧正在蓝牙传输（本帧入缓存不发送）")
                             return
                         }
                         self.mfcBytes = encoded.data
                         self.mfcId = (self.mfcId + 1) & 0xFF
                         self.mfcAcked = false
                         self.mfcResendN = 0
+                        self.mfcSentAnchor = (axLead, ayLead)
+                        self.mfcSentCovM = covM
                         self.mfcFramesSinceWarm += 1   // 0.16.2.231：每 3 帧插入一次预缓存（ACK 时判定）
-                        self.sendMapfc()
+                        if !self.sendMapfc() {
+                            // guard 丢弃（入队失败）：回滚未确认状态，避免补发/ACK
+                            // 等待指向一帧从未发出的帧。
+                            self.mfcAcked = true
+                            self.setMfcGate("type14 入队被拒（状态已回滚）")
+                        }
                     }
                 }
             }
         }
         if Settings.shared.overseasNav {
-            captureOverseasM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing, completion: onShot)
+            captureOverseasM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing, deadline: deadline, completion: onShot)
         } else {
             AmapCaptureHost.shared.captureM04(frame: f, ax: axLead, ay: ayLead, bearing: bearing,
-                                              targetMpp: targetMpp, centerForward: centerFwd) { res in
+                                              targetMpp: targetMpp, centerForward: centerFwd, deadline: deadline) { res in
                 onShot(res, .amap)
             }
         }
     }
 
-    private func sendMapfc() {
-        guard let b = mfcBytes, Self.THEME_M04.contains(Settings.shared.theme) else { return }
-        mfcSentAt = Date()
+    /// 0.16.2.233：返回是否真入队；只有入队成功才记发送时刻，
+    /// guard 丢弃不刷新补发计时、不递增补发计数（调用方判定）。
+    @discardableResult
+    private func sendMapfc() -> Bool {
+        guard let b = mfcBytes, Self.THEME_M04.contains(Settings.shared.theme) else { return false }
+        let queued = BleLink.shared.sendBulk(type: Self.TYPE_MAPFC, id: mfcId, data: b, prio: 10)
+        if queued { mfcSentAt = Date() }
         MapPipelineTrace.event("mfc-send", ["id": mfcId, "bytes": b.count, "ready": BleLink.shared.isReady])
-        BleLink.shared.sendBulk(type: Self.TYPE_MAPFC, id: mfcId, data: b, prio: 10)
+        return queued
     }
 
     private func resetMapfc() {
@@ -1498,6 +1569,7 @@ final class MapFeeder: ObservableObject {
         mfcLastGoodAt = .distantPast
         mfcBgMissCount = 0
         mfcWarmPriority = false; mfcFramesSinceWarm = 0; mfcResendN = 0; mfcBgMissReason = ""
+        mfcCycleEst = 10.0; mfcSentAnchor = nil; mfcSentCovM = 230.0   // 0.16.2.233 周期估计回初值
         mfcGateText = ""
         setMfcResult("M04：已重置 源:\(mfcIntendedSrc) \(mfcKeyState)（冷却/streak已清）")
     }
@@ -1534,8 +1606,7 @@ final class MapFeeder: ObservableObject {
     private func sendRoute() {
         // 路线与瓦片开关独立：关掉小地图也要画导航线
         guard let b = routeBytes else { return }
-        routeSentAt = Date()
-        BleLink.shared.sendBulk(type: MapFeeder.TYPE_ROUTE, id: routeId, data: b)
+        if BleLink.shared.sendBulk(type: MapFeeder.TYPE_ROUTE, id: routeId, data: b) { routeSentAt = Date() }
     }
 
     // MARK: - 原路线
@@ -1561,8 +1632,7 @@ final class MapFeeder: ObservableObject {
     private func sendGhost() {
         // 原路（幽灵车道）与瓦片开关独立
         guard let b = ghostBytes else { return }
-        ghostSentAt = Date()
-        BleLink.shared.sendBulk(type: MapFeeder.TYPE_GHOST, id: ghostId, data: b)
+        if BleLink.shared.sendBulk(type: MapFeeder.TYPE_GHOST, id: ghostId, data: b) { ghostSentAt = Date() }
     }
 
     // MARK: - 确认与重发
@@ -1607,19 +1677,34 @@ final class MapFeeder: ObservableObject {
 
     private func checkResend() {
         let b = BleLink.shared
-        if !b.isReady || b.bulkPending { return }
+        if !b.isReady { return }
         let chunkWait: TimeInterval = 2.0
+        // 0.16.2.233：补发只看本类型在途，不再被任意 bulk 挡住——旧版函数头全局
+        // bulkPending 让 type14 补发在底图/路线传输期永不触发，帧丢了永不再发。
+        // 各类型 replace 只清同类型分片，跨类型补发不掐断在途帧；type14 另有
+        // sendBulk guard 兜底，入队失败不递增补发计数。
         // 只补发 3 次：ACK 丢一次就无限重灌会让底图常年占住蓝牙队列（P3D 一帧都挤不进去）
-        if chunkBytes != nil, !chunkAcked, chunkResendN < 3, Date().timeIntervalSince(chunkSentAt) > chunkWait {
+        if chunkBytes != nil, !chunkAcked, chunkResendN < 3, Date().timeIntervalSince(chunkSentAt) > chunkWait,
+           !b.bulkPending(type: chunkType), !b.bulkPending(type: Self.TYPE_CHUNK) {   // TYPE_CHUNK 一并查：矢量简图实际发 type1 路网，别 replace 掐断在途路网
             chunkResendN += 1; sendChunk()
         }
-        // 0.16.2.231：mfcBytes 加入未 ACK 补发（旧版只补 chunk/route/ghost，M04 帧丢 ACK 后永不补发，
-        // 切后台/回前台地图消失）；同 id 补发、封顶 3 次，bulkPending 已在函数头挡住不会掐断在途帧。
-        if mfcBytes != nil, !mfcAcked, mfcResendN < 3, Date().timeIntervalSince(mfcSentAt) > 4.0 {
-            mfcResendN += 1; sendMapfc()
+        // 0.16.2.231：mfcBytes 未 ACK 同 id 补发、封顶 3 次。
+        // 0.16.2.233：车已开出该帧锚点覆盖则不补发（补发只会再被固件
+        // out-of-frame 拒绝并占带宽），放弃旧帧等下一帧新锚点。
+        if mfcBytes != nil, !mfcAcked, mfcResendN < 3, Date().timeIntervalSince(mfcSentAt) > 4.0,
+           !b.bulkPending(type: Self.TYPE_MAPFC) {
+            let outOfCover = pose.flatMap { p in mfcSentAnchor.map { hypot(p.x - $0.x, p.y - $0.y) > mfcSentCovM } } ?? false
+            if outOfCover {
+                mfcAcked = true   // 放弃旧帧补发，状态与固件实际一致（无此帧）
+                setMfcGate("旧帧锚点已出覆盖，不补发")
+            } else if sendMapfc() {
+                mfcResendN += 1
+            }
         }
-        if routeBytes != nil && !routeAcked && Date().timeIntervalSince(routeSentAt) > RESEND { sendRoute() }
-        if ghostBytes != nil && !ghostAcked && Date().timeIntervalSince(ghostSentAt) > RESEND { sendGhost() }
+        if routeBytes != nil && !routeAcked && Date().timeIntervalSince(routeSentAt) > RESEND,
+           !b.bulkPending(type: Self.TYPE_ROUTE) { sendRoute() }
+        if ghostBytes != nil && !ghostAcked && Date().timeIntervalSince(ghostSentAt) > RESEND,
+           !b.bulkPending(type: Self.TYPE_GHOST) { sendGhost() }
     }
 
     /// 高德坐标 → 小地图平面坐标（米）；还没有坐标系时返回 nil

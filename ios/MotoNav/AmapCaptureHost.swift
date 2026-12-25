@@ -453,6 +453,7 @@ final class AmapCaptureHost: NSObject {
         var au: Int, av: Int
         var mmX: Int, mmY: Int
         var calibTries: Int
+        var deadline: Date? = nil   // 0.16.2.233：移动中取图硬截止
     }
 
     static let m04Side = 530                 // 466 + 2 * MARGIN(32)，与 S3-Gate FullColor.geo 一致
@@ -466,6 +467,7 @@ final class AmapCaptureHost: NSObject {
 
     func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
                     targetMpp: Double = m04TargetMpp, centerForward: Double = 55.0,
+                    deadline: Date? = nil,   // 0.16.2.233 移动中硬截止
                     completion: @escaping (Result<M04Shot, Error>) -> Void) {
         precondition(Thread.isMainThread)
         guard m04Pending == nil, perspPending == nil else {
@@ -489,12 +491,13 @@ final class AmapCaptureHost: NSObject {
                              bearing: bearing, targetMpp: targetMpp, centerForward: centerForward,
                              zoom: initZoom, flipped: false,
                              plainPixels: nil, au: side / 2, av: 307, mmX: Int((targetMpp * 1000).rounded()),
-                             mmY: Int((targetMpp * 1000).rounded()), calibTries: 0)
+                             mmY: Int((targetMpp * 1000).rounded()), calibTries: 0, deadline: deadline)
             m04Pending = completion
             m04Job = job
             started = Date()
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 18, repeats: false) { [weak self] _ in
+            let budget = min(18.0, max(0.5, deadline?.timeIntervalSinceNow ?? 18.0))   // 0.16.2.233 硬截止收紧看门狗
+            timer = Timer.scheduledTimer(withTimeInterval: budget, repeats: false) { [weak self] _ in
                 guard let self = self, self.m04Job?.id == job.id else { return }
                 self.finishM04(.failure(MapProcessingError.invalid("M04 双截图超时")))
             }
@@ -609,6 +612,10 @@ final class AmapCaptureHost: NSObject {
         m.takeSnapshot(in: m.bounds, timeoutInterval: 3) { [weak self] image, state in
             DispatchQueue.main.async {
                 guard let self = self, var cur = self.m04Job, cur.id == job.id, self.m04Pending != nil else { return }
+                if let dl = cur.deadline, Date() >= dl {
+                    self.finishM04(.failure(MapProcessingError.invalid("M04 取图截止（移动中硬截止）")))
+                    return
+                }
                 if Date().timeIntervalSince(self.started) > 14 {
                     self.finishM04(.failure(MapProcessingError.invalid("M04 画面未就绪")))
                     return

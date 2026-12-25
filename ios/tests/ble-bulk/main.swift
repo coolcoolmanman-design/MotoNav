@@ -64,8 +64,9 @@ check(commands > 100 && !commandQueued, "Position and turn commands remain live 
 check(time < 3, "60-fragment map finishes within viewport handoff time")
 check(imageWrites <= 1, "Decorative images yield during map transfer")
 
-// Device measurements show ~100ms ATT round trips. Batch four commands between barriers
-// so a 60-fragment map still arrives before the previous viewport expires at highway speed.
+// Device measurements show ~100ms ATT round trips. Batch twelve fragments between barriers
+// (0.16.2.233, was four) so a 60-fragment map still arrives before the previous viewport
+// expires at highway speed.
 writer.reset(); writer.replace(type: 3, id: 7, packets: (0..<60).map { Data([UInt8($0)]) })
 pace.reset(); time = 0; responseAt = nil; nextCommand = 0; commandQueued = false
 delivered = []; commands = 0
@@ -93,12 +94,18 @@ while writer.hasData {
     time += 0.001; precondition(time < 4, "Batched map misses deadline")
 }
 check(delivered == Array(UInt8(0)..<UInt8(60)), "Batched fragments preserve order and content")
-check(peakOutstanding <= 5 && time < 2, "Realistic 100ms round trips keep map under two seconds with bounded bursts")
+check(peakOutstanding <= BleBulkBarrier.batch + 1 && time < 2, "Realistic 100ms round trips keep map under two seconds with bounded bursts")
 check(commands > 50, "Navigation remains responsive during confirmed batches")
 barrier.reset()
 check(barrier.needsResponse(seq: 0, parts: 60, retry: false, commandReady: true), "Validate first fragment before command burst")
 check(barrier.needsResponse(seq: 59, parts: 60, retry: false, commandReady: true), "Last fragment waits for actual transport response")
 check(barrier.needsResponse(seq: 5, parts: 60, retry: true, commandReady: true), "Failed barrier retry cannot silently become unconfirmed")
+// 0.16.2.233 latch regression: barrier must self-reset at decision time. Simulate a
+// missed/raced ATT callback (reset() never called) over a 107-fragment type14 frame;
+// the old counter stayed >= threshold forever and every fragment went withResponse.
+var latch = BleBulkBarrier(); var latchResponses = 0
+for seq in 1..<107 { if latch.needsResponse(seq: seq, parts: 107, retry: false, commandReady: true) { latchResponses += 1 } }
+check(latchResponses > 0 && latchResponses < 20, "Barrier self-resets without ATT callback; 107 fragments stay mostly withoutResponse")
 check(!barrier.needsResponse(seq: 5, parts: 60, retry: false, commandReady: false), "Host backpressure must wait for credits instead of converting each fragment into a response write")
 print("BLE bulk: \(checks) checks passed; map delivery \(String(format: "%.2f", time))s, \(commands) navigation commands")
 var clockWriter=BleBulkWriteQueue()

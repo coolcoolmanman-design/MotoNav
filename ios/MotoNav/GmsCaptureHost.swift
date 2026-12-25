@@ -45,6 +45,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         var stage: Stage
         var plainRetried = false        // 0.16.2.229：差分零楼时 plain 自愈重拍只做一次
         var buildingsOffAt = Date.distantPast  // 0.16.2.229：最近一次关楼时刻，plain 不得早于其后 1.0s
+        var deadline: Date? = nil       // 0.16.2.233：移动中取图硬截止（nil = 预缓存/低速，沿用 15s 看门狗）
     }
 
     private enum Stage {
@@ -150,6 +151,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
 
     func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
                     targetMpp: Double = 1.10, centerForward: Double = 150.0,   // 0.16.2.231：0.90/120→1.10/150，前向覆盖 386m→约 500m+，圆屏远景不再只有 2D 道路
+                    deadline: Date? = nil,   // 0.16.2.233 移动中硬截止
                     completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
         precondition(Thread.isMainThread)
         guard pending == nil else {
@@ -166,13 +168,17 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
                 zoom: Self.cachedZoom, calibTries: 0,
                 au: side / 2, av: 307,
                 mmX: Int((targetMpp * 1000).rounded()), mmY: Int((targetMpp * 1000).rounded()),
-                plainPixels: nil, withPixels: nil, bldRetries: 0, stage: .calibrating
+                plainPixels: nil, withPixels: nil, bldRetries: 0, stage: .calibrating,
+                deadline: deadline
             )
             pending = completion
             job = j
             started = Date()
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in
+            // 0.16.2.233：硬截止时看门狗收紧到截止时刻（60km/h ≤6s），
+            // 不再等满 15s 才放弃一帧注定出帧的图。
+            let budget = min(15.0, max(0.5, deadline?.timeIntervalSinceNow ?? 15.0))
+            timer = Timer.scheduledTimer(withTimeInterval: budget, repeats: false) { [weak self] _ in
                 guard let self, self.job?.id == j.id else { return }
                 self.finish(.failure(MapProcessingError.invalid("Google M04 3D 截图超时")))
             }
@@ -284,6 +290,10 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     private func performCapture(jobId: Int) {
         guard var cur = job, cur.id == jobId, let m = map, pending != nil else { return }
         guard UIApplication.shared.applicationState == .active else { cancel(); return }
+        if let dl = cur.deadline, Date() >= dl {
+            finish(.failure(MapProcessingError.invalid("Google M04 取图截止（移动中硬截止）")))
+            return
+        }
         if Date().timeIntervalSince(started) > 13.5 {
             finish(.failure(MapProcessingError.invalid("Google M04 瓦片未就绪")))
             return
@@ -314,12 +324,16 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         if px > cur.bestPixels { cur.bestPixels = px; cur.withPixels = pixels }
         let coverOK = px >= 600 && top >= 60
         let goodEnough = px >= 600 && cur.bldRetries >= 2
-        if !coverOK && !goodEnough && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0 {
+        // 0.16.2.233：硬截止剩余 ≤1s 不再重试——宁可楼少不要迟到，整帧放弃重取。
+        if !coverOK && !goodEnough && cur.bldRetries < 3 && Date().timeIntervalSince(started) < 11.0
+            && (cur.deadline.map { $0.timeIntervalSinceNow > 1.0 } ?? true) {
             cur.bldRetries += 1
             // 0.16.2.229 plain 自愈：差分零楼（best=0）先怀疑 plain 被上一帧楼影污染，
             // 关楼等 ≥1.0s 重拍 plain 再开楼拍 with（只做一次）；旧版重试只重拍 with、
             // plain 永不重拍，污染自持续永不自愈（断点 1a）。
-            if cur.bestPixels <= 0 && !cur.plainRetried {
+            // plain 自愈要关楼等 1.0s + 开楼 0.65s，截止剩余 ≤2.5s 时跳过自愈直接重拍 with
+            if cur.bestPixels <= 0 && !cur.plainRetried
+                && (cur.deadline.map { $0.timeIntervalSinceNow > 2.5 } ?? true) {
                 cur.plainRetried = true
                 cur.stage = .waitPlain
                 cur.plainPixels = nil

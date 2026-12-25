@@ -79,14 +79,23 @@ enum BleOutboundPriority {
 /// Bound outstanding commands without paying an ATT round trip for every map fragment.
 /// First/last fragments and failed retries always validate the transport with a response.
 struct BleBulkBarrier {
+    /// 0.16.2.233：每批 withoutResponse 分片数 4→12。51KB/107 片的 type14 帧
+    /// barrier 次数 21→约 9（ATT 往返 ~100ms/次，传输数秒→约 1s 级）；
+    /// 固件 RX 环 47 包 + BleWritePacer 6 片/20ms + canSendWriteWithoutResponse
+    /// 背压三重限流，12 片一批不会冲爆接收环。
+    static let batch = 12
     private var commands = 0
     func requiresResponse(seq:Int,parts:Int,retry:Bool)->Bool {
-        seq == 0 || seq == parts-1 || retry || commands>=4
+        seq == 0 || seq == parts-1 || retry || commands>=Self.batch
     }
     mutating func needsResponse(seq:Int,parts:Int,retry:Bool,commandReady:Bool)->Bool {
         // Backpressure is a reason to wait for readiness, not a new ATT barrier.
         // The caller checks readiness before dequeueing a no-response fragment.
-        if requiresResponse(seq:seq,parts:parts,retry:retry) {return true}
+        // 0.16.2.233 修闩锁：旧版 commands 只在 ATT 回调（didWriteValueFor）里
+        // reset()，回调一旦与队列 reset/cancel 竞态（inFlight 已空被 guard 吞掉）
+        // 计数就永久 >= 阈值，之后每个分片都被迫 withResponse，批量传输失效。
+        // 改为判定 barrier 的当下就自清零，不再单靠回调。
+        if requiresResponse(seq:seq,parts:parts,retry:retry) {commands=0;return true}
         commands+=1;return false
     }
     static func canStart(response:Bool,canWithout:Bool)->Bool {response || canWithout}
