@@ -132,7 +132,7 @@ void drawMapFrame() {
     t3dBlend = 1.0f;
   }
   if (mfcHas) {                                         // musicA.221：样式16/17 鸟瞰 0.90→0.68 px/m（近景线性尺寸 -24%，与后台 2D speedS 上限 0.6 更接近、前后台切换跳变小；手机 1.1m/px+cf150 时帧顶约 y=195，其上由 2D 底图+雾接续）；样式18 原生 1:1
-    viewScale = isGlassStyle() ? 0.88f : (1.0f / 0.65f);   // musicA.224 海外帧 mm~900 覆盖仅设计点62%，sc0.68 建筑只占中下小块；回0.88占满中下+远景
+    viewScale = isGlassStyle() ? ((mfcCur.h.tok == 2) ? 0.98f : 0.88f) : (1.0f / 0.65f);   // musicA.225 海外 mm901 sc0.88 帧只盖420/466屏宽、远景~210px 露2D蓝底；海外0.98盖满屏宽，国内0.88不变防回归
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
   float viewR = (CX + (MAP_PY - CX) + 30) / sc;

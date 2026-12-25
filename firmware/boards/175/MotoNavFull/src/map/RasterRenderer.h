@@ -277,7 +277,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
           int ex = ui < (W1 - ui) ? ui : (W1 - ui);
           int ey = vi < (H1 - vi) ? vi : (H1 - vi);
           int ed = ex < ey ? ex : ey;
-          if (ed < 12) {   // musicA.223 续作：帧缘羽化 16->32px，部分覆盖帧边不硬切
+          if (ed < 24) {   // musicA.223 续作：帧缘羽化 16->32px，部分覆盖帧边不硬切
             const int rui = rU >> 16, rvi = rV >> 16;
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
@@ -287,7 +287,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
             } else {
               bg = pal[idx];
             }
-            color = blendF(bg, color, (uint32_t)(ed + 1) * 21);
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 11);
           }
         }
       } else if (C.hasOld && (uint32_t)(ou >> 16) < C.OW && (uint32_t)(ov >> 16) < C.OH) {
@@ -299,7 +299,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
           int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
           int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
           int ed = ex < ey ? ex : ey;
-          if (ed < 12) {
+          if (ed < 24) {
             const int rui = rU >> 16, rvi = rV >> 16;
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
@@ -309,7 +309,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
             } else {
               bg = pal[idx];
             }
-            color = blendF(bg, color, (uint32_t)(ed + 1) * 21);
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 11);
           }
         }
       } else if (C.hasBg2D) {
@@ -326,7 +326,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
       }
       {   // 建筑像素吃额外雾量：远端先溶入地面雾色，地面/道路只吃原雾（不硬切）
         uint32_t fogEff = fog + (isBld ? bldExtra : 0);
-        if (fogEff) color = (fogEff >= 256) ? haze : blendF(color, haze, fogEff);
+        if (fogEff >= 6) color = (fogEff >= 256) ? haze : blendF(color, haze, fogEff);  // musicA.225 fps: 近景雾<6/256肉眼不可见，省逐像素blend
       }
       row[x] = color;
     }
@@ -343,7 +343,8 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
   if (rasHasPal) {                                     // v6.1 卫星图：用照片自带的颜色（夜间压暗）
     for (int i = 0; i < 16; i++) RM.pal[i] = (isGlassStyle() && nightOn) ? blendF(rasPal[i], C_BLACK, 210) : ((themeIdx != 0 && nightOn) ? blendF(rasPal[i], C_BLACK, 110) : rasPal[i]);
     if (themeIdx == ST_DAYNIGHT_GLASS) {               // musicA.221 防御：样式16 海外 2D 块若带 pal，饱和蓝不得盖主题色，地/路/绿/水强制主题表
-      RM.pal[0] = C_BLOCK; RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
+      RM.pal[0] = C_BLOCK; RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = nightOn ? C_WATER : blendF(C_WATER, C_BLOCK, 128);  // musicA.225 海外地面误分水类去饱和，与M04地面同档消接缝
+      RM.pal[13]=0xFECD; RM.pal[14]=0x324B; RM.pal[15]=0x94B3;  // musicA.225 pal13-15全覆盖堵手机原色泄漏
       if (!nightOn) { RM.pal[4]=RM.pal[6]=RM.pal[11]=0xFFFF; RM.pal[5]=RM.pal[7]=RM.pal[12]=0x324B; RM.pal[8]=0x5370; RM.pal[9]=0xF7BF; RM.pal[10]=0x5370; }  // musicA.223 手机pal建筑索引不得盖主题白顶/深描边（续作描边/背光墙再压暗）
     }
   } else {
