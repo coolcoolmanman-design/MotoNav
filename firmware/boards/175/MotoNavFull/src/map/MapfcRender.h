@@ -125,24 +125,24 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
   uint32_t route, edge, passed, roof, side;
   if (themeIdx == ST_DAYNIGHT_GLASS) {
     if (nightOn) {
-      // 样式16 昼夜通透·夜（musicA.218 提亮）：与 THEMES_NIGHT[16] 一致（深蓝底 / 钢蓝路 / 深林绿 / 午夜蓝水）
-      col[0] = 0x0D1E30;
-      col[1] = 0x2A465E;
+      // 样式16 昼夜通透·夜（musicA.219 提亮）：与 THEMES_NIGHT[16] 一致（深蓝底 / 钢蓝路 / 深林绿 / 午夜蓝水）
+      col[0] = 0x0A2438;
+      col[1] = 0x35506A;
       col[2] = 0x0F2E22;
       col[3] = 0x0A2A44;
-      roof   = overseas ? 0x3E6084 : 0x35536E;   // musicA.218 夜提亮：深蓝底+蓝建筑块可辨（海外略亮保留微差）
-      side   = overseas ? 0x1A344F : 0x16283C;
+      roof   = overseas ? 0x3A5C7E : 0x2E4E6E;   // musicA.219 夜提亮：深蓝底+蓝建筑块可辨（海外略亮保留微差）
+      side   = overseas ? 0x22425E : 0x1E3C58;
       route  = 0xFFDA6B;
       edge   = 0x422031;
       passed = 0x6B6E7B;
     } else {
-      // 样式16 昼夜通透·昼（musicA.218 压暗）：国内冰蓝楼宇 / 海外同档冷色
-      col[0] = 0x359FC0;
-      col[1] = 0xE8F1F2;
-      col[2] = 0x57B586;
-      col[3] = 0x2E8CC4;
-      roof   = overseas ? 0x6FC4DC : 0x8FD3E8;   // musicA.218 昼压暗：雾白路/冰蓝顶防过曝（海外顶更深防 Apple 白片）
-      side   = overseas ? 0x12546E : 0x175E7A;
+      // 样式16 昼夜通透·昼（musicA.219 压暗）：国内冰蓝楼宇 / 海外同档冷色
+      col[0] = 0x6E8FA8;
+      col[1] = 0xE8EEF2;
+      col[2] = 0x7FA08C;
+      col[3] = 0x5E93B8;
+      roof   = overseas ? 0xC9D6E2 : 0xDCE6EE;   // musicA.219 昼压暗：雾白路/冰蓝顶防过曝（海外顶更深防 Apple 白片）
+      side   = overseas ? 0x6E8AA0 : 0x7E97AB;
       route  = 0xFFDA6B;
       edge   = 0xAD0031;
       passed = 0x94969C;
@@ -198,7 +198,7 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     // musicA.217 借鉴实拍海外底图/建筑（国内管线不动，Google/Apple 同一语义帧共用本表）：
     // 昼 = 浅青灰通透地面 + 白/浅屋顶靠侧墙三阶与楼边描边分形 + 青色水系 + 道路深于地面一档；
     // 夜 = 深蓝地面 + 蓝建筑块（屋顶亮于地面约 50 明度，侧墙三阶间隔约 10-19）。
-    // musicA.218 昼压暗/夜提亮向实拍靠。离线明度：16昼海外 地187/路163/绿170/水165/顶233/侧177/140/109
+    // musicA.219 昼压暗/夜提亮向实拍靠。离线明度：16昼海外 地187/路163/绿170/水165/顶233/侧177/140/109
     // （旧210/176/189/183/245/189/152/120）；16夜海外 地35/路69/顶91/侧72/59/48（旧27/54/76/58/47/37）。
     // 国内16昼 地139/路239/顶198/侧145/110/81（旧151/255/215/159/121/89）；夜 地28/路66/顶79/侧60/48/38（旧0/49/48/35/25/18）。
     if (themeIdx == ST_DAYNIGHT_GLASS) {

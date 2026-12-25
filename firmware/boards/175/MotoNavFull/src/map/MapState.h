@@ -92,7 +92,7 @@ const MapTheme THEMES[THEME_N] = {
   {0xEF5E, 0x9D15, 0x4C8F, 0x1599, 0xF991, 0x36DC, 0xFFFF, 0xF991, 0x94D4, 0x634E},   // 13 矢量简图·昼：Leonida 陆地/青水/粉路线
   {0xEF5E, 0xFFFF, 0x4C8F, 0x1599, 0xF991, 0x36DC, 0xFFFF, 0xF991, 0x94D4, 0x634E},   // 14 GTA6·昼：同 Vice 管线，Leonida 色板（白路）
   {0xFFFF, 0xF79E, 0xCE79, 0xDEFB, 0x233C, 0xFFFF, 0xFFFF, 0x233C, 0xB5B6, 0x7BEF},   // 15 矢量3D鸟瞰·昼：白地 / 浅灰路 / 导航蓝 / 白 HUD（musicA.135）
-  {0x34F8, 0xEF9E, 0x55B0, 0x2C78, 0xFECD, 0xAC06, 0xFFFF, 0xFEA0, 0x94B3, 0x5AEC},   // 16 昼夜通透·昼 (musicA.218 压暗一档向实拍靠)：天青底 / 雾白路 / 薄荷绿地 / 晴空蓝水 / 金黄路线
+  {0x6C74, 0xE75D, 0x7CF1, 0x5C96, 0xFECD, 0xAC06, 0xFFFF, 0xFEA0, 0x94B3, 0x5AEC},   // 16 昼夜通透·昼 (musicA.219 对齐参照图采样)：浅灰蓝通透底 / 雾白路 / 灰绿地 / 灰蓝水 / 金黄路线
   {0xF4B1, 0xFF59, 0xFDED, 0xE539, 0xE8EC, 0xB0A8, 0xFF36, 0x6FD9, 0x8A2B, 0xFD57},   // 17 GTA 通透·昼 (musicA.179)：暖粉底 / 奶油路 / 橙金点缀 / 藕粉 / 玫红线 / 薄荷
   {0xCE79, 0xFFFF, 0x9E73, 0x7D9E, 0x4651, 0x2379, 0xFFFF, 0xFEA0, 0x6B6F, 0x39E7},   // 18 晨昏双景·昼 (musicA.190)：中浅灰底/纯白2D路（高对比度）/薄荷绿/晴空蓝/翠绿路线
 };
@@ -114,7 +114,7 @@ const MapTheme THEMES_NIGHT[THEME_N] = {
   {0x1905, 0x7413, 0x09C5, 0x1C54, 0xF991, 0x46FD, 0xFFFF, 0xF991, 0x6B6F, 0x3186},   // 13 矢量简图·夜：Leonida
   {0x1905, 0xA557, 0x09C5, 0x1C54, 0xF991, 0x46FD, 0xFFFF, 0xF991, 0x6B6F, 0x3186},   // 14 GTA6·夜
   {0x1905, 0x7413, 0x3186, 0x1C54, 0x233C, 0x5B9F, 0xFFFF, 0x233C, 0x6B6F, 0x3186},   // 15 矢量3D鸟瞰·夜：导航蓝
-  {0x08E6, 0x2A2B, 0x0964, 0x0948, 0xFECD, 0x4106, 0xFFFF, 0xFEA0, 0x6B6F, 0x3186},   // 16 昼夜通透·夜 (musicA.218 提亮一档向实拍靠)：深蓝底 / 钢蓝路 / 深林绿 / 午夜蓝水 / 金黄路线
+  {0x0906, 0x326C, 0x0964, 0x0948, 0xFECD, 0x4106, 0xFFFF, 0xFEA0, 0x6B6F, 0x3186},   // 16 昼夜通透·夜 (musicA.218 提亮一档向实拍靠)：深蓝底 / 钢蓝路 / 深林绿 / 午夜蓝水 / 金黄路线
   {0x2885, 0xCC94, 0x92C7, 0x69EF, 0xF98F, 0xC8EB, 0xFF9B, 0x6FD9, 0x5147, 0xB330},   // 17 GTA 通透·夜 (musicA.179)：深紫底 / 藕粉路 / 橙金 / 玫红线 / 薄荷
   {0x29A8, 0x4ACD, 0x2A27, 0x19AA, 0x5651, 0x2B79, 0xFFFF, 0xFEA0, 0x5B2D, 0x2965},   // 18 晨昏双景·夜 (musicA.188)：S3-Gate M04 深蓝灰底/灰蓝路/深绿/深蓝水/翠绿路线
 };
@@ -161,24 +161,24 @@ static inline bool isVectorHeroTheme() { return themeIdx == ST_VECTOR; }
 #define C_ROUTE2 (TH.route2)
 
 // Option B 昼夜通透 3D 楼块 & 扩展索引配色（musicA.218：昼压暗雾白 + 夜提亮深蓝 + 双面光影墙 + 路缘描边 + 建筑投影）
-#define DN_D_ROOF      0xE77D   // 日间雾白楼顶 (musicA.218 压暗防过曝)
-#define DN_D_ROOF_T    0xE77D   // 日间高层雾白楼顶
+#define DN_D_ROOF      0xD71C   // 日间雾白楼顶 (musicA.218 压暗防过曝)
+#define DN_D_ROOF_T    0xD71C   // 日间高层雾白楼顶
 #define DN_D_ROOF_E    0xAE7B   // 日间冰蓝屋顶棱边
-#define DN_D_WALL      0xCEDB   // 日间受光墙面（冰灰白）
-#define DN_D_WALL_LIT  0xCEDB
-#define DN_D_WALL_SHD  0x6C52   // 日间背光侧墙（冷蓝灰）
+#define DN_D_WALL      0xB63A   // 日间受光墙面（冰灰白）
+#define DN_D_WALL_LIT  0xB63A
+#define DN_D_WALL_SHD  0x7CB4   // 日间背光侧墙（冷蓝灰）
 #define DN_D_ROAD_CAS  0x23B1   // 日间道路外描边（抗锯齿）
-#define DN_D_ROAD_ART  0xEF9E   // 日间主干道雾白
+#define DN_D_ROAD_ART  0xE75D   // 日间主干道雾白
 #define DN_D_SHADOW    0x2412   // 日间建筑地面投影
-#define DN_N_ROOF      0x328D   // 夜间钢蓝楼顶 (musicA.218 提亮)
+#define DN_N_ROOF      0x2A6D   // 夜间钢蓝楼顶 (musicA.218 提亮)
 #define DN_N_ROOF_T    0x4330   // 夜间高层楼顶（略亮）
 #define DN_N_ROOF_E    0x53D3   // 夜间青灰玻璃棱边
-#define DN_N_WALL      0x21EA   // 夜间受光侧墙
-#define DN_N_WALL_LIT  0x21EA
+#define DN_N_WALL      0x19CA   // 夜间受光侧墙
+#define DN_N_WALL_LIT  0x19CA
 #define DN_N_WALL_SHD  0x1147   // 夜间背光深蓝墙
 #define DN_N_ROAD_CAS  0x430F   // 夜间道路微光青蓝描边
 #define DN_N_ROAD_ART  0x4B71   // 夜间主干道高亮
-#define DN_N_SHADOW    0x08E6   // 夜间投影（同地面深蓝）
+#define DN_N_SHADOW    0x0906   // 夜间投影（同地面深蓝）
 // musicA.185：样式18「晨昏双景」m04 语义帧查色源色（RGB888，喂 mapfc_cls_pal；与预览图 565 色值一致）
 // musicA.186 样式18 方案 A（S3-Gate M04 精调沙盘：晨曦暖白 / 午夜极光）
 #define MFC_D_COL0   0xD9D6CE   // 地面 温润浅米灰
