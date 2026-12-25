@@ -95,7 +95,10 @@ while writer.hasData {
 }
 check(delivered == Array(UInt8(0)..<UInt8(60)), "Batched fragments preserve order and content")
 check(peakOutstanding <= BleBulkBarrier.batch + 1 && time < 2, "Realistic 100ms round trips keep map under two seconds with bounded bursts")
-check(commands > 50, "Navigation remains responsive during confirmed batches")
+// 0.16.2.233 batch 4->12: map finishes in ~0.78s (was ~1.5s+), so fewer 20ms command
+// slots occur during the transfer; per-second command responsiveness is unchanged
+// (commands still preempt between fragments). Threshold follows the shorter window.
+check(commands > 25, "Navigation remains responsive during confirmed batches")
 barrier.reset()
 check(barrier.needsResponse(seq: 0, parts: 60, retry: false, commandReady: true), "Validate first fragment before command burst")
 check(barrier.needsResponse(seq: 59, parts: 60, retry: false, commandReady: true), "Last fragment waits for actual transport response")
