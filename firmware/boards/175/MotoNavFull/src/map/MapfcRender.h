@@ -147,12 +147,12 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
       passed = 0x6B6E7B;
     } else {
       // 样式16 昼夜通透·昼（musicA.219 压暗）：国内冰蓝楼宇 / 海外同档冷色
-      col[0] = 0x6E8FA8;
-      col[1] = 0xE8EEF2;
-      col[2] = 0x7FA08C;
-      col[3] = 0x5E93B8;
-      roof   = overseas ? 0xC9D6E2 : 0xDCE6EE;   // musicA.219 昼压暗：雾白路/冰蓝顶防过曝（海外顶更深防 Apple 白片）
-      side   = overseas ? 0x6E8AA0 : 0x7E97AB;
+      col[0] = 0xA9BEC9;   // musicA.223 昼浅灰蓝通透底（参照图；原#6E8FA8实机饱和蓝）
+      col[1] = 0xF4F7F8;
+      col[2] = 0x9DB8A6;
+      col[3] = 0x8FB4C9;
+      roof   = 0xFFFFFF;   // musicA.223 纯白顶+深描边三阶，国内海外统一
+      side   = 0x6E8AA0;
       route  = 0xFFDA6B;
       edge   = 0xAD0031;
       passed = 0x94969C;
@@ -212,7 +212,7 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     // 18 昼地面压到灰蓝、路/顶回到雾白系，夜并入 #0A2438 系。Google/Apple 同一语义帧共用本表。
     if (themeIdx == ST_DAYNIGHT_GLASS) {
       if (nightOn) { col[0]=0x0A2438; col[1]=0x35506A; col[2]=0x0F2E22; col[3]=0x0A2A44; roof=0x3A5C7E; side=0x22425E; }
-      else         { col[0]=0x6E8FA8; col[1]=0xE8EEF2; col[2]=0x7FA08C; col[3]=0x5E93B8; roof=0xDCE6EE; side=0x6E8AA0; }
+      else         { col[0]=0xA9BEC9; col[1]=0xF4F7F8; col[2]=0x9DB8A6; col[3]=0x8FB4C9; roof=0xFFFFFF; side=0x6E8AA0; }
     } else if (themeIdx == ST_VICE_GLASS) {
       if (nightOn) { col[0]=0x141A33; col[1]=0x2A3358; col[2]=0x14281F; col[3]=0x102E4A; roof=0x3A4E73; side=0x16233A; }
       else         { col[0]=0xE3D5CE; col[1]=0xB9A8A2; col[2]=0xB5C4A8; col[3]=0x7FB0BE; roof=0xE6EEF2; side=0x6E7F8C; }
@@ -222,8 +222,8 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
     }
   }
   mapfc_cls_pal(col, route, edge, passed, roof, side, cls);
-  if (overseas) {
-    // 海外形态强化（仅海外）：道路三级分层（支路浅/主路深）、楼边描边加深（白楼靠描边分形，
+  if (overseas || themeIdx == ST_DAYNIGHT_GLASS) {
+    // musicA.223 形态强化国内海外统一（样式16）：楼边深描边，白顶靠描边/侧墙三阶分形（仅海外）：道路三级分层（支路浅/主路深）、楼边描边加深（白楼靠描边分形，
     // 昼楼边明度约129 vs 地面187/屋顶233）、特殊屋顶微青与普通屋顶区分。
     cls[MAPFC_C_ROAD_MINOR] = mapfc_mix(col[1], col[0], 90);
     cls[MAPFC_C_ROAD_MAIN]  = mapfc_mix(col[1], side, 70);
@@ -394,7 +394,7 @@ bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   // musicA.221 海外帧远景雾色跟 .219 海外地面（16昼#6E8FA8/夜#0A2438，18昼#B8C9CE/夜#0A2438），不与新底图打架；国内不变
   mfcCtx.fogC = (mfcCur.h.tok == 2)
       ? mapfc_to565(themeIdx == ST_VICE_GLASS ? (nightOn ? 0x141A33 : 0xE3D5CE)
-                    : themeIdx == ST_DAYNIGHT_GLASS ? (nightOn ? 0x0A2438 : 0x6E8FA8)
+                    : themeIdx == ST_DAYNIGHT_GLASS ? (nightOn ? 0x0A2438 : 0xA9BEC9)
                     : (nightOn ? 0x0A2438 : 0xB8C9CE))
       : (isGlassStyle() ? C_BLOCK : mapfc_to565(nightOn ? 0x2A3542 : 0xDCDDDA));
   mfcCtx.W = h->w; mfcCtx.H = h->h;

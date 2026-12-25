@@ -92,7 +92,7 @@ const MapTheme THEMES[THEME_N] = {
   {0xEF5E, 0x9D15, 0x4C8F, 0x1599, 0xF991, 0x36DC, 0xFFFF, 0xF991, 0x94D4, 0x634E},   // 13 矢量简图·昼：Leonida 陆地/青水/粉路线
   {0xEF5E, 0xFFFF, 0x4C8F, 0x1599, 0xF991, 0x36DC, 0xFFFF, 0xF991, 0x94D4, 0x634E},   // 14 GTA6·昼：同 Vice 管线，Leonida 色板（白路）
   {0xFFFF, 0xF79E, 0xCE79, 0xDEFB, 0x233C, 0xFFFF, 0xFFFF, 0x233C, 0xB5B6, 0x7BEF},   // 15 矢量3D鸟瞰·昼：白地 / 浅灰路 / 导航蓝 / 白 HUD（musicA.135）
-  {0x6C74, 0xE75D, 0x7CF1, 0x5C96, 0xFECD, 0xAC06, 0xFFFF, 0xFEA0, 0x94B3, 0x5AEC},   // 16 昼夜通透·昼 (musicA.219 对齐参照图采样)：浅灰蓝通透底 / 雾白路 / 灰绿地 / 灰蓝水 / 金黄路线
+  {0xADF9, 0xF7BF, 0x9DD4, 0x8DB9, 0xFECD, 0xAC06, 0xFFFF, 0xFEA0, 0x94B3, 0x5AEC},   // 16 昼夜通透·昼 (musicA.219 对齐参照图采样)：浅灰蓝通透底 / 雾白路 / 灰绿地 / 灰蓝水 / 金黄路线
   {0xF4B1, 0xFF59, 0xFDED, 0xE539, 0xE8EC, 0xB0A8, 0xFF36, 0x6FD9, 0x8A2B, 0xFD57},   // 17 GTA 通透·昼 (musicA.179)：暖粉底 / 奶油路 / 橙金点缀 / 藕粉 / 玫红线 / 薄荷
   {0xCE79, 0xFFFF, 0x9E73, 0x7D9E, 0x4651, 0x2379, 0xFFFF, 0xFEA0, 0x6B6F, 0x39E7},   // 18 晨昏双景·昼 (musicA.190)：中浅灰底/纯白2D路（高对比度）/薄荷绿/晴空蓝/翠绿路线
 };
@@ -161,12 +161,12 @@ static inline bool isVectorHeroTheme() { return themeIdx == ST_VECTOR; }
 #define C_ROUTE2 (TH.route2)
 
 // Option B 昼夜通透 3D 楼块 & 扩展索引配色（musicA.218：昼压暗雾白 + 夜提亮深蓝 + 双面光影墙 + 路缘描边 + 建筑投影）
-#define DN_D_ROOF      0xD71C   // 日间雾白楼顶 (musicA.218 压暗防过曝)
-#define DN_D_ROOF_T    0xD71C   // 日间高层雾白楼顶
-#define DN_D_ROOF_E    0xAE7B   // 日间冰蓝屋顶棱边
-#define DN_D_WALL      0xB63A   // 日间受光墙面（冰灰白）
-#define DN_D_WALL_LIT  0xB63A
-#define DN_D_WALL_SHD  0x7CB4   // 日间背光侧墙（冷蓝灰）
+#define DN_D_ROOF      0xFFFF   // 日间雾白楼顶 (musicA.218 压暗防过曝)
+#define DN_D_ROOF_T    0xFFFF   // 日间高层雾白楼顶
+#define DN_D_ROOF_E    0x4B4F   // 日间冰蓝屋顶棱边
+#define DN_D_WALL      0xBE5B   // 日间受光墙面（冰灰白）
+#define DN_D_WALL_LIT  0xBE5B
+#define DN_D_WALL_SHD  0x6C54   // 日间背光侧墙（冷蓝灰）
 #define DN_D_ROAD_CAS  0x23B1   // 日间道路外描边（抗锯齿）
 #define DN_D_ROAD_ART  0xE75D   // 日间主干道雾白
 #define DN_D_SHADOW    0x2412   // 日间建筑地面投影

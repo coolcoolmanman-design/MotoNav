@@ -335,6 +335,7 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
     for (int i = 0; i < 16; i++) RM.pal[i] = (isGlassStyle() && nightOn) ? blendF(rasPal[i], C_BLACK, 210) : ((themeIdx != 0 && nightOn) ? blendF(rasPal[i], C_BLACK, 110) : rasPal[i]);
     if (themeIdx == ST_DAYNIGHT_GLASS) {               // musicA.221 防御：样式16 海外 2D 块若带 pal，饱和蓝不得盖主题色，地/路/绿/水强制主题表
       RM.pal[0] = C_BLOCK; RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
+      if (!nightOn) { RM.pal[4]=RM.pal[6]=RM.pal[11]=0xFFFF; RM.pal[5]=RM.pal[7]=RM.pal[12]=0x4B4F; RM.pal[8]=0x6C54; RM.pal[9]=0xF7BF; RM.pal[10]=0x6C54; }  // musicA.223 手机pal建筑索引不得盖主题白顶/深描边
     }
   } else {
     for (int i = 0; i < 16; i++) RM.pal[i] = C_BLOCK;

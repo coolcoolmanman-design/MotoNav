@@ -74,12 +74,12 @@ static inline float t3dDrawnBlend() { return t3dBlend; }        // 楼块高度�
 // 栅格/M04 行采样用 compress（屏幕行→地面），t3dPt（路线/灯）用 expand 逆变换
 // （地面→屏幕行），横向缩放 k 仍按压缩后 u_c 算，与行采样 lat 公式严格互逆、保持对齐。
 static inline float t3dCompressU(float u) {
-  const float U0 = 220.0f, UMAX = 700.0f;
+  const float U0 = 180.0f, UMAX = 560.0f;  // musicA.223 国内海外远景再收紧
   if (u <= U0) return u;
   return U0 + (UMAX - U0) * (1.0f - expf(-(u - U0) / (UMAX - U0)));
 }
 static inline float t3dExpandU(float uc) {
-  const float U0 = 220.0f, UMAX = 700.0f;
+  const float U0 = 180.0f, UMAX = 560.0f;  // musicA.223 国内海外远景再收紧
   if (uc <= U0) return uc;
   float f = 1.0f - (uc - U0) / (UMAX - U0);
   if (f < 0.001f) f = 0.001f;
