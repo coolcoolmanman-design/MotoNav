@@ -277,7 +277,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
           int ex = ui < (W1 - ui) ? ui : (W1 - ui);
           int ey = vi < (H1 - vi) ? vi : (H1 - vi);
           int ed = ex < ey ? ex : ey;
-          if (ed < 32) {   // musicA.223 续作：帧缘羽化 16->32px，部分覆盖帧边不硬切
+          if (ed < 12) {   // musicA.223 续作：帧缘羽化 16->32px，部分覆盖帧边不硬切
             const int rui = rU >> 16, rvi = rV >> 16;
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
@@ -287,7 +287,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
             } else {
               bg = pal[idx];
             }
-            color = blendF(bg, color, (uint32_t)(ed + 1) * 8);
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 21);
           }
         }
       } else if (C.hasOld && (uint32_t)(ou >> 16) < C.OW && (uint32_t)(ov >> 16) < C.OH) {
@@ -299,7 +299,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
           int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
           int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
           int ed = ex < ey ? ex : ey;
-          if (ed < 32) {
+          if (ed < 12) {
             const int rui = rU >> 16, rvi = rV >> 16;
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
@@ -309,7 +309,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
             } else {
               bg = pal[idx];
             }
-            color = blendF(bg, color, (uint32_t)(ed + 1) * 8);
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 21);
           }
         }
       } else if (C.hasBg2D) {

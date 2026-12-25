@@ -311,9 +311,9 @@ static inline bool mfcIsBld(const mapfc_t *f, uint8_t idx) {
 // 早于地面雾 0.62；到地平线 s=0.97 时建筑总雾 210+120 封顶 256 全溶入地面雾色，
 // 地面/道路仍只吃原雾——建筑先渐隐、不在帧顶/远端硬切，与 U0=180/UMAX=560 压缩协调。
 static inline uint16_t mfcBldFogExtra(float s) {
-  if (s <= 0.43f) return 0;
-  float e = (s - 0.43f) / (0.97f - 0.43f) * 120.0f;
-  return e >= 120.0f ? 120 : (uint16_t)e;
+  if (s <= 0.55f) return 0;   // musicA.224 建筑雾后移保远景轮廓
+  float e = (s - 0.55f) / (0.97f - 0.55f) * 64.0f;
+  return e >= 64.0f ? 64 : (uint16_t)e;
 }
 
 struct MfcRowCtx {
@@ -386,7 +386,7 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
         int ex = ui < (W1 - ui) ? ui : (W1 - ui);
         int ey = vi < (H1 - vi) ? vi : (H1 - vi);
         int ed = ex < ey ? ex : ey;
-        row[x] = (ed < 32) ? blendF(C.hasBg2D ? row[x] : C.fogC, col, (uint32_t)(ed + 1) * 8) : col;
+        row[x] = (ed < 12) ? blendF(C.hasBg2D ? row[x] : C.fogC, col, (uint32_t)(ed + 1) * 21) : col;
       } else if (C.hasOld) {
         int oui = ou >> 16, ovi = ov >> 16;
         if ((uint32_t)oui < C.OW && (uint32_t)ovi < C.OH) {
@@ -397,7 +397,7 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
           int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
           int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
           int ed = ex < ey ? ex : ey;
-          row[x] = (ed < 32) ? blendF(C.hasBg2D ? row[x] : C.fogC, col, (uint32_t)(ed + 1) * 8) : col;
+          row[x] = (ed < 12) ? blendF(C.hasBg2D ? row[x] : C.fogC, col, (uint32_t)(ed + 1) * 21) : col;
         } else if (!C.hasBg2D) {
           row[x] = C.fogC;
         }
@@ -431,7 +431,7 @@ static void __attribute__((optimize("O3"))) mfcRows(int y0, int y1, int step) {
         int ex = ui < (W1 - ui) ? ui : (W1 - ui);
         int ey = vi < (H1 - vi) ? vi : (H1 - vi);
         int ed = ex < ey ? ex : ey;
-        row[x] = (ed < 32 && !C.hasBg2D) ? blendF(C.fogC, col, (uint32_t)(ed + 1) * 8) : col;
+        row[x] = (ed < 12 && !C.hasBg2D) ? blendF(C.fogC, col, (uint32_t)(ed + 1) * 21) : col;
       } else if (C.hasOld) {
         int oui = ou >> 16, ovi = ov >> 16;
         if ((uint32_t)oui < C.OW && (uint32_t)ovi < C.OH) {
@@ -439,7 +439,7 @@ static void __attribute__((optimize("O3"))) mfcRows(int y0, int y1, int step) {
           int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
           int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
           int ed = ex < ey ? ex : ey;
-          row[x] = (ed < 32 && !C.hasBg2D) ? blendF(C.fogC, col, (uint32_t)(ed + 1) * 8) : col;
+          row[x] = (ed < 12 && !C.hasBg2D) ? blendF(C.fogC, col, (uint32_t)(ed + 1) * 21) : col;
         } else if (!C.hasBg2D) {
           row[x] = C.fogC;
         }

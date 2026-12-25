@@ -34,11 +34,11 @@ RouteSegmentCache<256> routeSegmentCache;
 // MAP_NEAR_M）接管放大到 248x137（约屏宽一半）。上沿固定 96 让开顶部车速，
 // 下沿 215/233 让开 y=262 车头；读秒大徽本就让位 crossReady，车道胶囊压 inset 下沿。
 // 实际矩形由 CrossImage.h crossDispRect() 按接管状态算（带锁存防边界抖动）。
-#define CROSS_DW_FAR  216
-#define CROSS_DH_FAR  119
-#define CROSS_DW_NEAR 248
-#define CROSS_DH_NEAR 137
-#define CROSS_DY      96
+#define CROSS_DW_FAR  180   // musicA.224 inset 收尺寸（248占屏55%遮挡）
+#define CROSS_DH_FAR  99
+#define CROSS_DW_NEAR 208
+#define CROSS_DH_NEAR 115
+#define CROSS_DY      84
 #define CROSS_CORNER  6
 #define CROSS_HDR     38            // 2(magic+ver) + 2(w) + 2(h) + 32(调色板)
 #define CROSS_MAX     (150 * 1024)  // 压缩包上限

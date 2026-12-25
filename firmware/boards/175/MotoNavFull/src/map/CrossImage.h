@@ -104,6 +104,15 @@ bool parseCross(const uint8_t *b, uint32_t n, int gen) {
     }
   }
   memcpy(pal, palNew, sizeof(palNew));
+  // musicA.224 inset 去饱和：pal4/5 被绿地/蓝天劫持时荧光过饱和，向亮度灰混合打折
+  for (int i = 4; i <= 5; i++) {
+    uint16_t c = pal[i];
+    int r = (c >> 11) << 3, g = ((c >> 5) & 63) << 2, bl = (c & 31) << 3;
+    int lum = (r * 299 + g * 587 + bl * 114) / 1000;
+    float k = nightOn ? (i == 4 ? 0.72f : 0.55f) : (i == 4 ? 0.62f : 0.42f);
+    r = lum + (int)((r - lum) * k); g = lum + (int)((g - lum) * k); bl = lum + (int)((bl - lum) * k);
+    pal[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3));
+  }
 
   lastCrossGen = gen;                 // #CXH 时据此判断「隐藏的是哪一代」
   if (full) {
