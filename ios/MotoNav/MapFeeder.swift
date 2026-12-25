@@ -134,7 +134,14 @@ final class MapFeeder: ObservableObject {
     private var mfcResultText = "M04：未取图"
     private var mfcGateText = ""
     private func refreshMfcStatus() {
-        let s = mfcGateText.isEmpty ? mfcResultText : mfcResultText + "｜门闸:" + mfcGateText
+        // 0.16.2.231：状态行常驻缓存段（帧数/最近锚点距离/后台未命中原因），切后台前就能看出缓存够不够
+        var cacheSeg = "｜缓存\(mfcCache.count)帧"
+        if let p = pose, let f = frame {
+            let near = mfcCache.filter { $0.frameId == f.id }.map { hypot($0.x - p.x, $0.y - p.y) }.min()
+            cacheSeg += near.map { " 最近锚点\(Int($0.rounded()))m" } ?? " 无锚点"
+        }
+        if !mfcBgMissReason.isEmpty { cacheSeg += " 后台:\(mfcBgMissReason)" }
+        let s = (mfcGateText.isEmpty ? mfcResultText : mfcResultText + "｜门闸:" + mfcGateText) + cacheSeg
         if s != mfcStatus { mfcStatus = s }
     }
     private func setMfcResult(_ text: String) { mfcResultText = text; refreshMfcStatus() }
@@ -296,6 +303,9 @@ final class MapFeeder: ObservableObject {
             offlineMaps?.resumeForegroundCatchUp()
             tryUpgradeBuildings()
             if Self.THEME_M04.contains(Settings.shared.theme), let p = pose {
+                // 0.16.2.231：回前台先发最新缓存帧立刻恢复 3D，再取新帧（取图期间缓存帧在 BLE 上发完，
+                // 发送端保险保证新帧不 replace 掐断它）；已 ACK 同帧 trySendCachedMfc 不重发。
+                if let f = frame { _ = trySendCachedMfc(frameId: f.id, x: p.x, y: p.y, force: true) }
                 mfcLastTry = .distantPast
                 maybePushMapfc(x: p.x, y: p.y, bearing: lastBearing ?? 0, kmh: p.kmh, force: true)
             } else if buildingMode, let f = frame, let p = pose, !chunkBuildingsComplete, !fetching {
@@ -461,8 +471,17 @@ final class MapFeeder: ObservableObject {
         // - 后台/锁屏：自动按车位从预缓存发送 M04 3D 帧继续保持 3D 建筑，超出缓存范围才平滑退回 2D 鸟瞰兜底。
         if Self.THEME_M04.contains(Settings.shared.theme) {
             if appActive {
-                maybePushMapfc(x: x, y: y, bearing: hdg, kmh: kmh)
-                warmNextRouteMfc(frame: f, x: x, y: y)
+                // 0.16.2.231：预缓存优先 tick（ACK 后前方有洞/每 3 帧触发）先 warm，
+                // warm 没启动（无目标/门闸）则清标志同 tick 照常前景帧，绝不饿死前景。
+                var warmed = false
+                if mfcWarmPriority && !mfcBusy {
+                    warmed = warmNextRouteMfc(frame: f, x: x, y: y, priority: true)
+                    if !warmed { mfcWarmPriority = false }
+                }
+                if !warmed {
+                    maybePushMapfc(x: x, y: y, bearing: hdg, kmh: kmh)
+                    warmNextRouteMfc(frame: f, x: x, y: y)
+                }
                 if enabled, !fetching,
                    (!haveChunk || hypot(x - chunkCx, y - chunkCy) > 600),
                    Date().timeIntervalSince(lastFetchFail) > 10 {
@@ -484,6 +503,7 @@ final class MapFeeder: ObservableObject {
                     return
                 } else {
                     mfcBgMissCount += 1
+                    refreshMfcStatus()   // 0.16.2.231：未命中原因进 mfcStatus
                     // 0.16.2.226：有过好帧就不再 #mfc,0 清图（Apple 切后台地图消失）——
                     // 保留固件最后一帧，车出帧范围/超 90s 时固件自己退 2D；
                     // 同时走下方 2D 取图补底图。从未有帧才立即退 2D。
@@ -1052,6 +1072,14 @@ final class MapFeeder: ObservableObject {
     private var mfcBgMissCount = 0   // 0.16.2.224：后台连续未命中计数，满 3 次才发 #mfc,0，瞬时未命中不清好帧
     private var mfcZeroBldStreak = 0 // .227：仅 Google 连续零楼计数（Apple 不计、进冷却清零）
     private var mfcLastGoodAt = Date.distantPast
+    // 0.16.2.231 预缓存调度：前景帧 ACK 后前方有洞 / 每 3 帧，下一 tick 预缓存优先于前景帧。
+    // 旧门闸（mfcAcked + 海外锚点位移<20m + warm 间隔 2.2s）在 60km/h 下无窗口，缓存只有车后轨迹，
+    // 切后台约 12s 就开出覆盖。warm 只取图不发 BLE，不会 replace 掐断在途前景帧。
+    private var mfcWarmPriority = false
+    private var mfcFramesSinceWarm = 0
+    private var mfcSentAt = Date.distantPast
+    private var mfcResendN = 0
+    private var mfcBgMissReason = ""   // 0.16.2.231：后台缓存未命中/未发送原因，mfcStatus 显示
 
     private func cacheMfcFrame(frameId: Int, x: Double, y: Double, bearing: Double, data: Data, mmX: Int = 1000) {
         if mfcCache.count >= 120 { mfcCache.removeFirst() }
@@ -1065,48 +1093,97 @@ final class MapFeeder: ObservableObject {
         } else {
             mfcCache.append(MfcCachedFrame(frameId: frameId, x: x, y: y, bearing: bearing, data: data, covM: cov))
         }
+        refreshMfcStatus()
     }
 
     /// 锁屏/切后台时从沿线 M04 缓存中挑出覆盖当前位置（<=230m）的 3D 帧直发 BLE（无需 GPU）。
     private func trySendCachedMfc(frameId: Int, x: Double, y: Double, force: Bool) -> Bool {
-        guard BleLink.shared.isReady else { return false }
+        guard BleLink.shared.isReady else { mfcBgMissReason = "BLE未就绪"; return false }
         var bestIdx = -1
         var bestD = Double.greatestFiniteMagnitude
+        var nearD = Double.greatestFiniteMagnitude
         for (i, item) in mfcCache.enumerated() where item.frameId == frameId {
             let d = hypot(item.x - x, item.y - y)
+            if d < nearD { nearD = d }
             if d < item.covM && d < bestD { bestD = d; bestIdx = i }   // 0.16.2.226 按帧覆盖命中
         }
-        guard bestIdx >= 0 else { return false }
+        guard bestIdx >= 0 else {
+            mfcBgMissReason = nearD == .greatestFiniteMagnitude ? "无缓存锚点" : "锚点超出覆盖(最近\(Int(nearD.rounded()))m)"
+            return false
+        }
         mfcBgFallbackSent = false
         mfcBgMissCount = 0
+        let hit = mfcCache[bestIdx]
+        // 0.16.2.231 切后台 force 不再无条件新 id 重发：上一帧 type14 在途时 replace 会掐断它
+        // （后台消失主因之一），在途就等它发完；命中帧已 ACK 也不重发，固件已有此帧。
+        if BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) {
+            mfcBgMissReason = "上一帧传输中(保在途帧)"
+            return true
+        }
+        if hit.data == mfcBytes && mfcAcked {
+            mfcBgMissReason = "已ACK同帧不重发"
+            mfcBgLastIdx = bestIdx
+            return true
+        }
         if !force && bestIdx == mfcBgLastIdx && Date().timeIntervalSince(mfcBgSentAt) < 12.0 {
             return true
         }
-        if !force && BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) {
-            return true
-        }
-        let hit = mfcCache[bestIdx]
         mfcBgLastIdx = bestIdx
         mfcBgSentAt = Date()
+        mfcBgMissReason = ""
         mfcBytes = hit.data
         mfcId = (mfcId + 1) & 0xFF
         mfcAcked = false
-        status = "后台 3D 缓存帧 #\(mfcId)（已缓 \(mfcCache.count) 帧）"
+        mfcResendN = 0
+        status = "后台 3D 缓存帧 #\(mfcId)（已缓 \(mfcCache.count) 帧，锚点距 \(Int(bestD.rounded()))m）"
         sendMapfc()
         return true
     }
 
-    /// 前台空闲时顺着当前路线每隔 260m 自动预拍前方 M04 3D 帧存入 mfcCache，供切后台/锁屏无缝继续显示 3D 楼宇。
-    private func warmNextRouteMfc(frame f: MapGeo.Frame, x: Double, y: Double) {
-        guard appActive, !mfcBusy, mfcAcked else { return }
-        guard preparedCoords.count >= 2 else { return }
-        guard Date().timeIntervalSince(mfcWarmLastAt) >= 2.2 else { return }
-        guard Date().timeIntervalSince(mfcLastTry) >= 1.2 else { return }
-        // 0.16.2.224：前景优先——车已移动 ≥12m（前景帧即将到期）时海外预缓存让行，
-        // 不再占用同一 GMS 宿主把前景周期拉长；静止/缓行时照常填前方缓存供后台。
-        if Settings.shared.overseasNav, let a = mfcAnchor, hypot(x - a.x, y - a.y) >= 20 { return }   // 0.16.2.226：12→20m，移动中也给预缓存留窗口（旧门闸下海外预缓存几乎永不运行）
-        if !Settings.shared.overseasNav && Settings.shared.amapKeyInUse.isEmpty { return }
+    /// 0.16.2.231：前方 170~500m 走廊内有无缓存锚点（无 = 预缓存有洞，需优先 warm）
+    private func mfcAheadGap() -> Bool {
+        guard let p = pose, let f = frame, let brg = lastBearing else { return false }
+        let rad = brg * Double.pi / 180
+        let fx = sin(rad), fy = cos(rad)
+        for item in mfcCache where item.frameId == f.id {
+            let dx = item.x - p.x, dy = item.y - p.y
+            let fwd = dx * fx + dy * fy
+            let lat = dx * fy - dy * fx
+            if fwd >= 170 && fwd <= 500 && abs(lat) <= 130 { return false }
+        }
+        return true
+    }
 
+    /// 前台空闲时顺着当前路线每隔 260m 自动预拍前方 M04 3D 帧存入 mfcCache，供切后台/锁屏无缝继续显示 3D 楼宇。
+    /// 返回是否真的启动了预缓存取图。priority = ACK 后前方有洞/每 3 帧插入（0.16.2.231）：
+    /// 绕过 mfcAcked/位移让行/2.2s 间隔门闸——旧门闸 60km/h 无窗口，缓存只有车后轨迹。
+    /// warm 只取图入缓存不发 BLE，前景在途帧不受影响；代价是前景下一帧晚一个取图周期，
+    /// 仅前方 170~500m 无锚点时触发，填上即停。≥40km/h 亦有窗口。
+    @discardableResult
+    private func warmNextRouteMfc(frame f: MapGeo.Frame, x: Double, y: Double, priority: Bool = false) -> Bool {
+        guard appActive, !mfcBusy else { return false }
+        if !priority {
+            guard mfcAcked else { return false }
+            guard Date().timeIntervalSince(mfcWarmLastAt) >= 2.2 else { return false }
+            guard Date().timeIntervalSince(mfcLastTry) >= 1.2 else { return false }
+            // 0.16.2.224：前景优先——车已移动 ≥20m（前景帧即将到期）时海外普通预缓存让行
+            if Settings.shared.overseasNav, let a = mfcAnchor, hypot(x - a.x, y - a.y) >= 20 { return false }
+        } else {
+            guard Date().timeIntervalSince(mfcWarmLastAt) >= 1.0 else { return false }   // 防无目标时每 tick 扫描
+        }
+        if !Settings.shared.overseasNav && Settings.shared.amapKeyInUse.isEmpty { return false }
+
+        var target: (x: Double, y: Double, brg: Double)?
+        if preparedCoords.count < 2 {
+            // 0.16.2.231 无路线（自由驾驶）也要有前方缓存：沿当前朝向 300m 处预拍一帧
+            if let brg = lastBearing {
+                let rad = brg * Double.pi / 180
+                let tx = x + sin(rad) * 300, ty = y + cos(rad) * 300
+                if !mfcCache.contains(where: { $0.frameId == f.id && hypot($0.x - tx, $0.y - ty) < 110 }) {
+                    target = (tx, ty, brg)
+                }
+            }
+        } else {
         // 找离当前车位最近的路线点，沿前方每隔 260m 选一个尚未预缓存的锚点（最多预拍前方 ~4km）
         var nearIdx = 0
         var nearD = Double.greatestFiniteMagnitude
@@ -1119,7 +1196,6 @@ final class MapFeeder: ObservableObject {
         // 0.16.2.226：海外锚点加密（Apple 帧覆盖 ~185m，260m 间距必留洞）
         let warmStep = Settings.shared.overseasNav ? 170.0 : 260.0
         var nextStop = Settings.shared.overseasNav ? 170.0 : 240.0
-        var target: (x: Double, y: Double, brg: Double)?
         for i in nearIdx..<(pts.count - 1) {
             let a = pts[i], b = pts[i + 1]
             let seg = hypot(b.x - a.x, b.y - a.y)
@@ -1136,8 +1212,14 @@ final class MapFeeder: ObservableObject {
                 }
             }
         }
-        guard let t = target else { return }
+        }
+        guard let t = target else {
+            mfcWarmLastAt = Date()   // 无目标也记时刻，priority 不每 tick 重扫路线
+            mfcFramesSinceWarm = 0
+            return false
+        }
         mfcWarmLastAt = Date()
+        mfcFramesSinceWarm = 0
         mfcBusy = true
         let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
         let targetMpp = isGlass ? AmapCaptureHost.m04GlassTargetMpp : AmapCaptureHost.m04TargetMpp
@@ -1171,7 +1253,7 @@ final class MapFeeder: ObservableObject {
                         self.mfcBusy = false
                         // 0.16.2.224：零楼帧不入缓存，避免后台回放无楼帧冒充 3D
                         if let encoded {
-                            self.setMfcResult("M04 预缓存 \(self.mfcSrcLabel(baseKind)) \(self.mfcKeyState)：楼 \(encoded.bldCount) 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 差分\(encoded.diffPixels)")
+                            self.setMfcResult("M04 预缓存 \(self.mfcSrcLabel(baseKind)) \(self.mfcKeyState)：楼 \(encoded.bldCount) 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 差分\(encoded.diffPixels) mmX\(shot.mmX) mmY\(shot.mmY) au\(shot.au) av\(shot.av) \(encoded.data.count)B")
                         }
                         if let encoded, encoded.bldCount > 0 {
                             self.cacheMfcFrame(frameId: f.id, x: ax, y: ay, bearing: shot.bearing, data: encoded.data, mmX: shot.mmX)
@@ -1189,6 +1271,7 @@ final class MapFeeder: ObservableObject {
                 handleShot(res, .amap)
             }
         }
+        return true
     }
 
     /// 0.16.2.223（E1）：海外 M04 3D 取图统一入口（前景帧与沿线预缓存共用）。
@@ -1211,13 +1294,13 @@ final class MapFeeder: ObservableObject {
             // 0.16.2.229：切源不再静默（断点 2/3）——手动 Apple/无 Key/冷却剩余都写 mfcStatus
             setMfcResult("M04 \(mfcIntendedSrc) \(mfcKeyState)：取图中共…")
             OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                      targetMpp: 1.00, centerForward: 140.0) { res in
+                                      targetMpp: 0.85, centerForward: 140.0) { res in
                 completion(res, .apple)
             }
             return
         }
         GmsCaptureHost.shared.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                        targetMpp: 0.90, centerForward: 120.0) { [weak self] res in
+                                        targetMpp: 1.10, centerForward: 150.0) { [weak self] res in   // 0.16.2.231 宽幅
             switch res {
             case .success:
                 self?.googleM04CooldownUntil = .distantPast
@@ -1239,7 +1322,7 @@ final class MapFeeder: ObservableObject {
                 }
                 MapPipelineTrace.event("mfc-google-fallback-apple", ["reason": err.localizedDescription])
                 OverseasRaster.captureM04(frame: f, ax: ax, ay: ay, bearing: bearing,
-                                          targetMpp: 1.00, centerForward: 140.0) { appleRes in
+                                          targetMpp: 0.85, centerForward: 140.0) { appleRes in
                     completion(appleRes, .apple)
                 }
             }
@@ -1319,7 +1402,7 @@ final class MapFeeder: ObservableObject {
                         baseKind: baseKind
                     )
                     let srcLabel = self.mfcSrcLabel(baseKind)
-                    let detail = "\(srcLabel) \(shot.width)×\(shot.height) \(shot.mmX)mm/px z\(String(format: "%.1f", shot.zoom))"
+                    let detail = "\(srcLabel) \(shot.width)×\(shot.height) mmX\(shot.mmX) mmY\(shot.mmY) au\(shot.au) av\(shot.av) z\(String(format: "%.1f", shot.zoom))"   // 0.16.2.231 detail 行加 mmY/au/av
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
                         self.mfcBusy = false
@@ -1353,10 +1436,10 @@ final class MapFeeder: ObservableObject {
                             self.mfcLastGoodAt = Date()
                             self.cacheMfcFrame(frameId: f.id, x: axLead, y: ayLead, bearing: shot.bearing, data: encoded.data, mmX: shot.mmX)
                         }
-                        self.status = "M04 \(detail)：楼 \(encoded.bldCount) 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 原因:\(reason)"
+                        self.status = "M04 \(detail) \(encoded.data.count)B：楼 \(encoded.bldCount) 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 原因:\(reason)"
                         // 0.16.2.229：独立 mfcStatus 写源/Key/楼栋/像素/上带/差分/原因码/冷却，不被 2D 块覆盖
                         let cd = self.googleCooldownLeft > 0 ? " Google冷却剩\(self.googleCooldownLeft)s" : ""
-                        self.setMfcResult("M04 \(srcLabel) \(self.mfcKeyState)：楼 \(encoded.bldCount) 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 差分\(encoded.diffPixels) 原因:\(reason)\(cd)")
+                        self.setMfcResult("M04 \(srcLabel) \(self.mfcKeyState)：楼 \(encoded.bldCount) 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 差分\(encoded.diffPixels) 原因:\(reason) mmX\(shot.mmX) mmY\(shot.mmY) au\(shot.au) av\(shot.av) \(encoded.data.count)B\(cd)")
                         MapPipelineTrace.event("mfc-ready", ["id": self.mfcId, "bytes": encoded.data.count, "blds": encoded.bldCount, "bldPx": encoded.bldPixels, "topPx": encoded.topPixels, "diffPx": encoded.diffPixels, "reason": reason, "src": srcLabel])
                         // 0.16.2.229 零楼不发（断点 1b）：已有 2D 语义块或已有 M04 帧时零楼 M04 一律不下发，
                         // 圆屏保留 2D 块 Tilt3D 渲染；仅两者皆无时才发零楼帧保底图。
@@ -1372,6 +1455,8 @@ final class MapFeeder: ObservableObject {
                         self.mfcBytes = encoded.data
                         self.mfcId = (self.mfcId + 1) & 0xFF
                         self.mfcAcked = false
+                        self.mfcResendN = 0
+                        self.mfcFramesSinceWarm += 1   // 0.16.2.231：每 3 帧插入一次预缓存（ACK 时判定）
                         self.sendMapfc()
                     }
                 }
@@ -1389,6 +1474,7 @@ final class MapFeeder: ObservableObject {
 
     private func sendMapfc() {
         guard let b = mfcBytes, Self.THEME_M04.contains(Settings.shared.theme) else { return }
+        mfcSentAt = Date()
         MapPipelineTrace.event("mfc-send", ["id": mfcId, "bytes": b.count, "ready": BleLink.shared.isReady])
         BleLink.shared.sendBulk(type: Self.TYPE_MAPFC, id: mfcId, data: b, prio: 10)
     }
@@ -1403,6 +1489,7 @@ final class MapFeeder: ObservableObject {
         mfcZeroBldStreak = 0
         mfcLastGoodAt = .distantPast
         mfcBgMissCount = 0
+        mfcWarmPriority = false; mfcFramesSinceWarm = 0; mfcResendN = 0; mfcBgMissReason = ""
         mfcGateText = ""
         setMfcResult("M04：已重置 源:\(mfcIntendedSrc) \(mfcKeyState)（冷却/streak已清）")
     }
@@ -1491,7 +1578,15 @@ final class MapFeeder: ObservableObject {
         if type == MapFeeder.TYPE_ROUTE && id == routeId { routeAcked = true }
         if type == MapFeeder.TYPE_GHOST && id == ghostId { ghostAcked = true }
         if type == Self.TYPE_PERSP && id == perspId { perspAcked = true }
-        if type == Self.TYPE_MAPFC && id == mfcId { mfcAcked = true }
+        if type == Self.TYPE_MAPFC && id == mfcId {
+            mfcAcked = true; mfcResendN = 0
+            // 0.16.2.231：前景帧 ACK 后前方 170~500m 无缓存锚点（或已连发 3 帧未 warm），
+            // 下一 tick 预缓存优先——高速下也保证有预缓存窗口，不再只有车后轨迹。
+            if appActive, Self.THEME_M04.contains(Settings.shared.theme),
+               mfcFramesSinceWarm >= 3 || mfcAheadGap() {
+                mfcWarmPriority = true
+            }
+        }
     }
 
     /// 蓝牙重新连上 / 小地图重新打开：圆屏可能重启过，全部重发
@@ -1499,6 +1594,7 @@ final class MapFeeder: ObservableObject {
         chunkAcked = false; routeAcked = false; ghostAcked = false; chunkResendN = 0
         sendChunk(); sendRoute(); sendGhost()
         if perspBytes != nil { perspAcked = false; sendPersp() }
+        if mfcBytes != nil { mfcAcked = false; mfcResendN = 0; sendMapfc() }   // 0.16.2.231 重连补发 M04 帧
     }
 
     private func checkResend() {
@@ -1508,6 +1604,11 @@ final class MapFeeder: ObservableObject {
         // 只补发 3 次：ACK 丢一次就无限重灌会让底图常年占住蓝牙队列（P3D 一帧都挤不进去）
         if chunkBytes != nil, !chunkAcked, chunkResendN < 3, Date().timeIntervalSince(chunkSentAt) > chunkWait {
             chunkResendN += 1; sendChunk()
+        }
+        // 0.16.2.231：mfcBytes 加入未 ACK 补发（旧版只补 chunk/route/ghost，M04 帧丢 ACK 后永不补发，
+        // 切后台/回前台地图消失）；同 id 补发、封顶 3 次，bulkPending 已在函数头挡住不会掐断在途帧。
+        if mfcBytes != nil, !mfcAcked, mfcResendN < 3, Date().timeIntervalSince(mfcSentAt) > 4.0 {
+            mfcResendN += 1; sendMapfc()
         }
         if routeBytes != nil && !routeAcked && Date().timeIntervalSince(routeSentAt) > RESEND { sendRoute() }
         if ghostBytes != nil && !ghostAcked && Date().timeIntervalSince(ghostSentAt) > RESEND { sendGhost() }

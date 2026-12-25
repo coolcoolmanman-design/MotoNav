@@ -199,15 +199,15 @@ enum OverseasRaster {
         // 0.16.2.226：0.55→0.70 m/px 扩大帧覆盖（291→371m 见方）。旧窄帧 +
         // 快照慢导致前景帧稀疏、后台缓存锚点间有洞，切后台地图消失；
         // camDist 因子同步 1.55→1.40 保持 ~519m 在 LOD 关楼门限内。
-        let effectiveMpp = min(targetMpp, 0.70)
-        let effectiveFwd = min(centerForward, 90.0)   // 0.16.2.224：65→90m，前向覆盖更远
+        let effectiveMpp = min(targetMpp, 0.85)   // 0.16.2.231：上限 0.70→0.85m/px，帧见方 371→450m，与 Google 1.10 宽幅靠拢
+        let effectiveFwd = min(centerForward, 110.0)   // 0.16.2.231：90→110m，宽幅帧前向覆盖同步外推
         let tilt = 22.0   // 0.16.2.224：24→22°，与 Google 20° 靠拢减双重透视拉伸
         let rad = bearing * Double.pi / 180.0
         let cx = ax + sin(rad) * effectiveFwd
         let cy = ay + cos(rad) * effectiveFwd
         let centerCoord = CLLocationCoordinate2D(latitude: f.lat(cy), longitude: f.lng(cx))
         let spanM = Double(side) * effectiveMpp
-        let camDist = spanM * 1.40   // 0.16.2.226：0.70m/px 下 ~519m，仍在 LOD 门限内
+        let camDist = spanM * 1.22   // 0.16.2.231：因子 1.40→1.22 同步 0.85m/px，camDist 519→~550m 贴 LOD 门限上限换宽幅（待实测楼是否仍挤出）
 
         // 0.16.2.223：完成回调只触发一次 + 15s 超时看门狗。MKMapSnapshotter 偶发不回调时
         // 若无看门狗，MapFeeder.mfcBusy 会永久置位、海外 3D 帧流卡死；超时后按失败回退，

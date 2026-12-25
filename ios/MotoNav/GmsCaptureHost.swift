@@ -149,7 +149,7 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
     }
 
     func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
-                    targetMpp: Double = 0.90, centerForward: Double = 120.0,
+                    targetMpp: Double = 1.10, centerForward: Double = 150.0,   // 0.16.2.231：0.90/120→1.10/150，前向覆盖 386m→约 500m+，圆屏远景不再只有 2D 道路
                     completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
         precondition(Thread.isMainThread)
         guard pending == nil else {
@@ -225,9 +225,9 @@ final class GmsCaptureHost: NSObject, GMSMapViewDelegate {
         let mmY = Int((50_000.0 / dyPx).rounded())
         let targetMm = cur.targetMpp * 1000.0
         let ratio = Double(mmX) / max(100.0, targetMm)
-        if (ratio < 0.78 || ratio > 1.28) && cur.calibTries < 2 {
+        if (ratio < 0.94 || ratio > 1.06) && cur.calibTries < 3 {   // 0.16.2.231：标定容差 ±22%→±6%（旧容差下传 0.90 实测 800mm/px 不纠偏，帧覆盖再缩水）
             let delta = Float(log2(ratio))
-            cur.zoom = max(16.4, min(18.8, cur.zoom + delta))
+            cur.zoom = max(15.8, min(18.8, cur.zoom + delta))   // 0.16.2.231：下限 16.4→15.8，高纬度 1.10m/px 需 zoom<16.4，旧下限会卡住标定
             cur.calibTries += 1
             job = cur
             applyCamera(cur, on: m)
