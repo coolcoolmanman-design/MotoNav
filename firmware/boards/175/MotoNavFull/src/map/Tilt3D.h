@@ -67,6 +67,14 @@ static inline float t3dD()    { return (float)T3D_D / (t3dBlend > T3D_BLEND_MIN 
 static inline float t3dPy()   { return (float)MAP_PY + ((float)T3D_PY - (float)MAP_PY) * t3dBlend; }
 static inline float t3dSpan() { return t3dD(); }                 // span = PY - H = D
 static inline float t3dDrawnBlend() { return t3dBlend; }        // 楼块高度按此压平
+// musicA.220：远景软压缩——原单应 u=D*s/(1-s) 在上半屏爆炸（y=100 时 u≈5474px），
+// 道路线条放射状拉伸。u 超过 300px 后指数趋近上限 1100px：近景不变，远景行压缩+雾淡出，
+// 对照参照图远景路网收拢形态。栅格行采样与 t3dPt（路线/灯）共用同一压缩保持对齐。
+static inline float t3dCompressU(float u) {
+  const float U0 = 300.0f, UMAX = 1100.0f;
+  if (u <= U0) return u;
+  return U0 + (UMAX - U0) * (1.0f - expf(-(u - U0) / (UMAX - U0)));
+}
 
 // 平面屏幕坐标（车在 (CX, MAP_PY)、车头朝上）→ 透视屏幕坐标。返回该点的线宽缩放 k（近大远小）。
 // 这是一个单应变换，直线仍是直线：x' = CX + (x-CX)·D/(u+D)，y' = PY − (PY−H)·u/(u+D)，u = MAP_PY − y。
@@ -75,6 +83,7 @@ static inline float t3dPt(float &x, float &y) {
   const float d = t3dD();                            // musicA.139：随倾斜系数变化（停车时 →∞ 退化平面）
   const float uMin = -0.6f * d;                      // 车后最多看 0.6·d，避免除零
   if (u < uMin) u = uMin;
+  u = t3dCompressU(u);                              // musicA.220 远景软压缩（与栅格一致）
   const float k = d / (d + u);
   x = CX + (x - CX) * k;
   y = t3dPy() - t3dSpan() * (u / (u + d));

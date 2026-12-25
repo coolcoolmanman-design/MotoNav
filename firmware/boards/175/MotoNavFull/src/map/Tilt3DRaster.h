@@ -107,9 +107,9 @@ static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool bu
     if (s >= 0.97f) { r.ok = 0; continue; }             // 地平线以上：只填雾色
     if (s < -1.5f) s = -1.5f;
     const float k = 1.0f - s;
-    const float u = t3dD() * s / k;                     // 前方平面像素距离（musicA.139 随倾斜系数）
+    const float u = t3dCompressU(t3dD() * s / k);       // musicA.220 远景软压缩，防上半屏道路放射拉伸
     const float ry = u * inv;                           // 前方米数
-    const float lat = inv / k;                          // 每个屏幕像素对应的横向米数
+    const float lat = inv * (t3dD() + u) / t3dD();      // musicA.220 横向步长随压缩 u，防横向拉伸
     const float rx0 = 0.5f * lat;                       // x = CX 这一列的像素中心
     const float dx0 = rx0 * cs + ry * sn, dy0 = -rx0 * sn + ry * cs;
     r.U0 = (int32_t)(((cx + dx0 - rasX0) / mpp) * 65536.0f);
@@ -118,8 +118,8 @@ static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool bu
     r.DV = (int32_t)(sn * lat / mpp * 65536.0f);
     // musicA.152：样式16 把远处雾的起点从 s=0.50 推到 0.78、上限 256→180，
     // 让参考图那种「上半屏仍看得见路网、只是压暗」的效果成立（原来半屏起就糊成纯雾色）。
-    const float fs = dn ? 0.78f : 0.50f;
-    const float fm = dn ? 180.0f : 256.0f;
+    const float fs = dn ? 0.62f : 0.50f;                // musicA.220 远景雾提前淡出
+    const float fm = dn ? 210.0f : 256.0f;
     float f = (s - fs) / (0.97f - fs);
     r.fog = f <= 0 ? 0 : (uint16_t)(f >= 1 ? (uint16_t)fm : f * fm);
     const float hk = sc * k * T3D_VK * blend;           // 此行 1 米楼高对应的屏幕像素（musicA.139 随倾斜压平）
