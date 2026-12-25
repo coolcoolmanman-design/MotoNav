@@ -1259,7 +1259,7 @@ final class MapFeeder: ObservableObject {
         if mfcBusy { return "正在取图" }
         // 0.16.2.173：上一帧 type 14 仍在蓝牙发送队列中时禁止发新帧，防止 bulkQ.replace 把在途帧掐断导致高速永远收不到新帧
         // 0.16.2.224：海外允许 BLE 发送期间取下一帧（bulkQ latest-wins），流水线化省 0.15~0.3s/帧；国内保留 .173 防掐断门闸
-        if !force, !Settings.shared.overseasNav, BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) { return "上一帧正在蓝牙传输" }
+        if !force, BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: mfcId) { return "上一帧正在蓝牙传输" }  // 0.16.2.230 撤销.224海外豁免
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
         if Date().timeIntervalSince(mfcLastTry) > 6 { return nil }   // 0.16.2.179：每 6s 保活刷新，与固件 25s 门闸对齐消除空窗
@@ -1362,6 +1362,11 @@ final class MapFeeder: ObservableObject {
                         // 圆屏保留 2D 块 Tilt3D 渲染；仅两者皆无时才发零楼帧保底图。
                         if isOverseas && encoded.bldCount == 0 && (self.haveChunk || self.mfcBytes != nil) {
                             self.setMfcResult("M04 \(srcLabel) \(self.mfcKeyState)：楼 0 栋/\(encoded.bldPixels)px 上带\(encoded.topPixels) 差分\(encoded.diffPixels) 原因:\(reason)（零楼不发，保留2D块）\(cd)")
+                            return
+                        }
+                        // 0.16.2.230 发送端保险：取图期间上一帧仍未发完则丢弃本帧，绝不 replace 掐断在途帧
+                        if BleLink.shared.bulkPending(type: Self.TYPE_MAPFC, id: self.mfcId) {
+                            self.setMfcGate("上一帧正在蓝牙传输（本帧丢弃保在途帧）")
                             return
                         }
                         self.mfcBytes = encoded.data
