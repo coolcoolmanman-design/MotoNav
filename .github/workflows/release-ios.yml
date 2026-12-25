@@ -66,7 +66,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    runs-on: macos-15-intel  # Intel queue trial, ARM queue cancelled repeatedly 2026-12-25
+    runs-on: macos-15  # back to ARM 2026-12-25, intel queue also blocked
     timeout-minutes: 45
     permissions:
       contents: write
