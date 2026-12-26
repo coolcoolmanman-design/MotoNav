@@ -96,6 +96,16 @@ static inline float t3dPt(float &x, float &y) {
   const float d = t3dD();                            // musicA.139：随倾斜系数变化（停车时 →∞ 退化平面）
   const float uMin = -0.6f * d;                      // 车后最多看 0.6·d，避免除零
   if (u < uMin) u = uMin;
+  if (isPrismStyle()) {
+    // musicA.228：u 即压缩后地面像素距，与 t3dPrepare(u_ground = t3dCompressU(u_raw)) 严格互逆，
+    // 消除远景 3D 建筑/路线在旋转与缩放时相对底图道路的偏移漂移。
+    const float uc = fminf(u, 558.0f);
+    const float ur = t3dExpandU(uc);
+    const float k = d / (d + uc);
+    x = CX + (x - CX) * k;
+    y = t3dPy() - t3dSpan() * (ur / (ur + d));
+    return k;
+  }
   const float uc = t3dCompressU(u);                 // musicA.221 远景软压缩（与栅格/M04 一致）
   const float ur = t3dExpandU(uc);                  // 屏幕行按逆变换，与行采样严格对齐
   const float k = d / (d + uc);                     // 横向缩放按压缩 u，与 lat 公式互逆

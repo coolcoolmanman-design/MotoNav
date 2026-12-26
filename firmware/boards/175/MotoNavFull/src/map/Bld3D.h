@@ -393,23 +393,54 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
   const uint16_t wShdBase = nightOn ? PRISM_N_WALL_SHD : PRISM_D_WALL_SHD;
   const float yHorizonCut = t3dGroundEdgeY() - 8.0f;
   const float hScale = sc * T3D_VK * t3dDrawnBlend();
+  const float ryNear = -0.45f * t3dD() / fmaxf(0.25f, sc);   // 近裁剪平面（车后半屏边界，防多边形跨相机奇点拉扯）
 
-  float px[16], py[16], rx[16], ry[16], ks[16];
-  int wallOrder[16];
+  float cxCam[20], cyCam[20], px[20], py[20], rx[20], ry[20], ks[20];
+  int wallOrder[20];
 
   for (int vi = 0; vi < nVis; vi++) {
     const Bld3DSet &s = *vis[vi].set;
     const Bld3DRec &rec = s.recs[vis[vi].idx];
-    const int nv = rec.nv;
+    const int nvIn = rec.nv;
     const int16_t *vp = s.verts + 2 * rec.vOff;
+
+    // 1) 相机空间旋转并做 Sutherland-Hodgman 近平面裁剪，彻底消除车后楼块旋转拉丝畸变
+    int nv = 0;
+    float prevX = 0.0f, prevY = 0.0f;
+    bool prevIn = false;
+    {
+      const int kLast = nvIn - 1;
+      const float dx = ((float)s.ox + (float)vp[2 * kLast] * 0.25f) - cx;
+      const float dy = ((float)s.oy + (float)vp[2 * kLast + 1] * 0.25f) - cy;
+      prevX = dx * cs - dy * sn;
+      prevY = dx * sn + dy * cs;
+      prevIn = prevY >= ryNear;
+    }
+    for (int k = 0; k < nvIn; k++) {
+      const float dx = ((float)s.ox + (float)vp[2 * k] * 0.25f) - cx;
+      const float dy = ((float)s.oy + (float)vp[2 * k + 1] * 0.25f) - cy;
+      const float curX = dx * cs - dy * sn;
+      const float curY = dx * sn + dy * cs;
+      const bool curIn = curY >= ryNear;
+      if (curIn != prevIn && nv < 20) {
+        const float t = (ryNear - prevY) / (curY - prevY);
+        cxCam[nv] = prevX + t * (curX - prevX);
+        cyCam[nv] = ryNear;
+        nv++;
+      }
+      if (curIn && nv < 20) {
+        cxCam[nv] = curX;
+        cyCam[nv] = curY;
+        nv++;
+      }
+      prevX = curX; prevY = curY; prevIn = curIn;
+    }
+    if (nv < 3) continue;
 
     float minY = 1e9f, maxY = -1e9f, minX = 1e9f, maxX = -1e9f, ySum = 0.0f;
     for (int k = 0; k < nv; k++) {
-      const float wx = (float)s.ox + (float)vp[2 * k] * 0.25f;
-      const float wy = (float)s.oy + (float)vp[2 * k + 1] * 0.25f;
-      const float dx = wx - cx, dy = wy - cy;
-      float sx = CX + sc * (dx * cs - dy * sn);
-      float sy = MAP_PY - sc * (dx * sn + dy * cs);
+      float sx = CX + sc * cxCam[k];
+      float sy = MAP_PY - sc * cyCam[k];
       ks[k] = t3dPt(sx, sy);
       px[k] = sx; py[k] = sy;
       ySum += sy;
@@ -439,7 +470,7 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
     float maxHPx = 0.0f;
     for (int k = 0; k < nv; k++) {
       float hPx = (float)rec.hM * hScale * ks[k];
-      if (hPx > 58.0f) hPx = 58.0f;
+      if (hPx > 66.0f) hPx = 66.0f;
       if (hPx > maxHPx) maxHPx = hPx;
       rx[k] = px[k];
       ry[k] = py[k] - hPx;

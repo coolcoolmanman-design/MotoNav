@@ -17,8 +17,9 @@ void helperLoop(void *) {
 void helperInit() {
   helpGo = xSemaphoreCreateBinary();
   helpDone = xSemaphoreCreateBinary();
-  // v5.8 优先级比推屏任务高：画底图只要几毫秒，推屏晚一点开始没关系（它不卡画面）
-  if (xTaskCreatePinnedToCore(helperLoop, "help", 4096, nullptr, 3, &helperTask, 0) != pdPASS) helperTask = nullptr;   // v5.8 优先级 1 → 3
+  // musicA.228：优先级 3→2（低于核心 0 推屏任务优先级 4），禁止打断在途 QSPI 整帧推送，
+  // 推屏约 14ms 内核 1 先画上半屏，推完立刻由核 0 并发补齐下半屏，消除旋转撕裂且不掉帧。
+  if (xTaskCreatePinnedToCore(helperLoop, "help", 4096, nullptr, 2, &helperTask, 0) != pdPASS) helperTask = nullptr;
 }
 
 // 把 [y0, y1) 这些行分给两个核心：v6.0 主核心画上半，另一个核心画下半（圆形的东西上下对称，活一样多）

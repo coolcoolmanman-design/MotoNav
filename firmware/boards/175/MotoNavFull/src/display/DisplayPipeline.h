@@ -18,9 +18,11 @@ static uint8_t bandCnt = 0;
 
 // ---- v2.6 快速刷屏：自己往屏幕数据线上排队发送，两块缓冲轮流用（一块在传、一块在准备）----
 #include "../../QuarterTurnBlit.h"
-#define FAST_PIX 4096                     // 每段像素数（8KB）
+#define FAST_PIX 4096                     // 保底每段像素数（8KB）；启动时优先尝试 8192（16KB）减半 SPI 事务开销
+#define FAST_PIX_HI 8192
 spi_device_handle_t fastDev = nullptr;
 uint8_t *fastBuf[2] = {nullptr, nullptr};
+static uint32_t fastChunkPix = FAST_PIX;
 
 int screenRot = 0;                        // v6.2 圆屏方向：0 / 1 / 2 / 3 = 0° / 90° / 180° / 270°
 int screenDeg = 0;                        // v6.4 圆屏方向（度，0~359）
@@ -81,16 +83,27 @@ bool fastFlushInit() {
   dc.queue_size = 2;
   esp_err_t e = spi_bus_add_device(SPI2_HOST, &dc, &fastDev);
   if (e != ESP_OK) { fastDev = nullptr; Serial.printf("[FAST] spi_bus_add_device fail err=%d (%s)\n", (int)e, esp_err_to_name(e)); return false; }
+  // musicA.228：优先申请 16KB×2（8192px）DMA 缓冲将整屏 QSPI 事务减半（53→27 次），内部 DMA 不足自动回退 8KB×2
+  fastChunkPix = FAST_PIX_HI;
   for (int i = 0; i < 2; i++) {
-    fastBuf[i] = (uint8_t *)heap_caps_aligned_alloc(16, FAST_PIX * 2, MALLOC_CAP_DMA);
+    fastBuf[i] = (uint8_t *)heap_caps_aligned_alloc(16, fastChunkPix * 2, MALLOC_CAP_DMA);
     if (!fastBuf[i]) {
-      Serial.printf("[FAST] buf%d alloc fail, internal free=%u largest=%u\n", i,
-                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
-      // 回滚：释放已申请的那块 + 注销 SPI device，避免泄漏与重复 add
       for (int j = 0; j < 2; j++) { if (fastBuf[j]) { heap_caps_free(fastBuf[j]); fastBuf[j] = nullptr; } }
-      spi_bus_remove_device(fastDev); fastDev = nullptr;
-      return false;
+      fastChunkPix = FAST_PIX;
+      break;
+    }
+  }
+  if (!fastBuf[0] || !fastBuf[1]) {
+    for (int i = 0; i < 2; i++) {
+      fastBuf[i] = (uint8_t *)heap_caps_aligned_alloc(16, FAST_PIX * 2, MALLOC_CAP_DMA);
+      if (!fastBuf[i]) {
+        Serial.printf("[FAST] buf%d alloc fail, internal free=%u largest=%u\n", i,
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        for (int j = 0; j < 2; j++) { if (fastBuf[j]) { heap_caps_free(fastBuf[j]); fastBuf[j] = nullptr; } }
+        spi_bus_remove_device(fastDev); fastDev = nullptr;
+        return false;
+      }
     }
   }
   return true;
@@ -117,7 +130,7 @@ void __attribute__((optimize("O3"))) fastPush(const uint16_t *fb) {
   bool first = true;
   while (sent < total) {
     uint32_t l = total - sent;
-    const uint32_t block=(!rotFree && (screenRot==1 || screenRot==3))?LCD_WIDTH*8:FAST_PIX;
+    const uint32_t block=(!rotFree && (screenRot==1 || screenRot==3))?LCD_WIDTH*8:fastChunkPix;
     if (l > block) l = block;
     if (inflight == 2) {                                  // 两块都在传：等最早那块传完再复用
       spi_transaction_t *r;
@@ -169,7 +182,16 @@ void __attribute__((optimize("O3"))) fastPush(const uint16_t *fb) {
     } else if (screenRot == 0) {
       const uint32_t *src = (const uint32_t *)(fb + sent);
       uint32_t *dst = (uint32_t *)fastBuf[bi];
-      for (uint32_t i = 0; i < l / 2; i++) {
+      const uint32_t n32 = l >> 1;
+      uint32_t i = 0;
+      for (; i + 3 < n32; i += 4) {
+        uint32_t v0 = src[i], v1 = src[i + 1], v2 = src[i + 2], v3 = src[i + 3];
+        dst[i]     = ((v0 & 0x00FF00FFu) << 8) | ((v0 >> 8) & 0x00FF00FFu);
+        dst[i + 1] = ((v1 & 0x00FF00FFu) << 8) | ((v1 >> 8) & 0x00FF00FFu);
+        dst[i + 2] = ((v2 & 0x00FF00FFu) << 8) | ((v2 >> 8) & 0x00FF00FFu);
+        dst[i + 3] = ((v3 & 0x00FF00FFu) << 8) | ((v3 >> 8) & 0x00FF00FFu);
+      }
+      for (; i < n32; i++) {
         uint32_t v = src[i];
         dst[i] = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
       }
@@ -242,7 +264,7 @@ bool fastPushRectSrc(const uint16_t *src, int x, int y, int w, int h) {   // mus
   spi_device_acquire_bus(fastDev, portMAX_DELAY);
   digitalWrite(LCD_CS, LOW);
   static spi_transaction_ext_t rtr[2];
-  int rowsPer = FAST_PIX / w; if (rowsPer < 1) rowsPer = 1;
+  int rowsPer = (int)(fastChunkPix / (uint32_t)w); if (rowsPer < 1) rowsPer = 1;
   int done = 0, bi = 0, inflight = 0;
   bool first = true;
   while (done < h) {
@@ -412,7 +434,9 @@ void initDoubleBuffer() {
   bool ok = flushReq && flushDone;
   if (ok) {
     xSemaphoreGive(flushDone);
-    ok = xTaskCreatePinnedToCore(flushTask, "flush", 4096, nullptr, 2, nullptr, 0) == pdPASS;
+    // musicA.228 防撕裂关键修复：推屏任务优先级 2→4（高于核心 0 上 helperTask 的优先级 2），
+    // 彻底避免 QSPI 推屏中途被底图渲染任务抢占冻结 20-45ms 导致的旋转水平撕裂；整帧不间断推完仅 ~14ms。
+    ok = xTaskCreatePinnedToCore(flushTask, "flush", 4096, nullptr, 4, nullptr, 0) == pdPASS;
   }
   if (!ok) {
     Serial.println("[FAST] flush sem/task create fail -> sync flush fallback");
