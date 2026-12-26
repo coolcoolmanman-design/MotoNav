@@ -282,8 +282,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
             if (idx == 0xFF) {
-              const uint8_t bi = t3dIdxClamped(rui, rvi, true);
-              bg = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+              bg = t3dOutColor(rui, rvi, pal, haze);
             } else {
               bg = pal[idx];
             }
@@ -304,8 +303,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
             if (idx == 0xFF) {
-              const uint8_t bi = t3dIdxClamped(rui, rvi, true);
-              bg = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+              bg = t3dOutColor(rui, rvi, pal, haze);
             } else {
               bg = pal[idx];
             }
@@ -316,8 +314,7 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
         const int rui = rU >> 16, rvi = rV >> 16;
         const uint8_t idx = t3dIdx(rui, rvi);
         if (idx == 0xFF) {
-          const uint8_t bi = t3dIdxClamped(rui, rvi, true);
-          color = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+          color = t3dOutColor(rui, rvi, pal, haze);
         } else {
           color = pal[idx];
         }

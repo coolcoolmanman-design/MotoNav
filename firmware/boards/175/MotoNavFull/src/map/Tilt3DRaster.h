@@ -42,11 +42,17 @@ static struct {
 #define T3D_N_WALL   0x2988
 #endif
 
+static bool t3dUseBack = false;
+static int t3dBackU = 0, t3dBackV = 0;
+
 // 屏幕行 → 位图采样起点/步长；同时准备本帧的颜色。必须在 RM.pal 填好之后调用。
 static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool buildings) {
   const bool dn = isGlassStyle();
   const bool pr = isPrismStyle();
   const bool fullCircle = dn || pr;
+  t3dUseBack = rasterBackValid && rasterBackHeader.frame == rasterFrame && !rasterViceValid && rasterBackBuf != nullptr && rasMpp > 0.0f;
+  t3dBackU = t3dUseBack ? (int)lroundf((rasX0 - rasterBackHeader.x0) / rasMpp) : 0;
+  t3dBackV = t3dUseBack ? (int)lroundf((rasterBackHeader.y0 - rasY0) / rasMpp) : 0;
   t3dSyncBg();
 #if T3D_OWN_PALETTE
   if (pr) {
@@ -200,17 +206,22 @@ static inline uint8_t t3dIdx(int ui, int vi) {          // 0xFF = 越出位图
   uint8_t b = rasterBuf[k >> 1];
   return (k & 1) ? (b >> 4) : (b & 15);
 }
-static inline uint8_t t3dIdxClamped(int ui, int vi, bool dn = false) {  // musicA.150/152：越界补边
-  int bu = ui < 0 ? 0 : (ui >= (int)rasW ? (int)rasW - 1 : ui);
-  int bv = vi < 0 ? 0 : (vi >= (int)rasH ? (int)rasH - 1 : vi);
+// musicA.230：越出当前 2400m×2400m 瓦片时的无缝补边：
+// 1) 优先从上一块瓦片（rasterBackBuf，同坐标系）读真实路网，换块过渡零断层；
+// 2) 若两块瓦片都未覆盖，绝不把边界道路（idx=1/8/9）向外拉伸 640m（彻底消除远景道路拉伸），
+//    改由地色 pal[0] 随越界距离平滑溶入地平线雾色 haze。
+static inline uint16_t t3dOutColor(int ui, int vi, const uint16_t *pal, uint16_t haze) {
+  if (t3dUseBack) {
+    uint8_t bidx = 0;
+    if (rasterRead(rasterBackBuf, rasterBackHeader, ui + t3dBackU, vi + t3dBackV, bidx)) {
+      return rasBackHasPal ? rasBackColor(bidx) : pal[bidx & 15];
+    }
+  }
   int d = 0;
   if (ui < 0) d = -ui; else if (ui >= (int)rasW) d = ui - (int)rasW + 1;
   if (vi < 0) d = max(d, -vi); else if (vi >= (int)rasH) d = max(d, vi - (int)rasH + 1);
-  const uint8_t idx = t3dIdx(bu, bv);
-  // musicA.152：样式16 补边距离 48→320 位图像素（640m），边界楼块回地面色而不是整块雾色。
-  if (idx > 3 && idx != 8 && idx != 9) return dn ? 0 : 0xFF;
-  if (d >= (dn ? 320 : 48)) return 0xFF;
-  return idx;
+  const uint32_t a = d >= 36 ? 256u : (uint32_t)(24 + d * 6);
+  return (a >= 256u) ? haze : blendF(pal[0], haze, a);
 }
 
 // 同一片区域（16×16 位图像素）共用一档楼高：返回 true = 高楼
@@ -396,10 +407,8 @@ void __attribute__((optimize("O3"))) rasterRows3D(int y0, int y1, int step) {
         if (ext && bdone[x >> 1]) { color = bcol[x >> 1]; done = true; }
         if (!done) {
           const uint8_t idx = t3dIdx(ui, vi);
-          if (idx == 0xFF) {                                               // 越出位图：样式16 取最近边界色向外延伸并渐隐（否则驶出瓦片就整块消失）
-            const uint8_t bi = dn ? t3dIdxClamped(ui, vi, true) : 0xFF;
-            // musicA.152：样式16 越界只轻微向雾色渐变（32），不再 160 直接糊掉。
-            color = bi == 0xFF ? T3dSt.haze : blendF(pal[bi], T3dSt.haze, dn ? 32 : (r.fog ? r.fog : 160));
+          if (idx == 0xFF) {                                               // musicA.230：优先拼旧瓦片，仍越界则地色渐隐雾色，绝不拉伸边界道路
+            color = t3dOutColor(ui, vi, pal, T3dSt.haze);
           }
           else if (ext && t3dIsBld(idx))                                   // 自己就是脚印：底座墙面（带微压暗接地感）
             color = T3dSt.glass2Tier ? T3dSt.wallShdL : ((T3D_QUALITY >= 2 && !t3dTall(ui, vi)) ? T3dSt.wallL : T3dSt.wallT);
@@ -454,8 +463,7 @@ void __attribute__((optimize("O3"))) prismRows3D(int y0, int y1, int step) {
       const uint8_t idx = t3dIdx(ui, vi);
       uint16_t color;
       if (idx == 0xFF) {
-        const uint8_t bi = t3dIdxClamped(ui, vi, true);
-        color = (bi == 0xFF) ? haze : blendF(pal[bi], haze, 40);
+        color = t3dOutColor(ui, vi, pal, haze);
       } else {
         color = pal[idx];
         bool cased = false;

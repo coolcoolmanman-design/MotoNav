@@ -32,9 +32,10 @@ void drawMapFrame() {
   float vdt = lastViewAt ? (t - lastViewAt) / 1000.0f : 0.05f;
   lastViewAt = t;
   if (vdt > 0.25f) vdt = 0.25f;
-  const float hTau = isPrismStyle() ? 0.15f : 0.22f;
-  float hstep = dh * (1.0f - expf(-vdt / hTau));        // musicA.229：推屏已消除撕裂，样式 19 恢复 0.15s 快速平滑转弯（90° 约 0.8s）
-  float hmax = isPrismStyle() ? fminf(150.0f * vdt, 14.0f) : fminf(70.0f * vdt, 3.5f);
+  const bool fastRot = isPrismStyle() || isGlassStyle();
+  const float hTau = fastRot ? 0.15f : 0.22f;
+  float hstep = dh * (1.0f - expf(-vdt / hTau));        // musicA.229/230：推屏已消除撕裂，样式 16/17/19 均启用 0.15s 快速平滑转弯（90° 约 0.8s）
+  float hmax = fastRot ? fminf(150.0f * vdt, 14.0f) : fminf(70.0f * vdt, 3.5f);
   if (hstep > hmax) hstep = hmax;
   if (hstep < -hmax) hstep = -hmax;
   viewHdg += hstep;
@@ -163,7 +164,7 @@ void drawMapFrame() {
   if (!t3dActive || (!useRaster && !p3dOn && !mfcOn) || (mfcOn && isGlassStyle() && !rasOK))
     gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
   if (useRaster || p3dOn || mfcOn) drawRasterMap(cx, cy, sc, cs, sn, rasOK);   // v2.5 天地图图片地图；musicA.185 mfcOn→语义帧；rasOK=栅格帧号/年龄合格
-  if (prism3d && t3dActive) bld3dDraw(cx, cy, sc, cs, sn);                     // musicA.227：矢量多边形 3D 建筑棱柱（远→近画家算法，高速 ~3-5ms）
+  if ((prism3d || (dnGlass && !mfcHas)) && t3dActive) bld3dDraw(cx, cy, sc, cs, sn);   // musicA.227/230：样式19与海外样式16/17 矢量 3D 建筑棱柱（远→近画家算法，高速 ~3-5ms）
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
   float lx = cx - mapOx, ly = cy - mapOy;

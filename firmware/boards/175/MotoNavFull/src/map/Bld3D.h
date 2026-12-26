@@ -355,8 +355,10 @@ static void bld3dCollectSet(const Bld3DSet &s, float cx, float cy, float sc, flo
 }
 
 void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, float cs, float sn) {
-  if (!isPrismStyle() || !t3dActive) return;
-  bld3dFallbackFromRaster();
+  const bool pr = isPrismStyle();
+  const bool gl = isGlassStyle();
+  if (!(pr || gl) || !t3dActive) return;
+  if (pr) bld3dFallbackFromRaster();
 
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
@@ -384,13 +386,34 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
     vis[j + 1] = key;
   }
 
-  const uint16_t haze     = nightOn ? PRISM_N_HAZE     : PRISM_D_HAZE;
-  const uint16_t baseRoof = nightOn ? PRISM_N_ROOF     : PRISM_D_ROOF;
-  const uint16_t tallRoof = nightOn ? PRISM_N_ROOF_T   : PRISM_D_ROOF_T;
-  const uint16_t baseEdge = nightOn ? PRISM_N_ROOF_E   : PRISM_D_ROOF_E;
-  const uint16_t wLitBase = nightOn ? PRISM_N_WALL_LIT : PRISM_D_WALL_LIT;
-  const uint16_t wMidBase = nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID;
-  const uint16_t wShdBase = nightOn ? PRISM_N_WALL_SHD : PRISM_D_WALL_SHD;
+  uint16_t haze, baseRoof, tallRoof, baseEdge, wLitBase, wMidBase, wShdBase;
+  if (pr) {
+    haze     = nightOn ? PRISM_N_HAZE     : PRISM_D_HAZE;
+    baseRoof = nightOn ? PRISM_N_ROOF     : PRISM_D_ROOF;
+    tallRoof = nightOn ? PRISM_N_ROOF_T   : PRISM_D_ROOF_T;
+    baseEdge = nightOn ? PRISM_N_ROOF_E   : PRISM_D_ROOF_E;
+    wLitBase = nightOn ? PRISM_N_WALL_LIT : PRISM_D_WALL_LIT;
+    wMidBase = nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID;
+    wShdBase = nightOn ? PRISM_N_WALL_SHD : PRISM_D_WALL_SHD;
+  } else if (styleIdx() == ST_VICE_GLASS) {
+    // musicA.230：样式 17「VICE 通透」海外矢量 3D 建筑专属霓虹/夕阳三面光影
+    haze     = T3dSt.haze;
+    baseRoof = nightOn ? 0x41CA : 0xFF7A;
+    tallRoof = nightOn ? 0x5A2F : 0xFFDD;
+    baseEdge = nightOn ? 0xD35A : 0xC332;
+    wLitBase = nightOn ? 0x3968 : 0xF5D5;
+    wMidBase = nightOn ? 0x28E6 : 0xDC50;
+    wShdBase = nightOn ? 0x1864 : 0x9A8B;
+  } else {
+    // musicA.230：样式 16「昼夜通透」海外矢量 3D 建筑专属冷调雾白/深蓝玻璃三面光影
+    haze     = T3dSt.haze;
+    baseRoof = nightOn ? DN_N_ROOF     : 0xF7DF;
+    tallRoof = nightOn ? DN_N_ROOF_T   : DN_D_ROOF;
+    baseEdge = nightOn ? DN_N_ROOF_E   : DN_D_ROOF_E;
+    wLitBase = nightOn ? 0x2A8E        : 0xDEFB;
+    wMidBase = nightOn ? DN_N_WALL     : DN_D_WALL;
+    wShdBase = nightOn ? DN_N_WALL_SHD : DN_D_WALL_SHD;
+  }
   const float yHorizonCut = t3dGroundEdgeY() - 8.0f;
   const float hScale = sc * T3D_VK * t3dDrawnBlend();
   const float ryNear = -0.45f * t3dD() / fmaxf(0.25f, sc);   // 近裁剪平面（车后半屏边界，防多边形跨相机奇点拉扯）

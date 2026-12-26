@@ -96,9 +96,9 @@ static inline float t3dPt(float &x, float &y) {
   const float d = t3dD();                            // musicA.139：随倾斜系数变化（停车时 →∞ 退化平面）
   const float uMin = -0.6f * d;                      // 车后最多看 0.6·d，避免除零
   if (u < uMin) u = uMin;
-  if (isPrismStyle()) {
-    // musicA.228：u 即压缩后地面像素距，与 t3dPrepare(u_ground = t3dCompressU(u_raw)) 严格互逆，
-    // 消除远景 3D 建筑/路线在旋转与缩放时相对底图道路的偏移漂移。
+  if (isPrismStyle() || isGlassStyle()) {
+    // musicA.228/230：u 即压缩后地面像素距，与 t3dPrepare(u_ground = t3dCompressU(u_raw)) 严格互逆，
+    // 消除远景 3D 建筑/路线在旋转与缩放时相对底图道路的偏移漂移（样式 16/17/19 统一对齐）。
     const float uc = fminf(u, 558.0f);
     const float ur = t3dExpandU(uc);
     const float k = d / (d + uc);
@@ -121,7 +121,7 @@ static inline void t3dArray(float *xs, float *ys, int n) {
 // musicA.137：地网/楼块平面尽头的屏幕 y（更小 y = 更远/天空侧）。蓝线与灯以此裁切。
 // musicA.139：随倾斜系数走；blend→0 时 span→∞，edge→负无穷，裁切自然失效（平面模式无天空）。
 static inline float t3dGroundEdgeY() {
-  const float edgeS = isPrismStyle() ? 0.84f : (float)T3D_GROUND_EDGE_S;
+  const float edgeS = isPrismStyle() ? 0.84f : (isGlassStyle() ? 0.82f : (float)T3D_GROUND_EDGE_S);
   return t3dPy() - edgeS * t3dSpan();
 }
 // 点是否落在可画地平面上（含圆屏视锥近似）：地平线以上 / 雷达外 = 否
