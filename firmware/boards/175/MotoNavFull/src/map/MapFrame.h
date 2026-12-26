@@ -32,8 +32,9 @@ void drawMapFrame() {
   float vdt = lastViewAt ? (t - lastViewAt) / 1000.0f : 0.05f;
   lastViewAt = t;
   if (vdt > 0.25f) vdt = 0.25f;
-  float hstep = dh * (1.0f - expf(-vdt / 0.22f));       // v6.7 0.35 → 0.22 秒：追得更紧
-  float hmax = isPrismStyle() ? fminf(72.0f * vdt, 2.0f) : fminf(70.0f * vdt, 3.5f);  // musicA.228：高帧率 3D 限单帧最大转角 2.0° 减边沿撕裂感
+  const float hTau = isPrismStyle() ? 0.15f : 0.22f;
+  float hstep = dh * (1.0f - expf(-vdt / hTau));        // musicA.229：推屏已消除撕裂，样式 19 恢复 0.15s 快速平滑转弯（90° 约 0.8s）
+  float hmax = isPrismStyle() ? fminf(150.0f * vdt, 14.0f) : fminf(70.0f * vdt, 3.5f);
   if (hstep > hmax) hstep = hmax;
   if (hstep < -hmax) hstep = -hmax;
   viewHdg += hstep;
