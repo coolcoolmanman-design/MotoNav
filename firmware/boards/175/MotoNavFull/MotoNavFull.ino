@@ -44,6 +44,7 @@
 #include "src/map/Persp3D.h"                         // musicA.163 高德原生 3D 底图（须晚于 Tilt3D、早于 RasterRenderer）
 #include "src/map/MapfcRender.h"                     // musicA.185 样式18「晨昏双景」m04 语义帧（须早于 RasterRenderer）
 #include "src/map/RasterRenderer.h"
+#include "src/map/Bld3D.h"                        // musicA.227 样式19 矢量 3D 建筑棱柱引擎
 #include "src/map/RouteRenderer.h"
 #include "src/protocol/BulkReceiver.h"
 #include "src/power/BatteryPolling.h"

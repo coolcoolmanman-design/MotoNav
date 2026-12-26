@@ -8,6 +8,7 @@ void resetNavState() {
   // 路口图同理清掉，防下一趟导航开头闪出上个路口的图。
   mfcCur.have = false; mfcOld.have = false; mfcBg = false;
   rasterValid = false; rasterBackValid = false; rasterViceValid = false;
+  bld3dClear();
   crossOn = false; crossPrevOn = false;
   trafficLightFrame.clear();trafficLightLab.clear();
   if (idlePowerOffNavigationActive(true, inNav, cruiseOn, navDir == "A"))
@@ -761,6 +762,7 @@ void handleText(const String &m) {
       if (t != themeIdx && m.indexOf(',',3)>=0) {
         cancelPendingRaster();
         rasterValid=false; rasterBackValid=false; mapValid=false;
+        bld3dClear();
         for(int kind : {1,3}) {
           Bulk &b=bulks[kind];b.id=-1;b.total=0;b.got=0;b.done=false;
           memset(b.mask,0,sizeof(b.mask));

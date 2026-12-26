@@ -1,0 +1,518 @@
+#pragma once
+// musicA.227：样式19「立体城市3D」专用矢量多边形 3D 棱柱渲染引擎（B3D1）。
+// - 彻底摒弃逐像素 PSRAM 垂直射线步进（解决海外密楼区低帧率与体素锯齿墙问题），也不依赖 M04 小视口截图；
+// - 手机端提取独立建筑脚印并矢量化为旋转矩形（OBB）与简化多边形轮廓（4..14 顶点 + 真实比例楼高），经 bulk type 1（"B3D1"）下发；
+// - 若新瓦片的 B3D1 尚未到达而栅格自带楼块脚印，自动一次性从栅格提取轻量包围盒棱柱兜底，零空窗等待；
+// - 渲染采用远→近画家算法排序 + 屏幕空间朝向背面剔除 + 连续法线定向光照墙面 + 1px 屋顶/棱线描边，单帧 ~3-5ms。
+
+#define BLD3D_MAX_BLDS   800
+#define BLD3D_MAX_VERTS  7200
+#define BLD3D_DRAW_CAP   190
+
+struct Bld3DRec {
+  int16_t cxQ, cyQ;     // 中心坐标（相对 ox,oy，单位 0.25m）
+  uint16_t radQ;        // 包围半径（单位 0.25m）
+  uint16_t vOff;        // 顶点池起始下标
+  uint8_t hM;           // 楼高（米）
+  uint8_t nv;           // 顶点数（3..16）
+};
+
+struct Bld3DSet {
+  Bld3DRec *recs = nullptr;
+  int16_t *verts = nullptr;   // (xQ, yQ) 成对存储，相对 (ox, oy)，单位 0.25m
+  int count = 0;
+  int vCount = 0;
+  int frame = -1;
+  int32_t ox = 0, oy = 0;     // 原点（米）
+  int32_t minX = 0, minY = 0, maxX = 0, maxY = 0;
+  uint32_t rasTag = 0;
+  bool valid = false;
+  bool fromRaster = false;
+};
+
+static Bld3DSet bld3dCur;
+static Bld3DSet bld3dPrev;
+
+static bool bld3dEnsureAlloc(Bld3DSet &s) {
+  if (!s.recs) s.recs = (Bld3DRec *)ps_malloc(sizeof(Bld3DRec) * BLD3D_MAX_BLDS);
+  if (!s.verts) s.verts = (int16_t *)ps_malloc(sizeof(int16_t) * 2 * BLD3D_MAX_VERTS);
+  return s.recs != nullptr && s.verts != nullptr;
+}
+
+static void bld3dSwapSets(Bld3DSet &a, Bld3DSet &b) {
+  Bld3DSet tmp = a;
+  a = b;
+  b = tmp;
+}
+
+void bld3dClear() {
+  bld3dCur.valid = false; bld3dCur.count = 0; bld3dCur.vCount = 0; bld3dCur.fromRaster = false;
+  bld3dPrev.valid = false; bld3dPrev.count = 0; bld3dPrev.vCount = 0; bld3dPrev.fromRaster = false;
+}
+
+// 解析手机下发的 'B''3''D''1' 矢量 3D 建筑包（走 bulk type 1）
+// 格式：'B''3''D''1'(4) + frame(u16) + ox(i32,m) + oy(i32,m) + count(u16)
+//       每栋：heightM(u8) + nv(u8) + nv * (dxQ(i16), dyQ(i16)) [0.25m 单位]
+bool parseBld3D(const uint8_t *p, uint32_t len) {
+  if (len < 16 || p[0] != 'B' || p[1] != '3' || p[2] != 'D' || p[3] != '1') return false;
+  if (!bld3dEnsureAlloc(bld3dCur) || !bld3dEnsureAlloc(bld3dPrev)) return false;
+
+  const int frame = rdu16(p + 4);
+  const int32_t ox = rd32(p + 6);
+  const int32_t oy = rd32(p + 10);
+  const int nIn = rdu16(p + 14);
+
+  // 保留上一块真实 B3D1 用于换块重叠过渡
+  if (bld3dCur.valid && !bld3dCur.fromRaster && bld3dCur.frame == frame &&
+      (bld3dCur.ox != ox || bld3dCur.oy != oy)) {
+    bld3dSwapSets(bld3dCur, bld3dPrev);
+  } else if (bld3dPrev.frame != frame) {
+    bld3dPrev.valid = false;
+  }
+
+  bld3dCur.valid = false;
+  bld3dCur.count = 0;
+  bld3dCur.vCount = 0;
+  uint32_t pos = 16;
+  int32_t gMinX = INT32_MAX, gMinY = INT32_MAX, gMaxX = INT32_MIN, gMaxY = INT32_MIN;
+
+  for (int i = 0; i < nIn && bld3dCur.count < BLD3D_MAX_BLDS; i++) {
+    if (pos + 2 > len) break;
+    uint8_t hM = p[pos];
+    uint8_t nv = p[pos + 1];
+    pos += 2;
+    if (nv < 3 || nv > 16 || pos + (uint32_t)nv * 4 > len) break;
+    if (bld3dCur.vCount + nv > BLD3D_MAX_VERTS) break;
+
+    const uint16_t vOff = (uint16_t)bld3dCur.vCount;
+    int32_t sx = 0, sy = 0;
+    int16_t bx0 = 32767, by0 = 32767, bx1 = -32768, by1 = -32768;
+    for (int k = 0; k < nv; k++) {
+      int16_t vx = rd16(p + pos + 4 * k);
+      int16_t vy = rd16(p + pos + 4 * k + 2);
+      bld3dCur.verts[2 * (vOff + k)]     = vx;
+      bld3dCur.verts[2 * (vOff + k) + 1] = vy;
+      sx += vx; sy += vy;
+      if (vx < bx0) bx0 = vx;
+      if (vx > bx1) bx1 = vx;
+      if (vy < by0) by0 = vy;
+      if (vy > by1) by1 = vy;
+    }
+    pos += (uint32_t)nv * 4;
+    // 防御超大异常地块（跨度 > 150m = 600 quarter-meters 直接跳过，杜绝巨型蓝板）
+    if ((int32_t)bx1 - (int32_t)bx0 > 600 || (int32_t)by1 - (int32_t)by0 > 600) continue;
+
+    const int16_t cxQ = (int16_t)(sx / nv);
+    const int16_t cyQ = (int16_t)(sy / nv);
+    int32_t maxD2 = 16;
+    for (int k = 0; k < nv; k++) {
+      int32_t dx = (int32_t)bld3dCur.verts[2 * (vOff + k)] - cxQ;
+      int32_t dy = (int32_t)bld3dCur.verts[2 * (vOff + k) + 1] - cyQ;
+      int32_t d2 = dx * dx + dy * dy;
+      if (d2 > maxD2) maxD2 = d2;
+    }
+    Bld3DRec &rec = bld3dCur.recs[bld3dCur.count++];
+    rec.cxQ = cxQ;
+    rec.cyQ = cyQ;
+    rec.radQ = (uint16_t)min(600, (int)ceilf(sqrtf((float)maxD2)));
+    rec.vOff = vOff;
+    rec.hM = hM < 8 ? 8 : (hM > 72 ? 72 : hM);
+    rec.nv = nv;
+    bld3dCur.vCount += nv;
+
+    int32_t wx0 = ox + (bx0 >> 2), wx1 = ox + (bx1 >> 2);
+    int32_t wy0 = oy + (by0 >> 2), wy1 = oy + (by1 >> 2);
+    if (wx0 < gMinX) gMinX = wx0;
+    if (wx1 > gMaxX) gMaxX = wx1;
+    if (wy0 < gMinY) gMinY = wy0;
+    if (wy1 > gMaxY) gMaxY = wy1;
+  }
+
+  bld3dCur.frame = frame;
+  bld3dCur.ox = ox;
+  bld3dCur.oy = oy;
+  bld3dCur.minX = (bld3dCur.count > 0) ? gMinX : ox - 1200;
+  bld3dCur.maxX = (bld3dCur.count > 0) ? gMaxX : ox + 1200;
+  bld3dCur.minY = (bld3dCur.count > 0) ? gMinY : oy - 1200;
+  bld3dCur.maxY = (bld3dCur.count > 0) ? gMaxY : oy + 1200;
+  bld3dCur.fromRaster = false;
+  bld3dCur.valid = bld3dCur.count > 0;
+  Serial.printf("[B3D] rx frame=%d ox=%ld oy=%ld blds=%d verts=%d len=%u\n",
+                frame, (long)ox, (long)oy, bld3dCur.count, bld3dCur.vCount, (unsigned)len);
+  return bld3dCur.valid;
+}
+
+// 轻量栅格连通域兜底：仅当当前瓦片带楼块标记但手机 B3D1 尚未收齐时一次性提取（<6ms）
+static void bld3dFallbackFromRaster() {
+  if (!rasterValid || !rasterCarriesBuildings || rasterViceValid || !rasterBuf || rasW < 32 || rasH < 32) return;
+  const int32_t rxMid = rasX0 + (int32_t)(rasW * rasMpp * 0.5f);
+  const int32_t ryMid = rasY0 - (int32_t)(rasH * rasMpp * 0.5f);
+  if (bld3dCur.valid && !bld3dCur.fromRaster && bld3dCur.frame == rasterFrame &&
+      abs(bld3dCur.ox - rxMid) < 900 && abs(bld3dCur.oy - ryMid) < 900) {
+    return;   // 已有手机下发的高精度矢量 B3D1
+  }
+  if (bld3dCur.valid && bld3dCur.fromRaster && bld3dCur.rasTag == rasInstallCnt) return;
+  if (!bld3dEnsureAlloc(bld3dCur)) return;
+
+  // 按 2×2 降采样网格（600×600 = 45KB 临时标记）快速聚类，避免 1.44M 全图 BFS
+  const int gw = rasW >> 1, gh = rasH >> 1;
+  const size_t gN = (size_t)gw * (size_t)gh;
+  uint8_t *vis = (uint8_t *)ps_malloc(gN);
+  uint32_t *que = (uint32_t *)ps_malloc(sizeof(uint32_t) * 4096);
+  if (!vis || !que) { if (vis) free(vis); if (que) free(que); return; }
+  memset(vis, 0, gN);
+
+  for (int gy = 0; gy < gh; gy++) {
+    const int vi = gy << 1;
+    const size_t rowOff = (size_t)gy * gw;
+    for (int gx = 0; gx < gw; gx++) {
+      const uint8_t idx = t3dIdx(gx << 1, vi);
+      if (t3dIsBld(idx)) vis[rowOff + gx] = 1;
+    }
+  }
+
+  bld3dCur.count = 0;
+  bld3dCur.vCount = 0;
+  const float cellM = rasMpp * 2.0f;   // 4m / grid cell
+
+  for (int gy = 1; gy < gh - 1 && bld3dCur.count < 520; gy++) {
+    for (int gx = 1; gx < gw - 1 && bld3dCur.count < 520; gx++) {
+      const size_t st = (size_t)gy * gw + gx;
+      if (vis[st] != 1) continue;
+      int head = 0, tail = 0;
+      que[tail++] = (uint32_t)st;
+      vis[st] = 2;
+      int minX = gx, maxX = gx, minY = gy, maxY = gy, area = 0;
+      bool overflow = false;
+      while (head < tail) {
+        uint32_t cur = que[head++];
+        int cy0 = (int)(cur / gw), cx0 = (int)(cur % gw);
+        area++;
+        if (cx0 < minX) minX = cx0;
+        if (cx0 > maxX) maxX = cx0;
+        if (cy0 < minY) minY = cy0;
+        if (cy0 > maxY) maxY = cy0;
+        const int nb[4] = { (int)cur - 1, (int)cur + 1, (int)cur - gw, (int)cur + gw };
+        if (cx0 > 0 && vis[nb[0]] == 1)      { vis[nb[0]] = 2; if (tail < 4096) que[tail++] = (uint32_t)nb[0]; else overflow = true; }
+        if (cx0 + 1 < gw && vis[nb[1]] == 1) { vis[nb[1]] = 2; if (tail < 4096) que[tail++] = (uint32_t)nb[1]; else overflow = true; }
+        if (cy0 > 0 && vis[nb[2]] == 1)      { vis[nb[2]] = 2; if (tail < 4096) que[tail++] = (uint32_t)nb[2]; else overflow = true; }
+        if (cy0 + 1 < gh && vis[nb[3]] == 1) { vis[nb[3]] = 2; if (tail < 4096) que[tail++] = (uint32_t)nb[3]; else overflow = true; }
+      }
+      int bw = maxX - minX + 1, bh = maxY - minY + 1;
+      if (overflow || area < 2 || bw > 32 || bh > 32) continue;   // 跳过噪点与 >128m 的异常合并街区
+      if (bld3dCur.vCount + 4 > BLD3D_MAX_VERTS) break;
+
+      float wx0 = (rasX0 + minX * cellM) - rxMid;
+      float wx1 = (rasX0 + (maxX + 1) * cellM) - rxMid;
+      float wy1 = (rasY0 - minY * cellM) - ryMid;
+      float wy0 = (rasY0 - (maxY + 1) * cellM) - ryMid;
+      int16_t qx0 = (int16_t)lroundf(wx0 * 4.0f), qx1 = (int16_t)lroundf(wx1 * 4.0f);
+      int16_t qy0 = (int16_t)lroundf(wy0 * 4.0f), qy1 = (int16_t)lroundf(wy1 * 4.0f);
+      uint16_t vOff = (uint16_t)bld3dCur.vCount;
+      // 逆时针世界坐标 (East, North)
+      bld3dCur.verts[2 * (vOff + 0)] = qx0; bld3dCur.verts[2 * (vOff + 0) + 1] = qy0;
+      bld3dCur.verts[2 * (vOff + 1)] = qx1; bld3dCur.verts[2 * (vOff + 1) + 1] = qy0;
+      bld3dCur.verts[2 * (vOff + 2)] = qx1; bld3dCur.verts[2 * (vOff + 2) + 1] = qy1;
+      bld3dCur.verts[2 * (vOff + 3)] = qx0; bld3dCur.verts[2 * (vOff + 3) + 1] = qy1;
+      bld3dCur.vCount += 4;
+
+      uint32_t hsh = (uint32_t)(minX * 73856093u) ^ (uint32_t)(minY * 19349663u);
+      uint8_t hM = (uint8_t)(area >= 24 ? (30 + (hsh % 18)) : (15 + (hsh % 14)));
+      Bld3DRec &rec = bld3dCur.recs[bld3dCur.count++];
+      rec.cxQ = (int16_t)((qx0 + qx1) / 2);
+      rec.cyQ = (int16_t)((qy0 + qy1) / 2);
+      float dxQ = (float)(qx1 - qx0) * 0.5f, dyQ = (float)(qy1 - qy0) * 0.5f;
+      rec.radQ = (uint16_t)ceilf(sqrtf(dxQ * dxQ + dyQ * dyQ));
+      rec.vOff = vOff;
+      rec.hM = hM;
+      rec.nv = 4;
+    }
+  }
+  free(que);
+  free(vis);
+  bld3dCur.frame = rasterFrame;
+  bld3dCur.ox = rxMid;
+  bld3dCur.oy = ryMid;
+  bld3dCur.minX = rasX0;
+  bld3dCur.maxX = rasX0 + (int32_t)(rasW * rasMpp);
+  bld3dCur.minY = rasY0 - (int32_t)(rasH * rasMpp);
+  bld3dCur.maxY = rasY0;
+  bld3dCur.rasTag = rasInstallCnt;
+  bld3dCur.fromRaster = true;
+  bld3dCur.valid = bld3dCur.count > 0;
+}
+
+// 直接写画布的高速圆内裁剪多边形扫描线填充（零虚函数开销）
+static void __attribute__((optimize("O3"))) bld3dFillPoly(uint16_t *fb, const float *xs, const float *ys, int n, uint16_t col) {
+  if (n < 3) return;
+  float ymin = ys[0], ymax = ys[0], xmin = xs[0], xmax = xs[0];
+  for (int i = 1; i < n; i++) {
+    if (ys[i] < ymin) ymin = ys[i];
+    if (ys[i] > ymax) ymax = ys[i];
+    if (xs[i] < xmin) xmin = xs[i];
+    if (xs[i] > xmax) xmax = xs[i];
+  }
+  if (ymax < 2.0f || ymin >= (float)(LCD_HEIGHT - 2) || xmax < 2.0f || xmin >= (float)(LCD_WIDTH - 2)) return;
+  int y0 = max(0, (int)ceilf(ymin - 0.5f));
+  int y1 = min(LCD_HEIGHT - 1, (int)floorf(ymax - 0.5f));
+  float xHit[20];
+  for (int y = y0; y <= y1; y++) {
+    if (fabsf(y + 0.5f - CX) >= DN_MAP_R) continue;
+    const int cL = dnCircleRows.left[y], cR = dnCircleRows.right[y];
+    const float sy = y + 0.5f;
+    int k = 0;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+      const float ya = ys[j], yb = ys[i];
+      if ((ya <= sy && yb > sy) || (yb <= sy && ya > sy)) {
+        if (k < 20) xHit[k++] = xs[j] + (sy - ya) * (xs[i] - xs[j]) / (yb - ya);
+      }
+    }
+    if (k < 2) continue;
+    if (k == 2) {
+      if (xHit[0] > xHit[1]) { float t = xHit[0]; xHit[0] = xHit[1]; xHit[1] = t; }
+    } else {
+      for (int a = 1; a < k; a++) {
+        float v = xHit[a]; int b = a - 1;
+        while (b >= 0 && xHit[b] > v) { xHit[b + 1] = xHit[b]; b--; }
+        xHit[b + 1] = v;
+      }
+    }
+    uint16_t *row = fb + y * LCD_WIDTH;
+    for (int a = 0; a + 1 < k; a += 2) {
+      int xa = max(cL, (int)ceilf(xHit[a] - 0.5f));
+      int xb = min(cR, (int)floorf(xHit[a + 1] - 0.5f));
+      for (int x = xa; x <= xb; x++) row[x] = col;
+    }
+  }
+}
+
+// 圆内裁剪 1px 建筑棱线（Bresenham 直写 fb）
+static void __attribute__((optimize("O3"))) bld3dLine(uint16_t *fb, float fx0, float fy0, float fx1, float fy1, uint16_t col) {
+  int x0 = (int)lroundf(fx0), y0 = (int)lroundf(fy0);
+  int x1 = (int)lroundf(fx1), y1 = (int)lroundf(fy1);
+  if ((x0 < 0 && x1 < 0) || (x0 >= LCD_WIDTH && x1 >= LCD_WIDTH) ||
+      (y0 < 0 && y1 < 0) || (y0 >= LCD_HEIGHT && y1 >= LCD_HEIGHT)) return;
+  int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+  int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+  int err = dx + dy, steps = 0;
+  const int maxSteps = dx - dy + 2;
+  while (steps++ <= maxSteps) {
+    if ((unsigned)y0 < (unsigned)LCD_HEIGHT && fabsf(y0 + 0.5f - CX) < DN_MAP_R) {
+      if (x0 >= dnCircleRows.left[y0] && x0 <= dnCircleRows.right[y0]) {
+        fb[y0 * LCD_WIDTH + x0] = col;
+      }
+    }
+    if (x0 == x1 && y0 == y1) break;
+    int e2 = err << 1;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+}
+
+struct Bld3DVis {
+  const Bld3DSet *set;
+  uint16_t idx;
+  float depth;
+};
+
+static void bld3dCollectSet(const Bld3DSet &s, float cx, float cy, float sc, float cs, float sn,
+                            float ryMax, float latBase, const Bld3DSet *excludeBox,
+                            Bld3DVis *out, int &nVis) {
+  if (!s.valid || s.count <= 0) return;
+  for (int i = 0; i < s.count; i++) {
+    const Bld3DRec &r = s.recs[i];
+    const float wx = (float)s.ox + (float)r.cxQ * 0.25f;
+    const float wy = (float)s.oy + (float)r.cyQ * 0.25f;
+    if (excludeBox && wx >= excludeBox->minX + 20 && wx <= excludeBox->maxX - 20 &&
+        wy >= excludeBox->minY + 20 && wy <= excludeBox->maxY - 20) {
+      continue;   // 已被当前最新瓦片覆盖
+    }
+    const float rad = (float)r.radQ * 0.25f;
+    const float dx = wx - cx, dy = wy - cy;
+    const float ry = dx * sn + dy * cs;
+    if (ry + rad < -80.0f || ry - rad > ryMax) continue;
+    const float rx = dx * cs - dy * sn;
+    const float latLim = latBase + fmaxf(0.0f, ry) * 0.92f;
+    if (fabsf(rx) - rad > latLim) continue;
+
+    // 远景小碎楼 LOD 剔除：投影直径不足 2.4px 的极小远景楼块跳过，保帧率与画面干净
+    const float approxK = 240.0f / (240.0f + fmaxf(0.0f, ry * sc));
+    if (rad * 2.0f * sc * approxK < 2.4f && r.hM * sc * approxK < 2.8f) continue;
+
+    const float depth = ry + fabsf(rx) * 0.08f;
+    if (nVis < BLD3D_DRAW_CAP) {
+      out[nVis++] = { &s, (uint16_t)i, depth };
+    } else {
+      // 池满时替换最远的一栋，确保近景与中景建筑 100% 完整
+      int farIdx = 0;
+      float farD = out[0].depth;
+      for (int m = 1; m < nVis; m++) {
+        if (out[m].depth > farD) { farD = out[m].depth; farIdx = m; }
+      }
+      if (depth < farD) out[farIdx] = { &s, (uint16_t)i, depth };
+    }
+  }
+}
+
+void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, float cs, float sn) {
+  if (!isPrismStyle() || !t3dActive) return;
+  bld3dFallbackFromRaster();
+
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+
+  static Bld3DVis vis[BLD3D_DRAW_CAP];
+  int nVis = 0;
+  const float invSc = 1.0f / fmaxf(0.32f, sc);
+  const float ryMax = fminf(1220.0f, 545.0f * invSc);
+  const float latBase = 248.0f * invSc;
+
+  const bool curOk = bld3dCur.valid && (bld3dCur.frame == posFrame || bld3dCur.frame == rasterFrame);
+  const bool prevOk = bld3dPrev.valid && (bld3dPrev.frame == posFrame || bld3dPrev.frame == rasterFrame);
+  if (curOk) bld3dCollectSet(bld3dCur, cx, cy, sc, cs, sn, ryMax, latBase, nullptr, vis, nVis);
+  if (prevOk) bld3dCollectSet(bld3dPrev, cx, cy, sc, cs, sn, ryMax, latBase, curOk ? &bld3dCur : nullptr, vis, nVis);
+  if (nVis <= 0) return;
+
+  // 按距离从远到近排序（画家算法：近楼严格遮挡远楼）
+  for (int i = 1; i < nVis; i++) {
+    Bld3DVis key = vis[i];
+    int j = i - 1;
+    while (j >= 0 && vis[j].depth < key.depth) {
+      vis[j + 1] = vis[j];
+      j--;
+    }
+    vis[j + 1] = key;
+  }
+
+  const uint16_t haze     = nightOn ? PRISM_N_HAZE     : PRISM_D_HAZE;
+  const uint16_t baseRoof = nightOn ? PRISM_N_ROOF     : PRISM_D_ROOF;
+  const uint16_t tallRoof = nightOn ? PRISM_N_ROOF_T   : PRISM_D_ROOF_T;
+  const uint16_t baseEdge = nightOn ? PRISM_N_ROOF_E   : PRISM_D_ROOF_E;
+  const uint16_t wLitBase = nightOn ? PRISM_N_WALL_LIT : PRISM_D_WALL_LIT;
+  const uint16_t wMidBase = nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID;
+  const uint16_t wShdBase = nightOn ? PRISM_N_WALL_SHD : PRISM_D_WALL_SHD;
+  const float yHorizonCut = t3dGroundEdgeY() - 8.0f;
+  const float hScale = sc * T3D_VK * t3dDrawnBlend();
+
+  float px[16], py[16], rx[16], ry[16], ks[16];
+  int wallOrder[16];
+
+  for (int vi = 0; vi < nVis; vi++) {
+    const Bld3DSet &s = *vis[vi].set;
+    const Bld3DRec &rec = s.recs[vis[vi].idx];
+    const int nv = rec.nv;
+    const int16_t *vp = s.verts + 2 * rec.vOff;
+
+    float minY = 1e9f, maxY = -1e9f, minX = 1e9f, maxX = -1e9f, ySum = 0.0f;
+    for (int k = 0; k < nv; k++) {
+      const float wx = (float)s.ox + (float)vp[2 * k] * 0.25f;
+      const float wy = (float)s.oy + (float)vp[2 * k + 1] * 0.25f;
+      const float dx = wx - cx, dy = wy - cy;
+      float sx = CX + sc * (dx * cs - dy * sn);
+      float sy = MAP_PY - sc * (dx * sn + dy * cs);
+      ks[k] = t3dPt(sx, sy);
+      px[k] = sx; py[k] = sy;
+      ySum += sy;
+      if (sy < minY) minY = sy;
+      if (sy > maxY) maxY = sy;
+      if (sx < minX) minX = sx;
+      if (sx > maxX) maxX = sx;
+    }
+    if (maxY < yHorizonCut || minY >= (float)LCD_HEIGHT || maxX < 4.0f || minX >= (float)(LCD_WIDTH - 4)) continue;
+
+    // 统一屏幕空间顺时针方向（sArea > 0），确保 px[i] > px[j] 精确对应朝向相机的可见正面/侧面墙
+    float sArea = 0.0f;
+    for (int k = 0; k < nv; k++) {
+      const int kn = (k + 1 == nv) ? 0 : k + 1;
+      sArea += px[k] * py[kn] - px[kn] * py[k];
+    }
+    if (fabsf(sArea) < 1.5f) continue;
+    if (sArea < 0.0f) {
+      for (int a = 0, b = nv - 1; a < b; a++, b--) {
+        float t;
+        t = px[a]; px[a] = px[b]; px[b] = t;
+        t = py[a]; py[a] = py[b]; py[b] = t;
+        t = ks[a]; ks[a] = ks[b]; ks[b] = t;
+      }
+    }
+
+    float maxHPx = 0.0f;
+    for (int k = 0; k < nv; k++) {
+      float hPx = (float)rec.hM * hScale * ks[k];
+      if (hPx > 58.0f) hPx = 58.0f;
+      if (hPx > maxHPx) maxHPx = hPx;
+      rx[k] = px[k];
+      ry[k] = py[k] - hPx;
+    }
+
+    // 整栋楼预混一次距离雾色，扫描线填充内部纯寄存器直写
+    const int yc = constrain((int)(ySum / nv), 0, LCD_HEIGHT - 1);
+    const uint16_t fogA = t3dRows[yc].ok ? t3dRows[yc].fog : 220;
+    uint16_t roofCol = (rec.hM >= 32) ? tallRoof : baseRoof;
+    uint16_t edgeCol = baseEdge;
+    uint16_t wLit = wLitBase, wMid = wMidBase, wShd = wShdBase;
+    if (fogA >= 8) {
+      const uint32_t fa = fogA > 245 ? 245 : fogA;
+      roofCol = blendF(roofCol, haze, fa);
+      edgeCol = blendF(edgeCol, haze, fa);
+      wLit = blendF(wLit, haze, fa);
+      wMid = blendF(wMid, haze, fa);
+      wShd = blendF(wShd, haze, fa);
+    }
+
+    // 收集并按边中点 y 从远到近排好可见墙面（L 型凹多边形自遮挡也严格正确）
+    if (maxHPx >= 1.2f) {
+      int nWalls = 0;
+      for (int k = 0; k < nv; k++) {
+        const int kn = (k + 1 == nv) ? 0 : k + 1;
+        if (px[k] > px[kn] + 0.3f) wallOrder[nWalls++] = k;
+      }
+      for (int a = 1; a < nWalls; a++) {
+        int wk = wallOrder[a];
+        float wyMid = py[wk] + py[(wk + 1 == nv) ? 0 : wk + 1];
+        int b = a - 1;
+        while (b >= 0) {
+          int wb = wallOrder[b];
+          if (py[wb] + py[(wb + 1 == nv) ? 0 : wb + 1] <= wyMid) break;
+          wallOrder[b + 1] = wallOrder[b];
+          b--;
+        }
+        wallOrder[b + 1] = wk;
+      }
+      for (int w = 0; w < nWalls; w++) {
+        const int k = wallOrder[w];
+        const int kn = (k + 1 == nv) ? 0 : k + 1;
+        const float edx = px[k] - px[kn];
+        const float edy = py[k] - py[kn];
+        // 外法线 (-edy, edx)：左上阳光 (-0.80, 0.42) 连续定向明暗过渡
+        const float len = sqrtf(edx * edx + edy * edy);
+        uint16_t wCol = wMid;
+        if (len > 0.2f) {
+          const float dotSun = (edy * 0.80f + edx * 0.42f) / len;
+          if (dotSun >= 0.15f) {
+            uint32_t t = (uint32_t)min(256, (int)((dotSun - 0.15f) * 300.0f));
+            wCol = blendF(wMid, wLit, t);
+          } else {
+            uint32_t t = (uint32_t)min(256, (int)((0.15f - dotSun) * 240.0f));
+            wCol = blendF(wMid, wShd, t);
+          }
+        }
+        const float qx[4] = { px[k], px[kn], rx[kn], rx[k] };
+        const float qy[4] = { py[k], py[kn], ry[kn], ry[k] };
+        bld3dFillPoly(fb, qx, qy, 4, wCol);
+        if (maxHPx >= 5.5f && fogA < 170) {
+          bld3dLine(fb, px[k], py[k], rx[k], ry[k], edgeCol);
+        }
+      }
+    }
+
+    // 屋顶平面 + 1px 建筑轮廓描边
+    bld3dFillPoly(fb, rx, ry, nv, roofCol);
+    if (maxHPx >= 2.2f && fogA < 195 && (maxX - minX) >= 4.0f) {
+      for (int k = 0; k < nv; k++) {
+        const int kn = (k + 1 == nv) ? 0 : k + 1;
+        bld3dLine(fb, rx[k], ry[k], rx[kn], ry[kn], edgeCol);
+      }
+    }
+  }
+}

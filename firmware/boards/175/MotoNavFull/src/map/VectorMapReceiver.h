@@ -77,6 +77,10 @@ void mapInit() {
 
 // 解析刚收齐的地图块，建立索引
 void parseMap(const uint8_t *p, uint32_t len) {
+  if (len >= 16 && p[0] == 'B' && p[1] == '3' && p[2] == 'D' && p[3] == '1') {
+    parseBld3D(p, len);
+    return;
+  }
   mapValid = false;
   if (len < 12) return;
   int frame = rdu16(p);
