@@ -745,6 +745,10 @@ void dragMove(int dx, int dy, unsigned long now) {
     nbPreview((nbHoriz ? dx : dy) * nbSign);
     return;
   }
+  if (mapZoomGesture) {                                // musicA.226：样式19 单指竖滑跟手缩放
+    mapTouchZoomMove(dy, now);
+    return;
+  }
 
   // FO-225b：主题 7 的卡带内横拖判给卡组相位，不再换页。
   // touchY0 是芯片坐标，必须和点按一样换算成画布坐标（TOUCH_FLIP_Y 会上下镜像）。
@@ -779,6 +783,10 @@ void dragMove(int dx, int dy, unsigned long now) {
     int threshold = page == 2 ? 36 : DRAG_START;
     if (abs(dx) < threshold && abs(dy) < threshold) return;
     dragHoriz = abs(dx) >= abs(dy);
+    if (!dragHoriz && mapTouchZoomEligible(touchX0, touchY0)) {
+      mapTouchZoomMove(dy, now);
+      return;
+    }
     int d = dragHoriz ? dx : dy;
     dragSign = d > 0 ? 1 : -1;
     // v7.12.9-ui.7 所有副页（音乐/天气/G值/胎压）任意方向滑动都回主页——
@@ -803,6 +811,10 @@ void dragMove(int dx, int dy, unsigned long now) {
 
 // 松手：拖过 30% 或者往前甩出去 → 顺势滑完；否则弹回
 void dragEnd() {
+  if (mapZoomGesture) {                                // musicA.226：单指缩放松手，保留视野并延时收起胶囊
+    mapTouchZoomEnd(millis());
+    return;
+  }
   if (nbSliding) {                                     // musicA.184：无缓冲滑动松手
     nbFinish(nbP > nbMax * 3 / 10);
     return;
@@ -833,6 +845,7 @@ void dragEnd() {
 
 // 来电等情况：直接放弃拖动
 void dragAbort() {
+  if (mapZoomGesture) mapTouchZoomAbort();
   if (nbSliding) {                                     // musicA.184：被打断时把搬走的画面画回来
     nbSliding = false; sliding = false;
     renderPage(page);

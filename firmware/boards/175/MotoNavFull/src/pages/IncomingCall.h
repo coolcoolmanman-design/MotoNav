@@ -97,6 +97,7 @@ void touchPoll() {
       dragAbort();
     } else if (callOn || pairOn || touchEat || fxOn) dragAbort();
     else {
+      if (page == 0 && !mapZoomGesture && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) mapTouchZoomTap(touchX0, touchY0, now);
       if (page == 2 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) musicTap(touchX0, touchY0);
       if (page == 1 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) weatherTap();
       if (page == 3 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) gTap(touchX0, touchY0);   // v7.12.9-ui.6

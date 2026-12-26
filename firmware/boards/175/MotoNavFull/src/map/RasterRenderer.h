@@ -378,6 +378,9 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
     if (rasOK && rasterValid) parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
   } else if (p3dModeOn()) {                            // musicA.168：原生 3D 底图开着，只画 P3D（无帧时铺底色）
     p3dDrawScreen(RM.fb);
+  } else if (t3dActive && isPrismStyle()) {            // musicA.226：样式19「立体城市3D」双核实心三档楼块棱柱 + 可缩放视角
+    t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
+    parallelRowsAt(prismRows3D, 0, LCD_HEIGHT, t3dMid);
   } else if (t3dActive) {                              // musicA.195：样式16/17 退后台自动落回这里，100% 保留原有 3D 斜俯视效果！
     t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
     // musicA.138：3D 行渲染现在自己写圆外背景（替代 fillScreen），必须覆盖整屏所有行。

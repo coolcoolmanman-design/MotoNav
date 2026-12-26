@@ -185,6 +185,43 @@ void drawNorth(float hdgDeg) {
   printCentered("N", (int)nx + 1, (int)ny - 7, 2, C_WHITE);
 }
 
+// musicA.226：样式19 左侧圆形指南针小盘（参考视频布局：深底细亮边 + 红白指北针）
+void drawPrismCompass(float hdgDeg) {
+  const float cx = 86.0f, cy = 228.0f;
+  obsAdd(cx - 20, cy - 20, cx + 20, cy + 20);
+  aaDisc(cx, cy, 18.0f, nightOn ? 0xCE79 : 0x528A);
+  aaDisc(cx, cy, 16.0f, 0x18E3);
+  const float a = hdgDeg * PI / 180.0f;
+  const float nx = -sinf(a), ny = -cosf(a), px = -ny, py = nx;
+  const float L = 11.5f, Wd = 3.2f, T = 9.0f;
+  gfx->fillTriangle(cx + nx * L, cy + ny * L, cx + px * Wd, cy + py * Wd, cx - px * Wd, cy - py * Wd, 0xF9C6);
+  gfx->fillTriangle(cx - nx * T, cy - ny * T, cx + px * Wd, cy + py * Wd, cx - px * Wd, cy - py * Wd, 0xEF9D);
+  gfx->fillCircle(rnd(cx), rnd(cy), 2, 0xFFFF);
+}
+
+// musicA.226：样式19 居中半透明缩放视野胶囊（250m–1100m，25m 步进；双击回自动时带绿点）
+void drawPrismZoomPill() {
+  const float rawM = mapZoomManual ? mapZoomRangeM : (PRISM_ZOOM_REF_PX / fmaxf(0.30f, viewScale));
+  int dispM = ((int)lroundf(constrain(rawM, PRISM_ZOOM_MIN_M, PRISM_ZOOM_MAX_M) / 25.0f)) * 25;
+  if (dispM < (int)PRISM_ZOOM_MIN_M) dispM = (int)PRISM_ZOOM_MIN_M;
+  if (dispM > (int)PRISM_ZOOM_MAX_M) dispM = (int)PRISM_ZOOM_MAX_M;
+  const String num = String(dispM);
+  const int nw = gaWidth(GA_B, num), mw = gaWidth(GA_F, "m");
+  const int dotExtra = mapZoomAutoFlash ? 12 : 0;
+  const int tot = dotExtra + nw + 2 + mw;
+  const int pw = max(106, tot + 28), ph = 34;
+  const int px = CX - pw / 2, py = 201;
+  dimRect(px, py, pw, ph, 16, 52);
+  int x0 = CX - tot / 2;
+  if (mapZoomAutoFlash) {
+    aaDisc(x0 + 4, py + ph / 2, 4.0f, 0x3F09);
+    x0 += dotExtra;
+  }
+  const uint16_t col = 0x56FF;   // 亮青蓝 #54DFFF，对齐视频缩放胶囊
+  drawGlyphText(GA_B, num, x0, py + 7, col, GA_LEFT);
+  drawGlyphText(GA_F, "m", x0 + nw + 2, py + 11, col, GA_LEFT);
+}
+
 // 目的地标记：在雷达里就画在实际位置，在外面就贴着边缘指出方向（和游戏里的标记一样）
 void drawDestBlip(float cx, float cy, float sc, float cs, float sn) {
   if (routeN < 2 || routeFrame != posFrame) return;

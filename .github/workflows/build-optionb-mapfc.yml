@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.225-TLGlass-M04)
+name: Build OptionB Dual-Mode Firmware (musicA.226-Prism3D)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.225-TLGlass-M04)
+      - name: Compile MotoNavFull OptionB (musicA.226-Prism3D)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,25 +49,32 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.225.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.225.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.226.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.226.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA221
+          name: optionb-firmware-musicA226
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Upload assets to musicA.225 draft release
+      - name: Upload assets to musicA.226 draft release
         if: github.ref == 'refs/heads/fix/review-20261223-firmware'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          gh release upload fw-dualmode-musicA.225 \
-            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.225.bin \
-            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.225.tar.gz \
+          if ! gh release view fw-dualmode-musicA.226 >/dev/null 2>&1; then
+            gh release create fw-dualmode-musicA.226 --target "$GITHUB_SHA" \
+              --title "MotoNav 双模圆屏固件 musicA.226 (Draft — 立体城市3D + 单指缩放)" \
+              --notes "新增样式 19「立体城市3D」（双核实心三档楼块棱柱 + 三面定向光影 + 昼蓝紫/夜皇家蓝粉线 + 天际渐变 + 45°斜边抗锯齿），并支持导航页单指上下滑动实时缩放视野（250m–1100m，25m步进胶囊显示，双击回自动车速缩放）。配 iOS 0.16.2.236。" \
+              --draft
+          fi
+          gh release upload fw-dualmode-musicA.226 \
+            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.226.bin \
+            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.226.tar.gz \
             --clobber
+          gh release edit fw-dualmode-musicA.226 --draft

@@ -82,7 +82,7 @@ int crossHiddenGen = -1;           // #CXH 时被隐藏的那一代；<0 = 退�
 
 // v2.9 地图配色主题；v3.0 加上“走过的路线”颜色（done 内芯、done2 描边）和夜间配色
 struct MapTheme { uint16_t block, road, park, water, route, route2, hud, blip, done, done2; };
-#define THEME_N 19                                 // musicA.185：新增 id 18「晨昏双景」（m04 语义帧）
+#define THEME_N 20                                 // musicA.185：新增 id 18「晨昏双景」（m04 语义帧）；musicA.226：id 19「立体城市3D」
 const MapTheme THEMES[THEME_N] = {
   {0xDEFB, 0x3186, 0x5DEB, 0x4C9B, 0x249F, 0xFFFF, 0xFFFF, 0xFE80, 0x94B3, 0x5AEC},   // 0 原版
   {0xE6D9, 0x3187, 0x760D, 0x4E3B, 0xF258, 0x78EC, 0x6F5F, 0xF258, 0xA4B4, 0x62CC},   // 1 罪恶都市：暖沙色街区、青绿水面、粉紫路线
@@ -103,6 +103,7 @@ const MapTheme THEMES[THEME_N] = {
   {0xADF9, 0xF7BF, 0x9DD4, 0x8DB9, 0xFECD, 0xAC06, 0xFFFF, 0xFEA0, 0x94B3, 0x5AEC},   // 16 昼夜通透·昼 (musicA.219 对齐参照图采样)：浅灰蓝通透底 / 雾白路 / 灰绿地 / 灰蓝水 / 金黄路线
   {0xF4B1, 0xFF59, 0xFDED, 0xE539, 0xE8EC, 0xB0A8, 0xFF36, 0x6FD9, 0x8A2B, 0xFD57},   // 17 GTA 通透·昼 (musicA.179)：暖粉底 / 奶油路 / 橙金点缀 / 藕粉 / 玫红线 / 薄荷
   {0xCE79, 0xFFFF, 0x9E73, 0x7D9E, 0x4651, 0x2379, 0xFFFF, 0xFEA0, 0x6B6F, 0x39E7},   // 18 晨昏双景·昼 (musicA.190)：中浅灰底/纯白2D路（高对比度）/薄荷绿/晴空蓝/翠绿路线
+  {0xEF7E, 0xFFFF, 0x6EF1, 0x2D1F, 0xF9D3, 0x88EB, 0xFFFF, 0xFE66, 0xB5B6, 0x7BEF},   // 19 立体城市3D·昼 (musicA.226)：冷灰白地/纯白路/薄荷绿/天蓝水/粉红路线深梅描边
 };
 // v3.0 夜间配色：地面压暗、道路变成浅色线条，路线保持鲜艳（晚上一眼就能看到）
 const MapTheme THEMES_NIGHT[THEME_N] = {
@@ -125,6 +126,7 @@ const MapTheme THEMES_NIGHT[THEME_N] = {
   {0x0906, 0x326C, 0x0964, 0x0948, 0xFECD, 0x4106, 0xFFFF, 0xFEA0, 0x6B6F, 0x3186},   // 16 昼夜通透·夜 (musicA.218 提亮一档向实拍靠)：深蓝底 / 钢蓝路 / 深林绿 / 午夜蓝水 / 金黄路线
   {0x2885, 0xCC94, 0x92C7, 0x69EF, 0xF98F, 0xC8EB, 0xFF9B, 0x6FD9, 0x5147, 0xB330},   // 17 GTA 通透·夜 (musicA.179)：深紫底 / 藕粉路 / 橙金 / 玫红线 / 薄荷
   {0x29A8, 0x4ACD, 0x2A27, 0x19AA, 0x5651, 0x2B79, 0xFFFF, 0xFEA0, 0x5B2D, 0x2965},   // 18 晨昏双景·夜 (musicA.188)：S3-Gate M04 深蓝灰底/灰蓝路/深绿/深蓝水/翠绿路线
+  {0x00A4, 0x3B14, 0x028A, 0x022B, 0xFA54, 0xF79F, 0xFFFF, 0xFFE8, 0x4A8B, 0x1926},   // 19 立体城市3D·夜 (musicA.226)：深海军蓝地/钢蓝路/暗青绿/暗青水/霓虹粉线白描边
 };
 int themeIdx = 1;                                  // 默认罪恶都市
 bool curveOn = false;                              // v6.1 弯道急缓上色
@@ -144,6 +146,7 @@ bool curveOn = false;                              // v6.1 弯道急缓上色
 #define ST_DAYNIGHT_GLASS 16
 #define ST_VICE_GLASS     17                      // GTA6 VICE palette, same behaviour as style 16                      // musicA.145：参考图「昼夜通透」地图HUD
 #define ST_MAPFC          18                      // musicA.185：「晨昏双景」m04 16 类语义帧（type14）
+#define ST_PRISM3D        19                      // musicA.226：「立体城市3D」Tilt3D 楼块棱柱 + 三面明暗 + 单指缩放
 bool nightOn = false;                              // v3.0 夜间配色（手机按日出日落发 "#n,1/0"）
 int trailMode = 1;                                 // v3.0 走过的路线：1 变灰，2 擦除（"#r,1/2"）
 // v6.1 实际用的风格：复古纸地图到了夜间配色时换成霓虹
@@ -153,9 +156,10 @@ static inline bool isGlassStyle() { const int s = styleIdx(); return s == ST_DAY
 // 退后台 M04 过期后 16/17 自动回退原有 t3dActive + rasterRows3D 斜俯视效果，18 回退平铺 2D。
 static inline bool isMapfcStyle() { return themeIdx == ST_MAPFC || themeIdx == ST_DAYNIGHT_GLASS || themeIdx == ST_VICE_GLASS; }
 // 罪恶都市轮廓 / 楼块管线：GTA6 共用；鸟瞰(15) 也要楼块脚印（Tilt3D 拉伸）
-static inline bool isViceLikeTheme() { return themeIdx == 1 || themeIdx == ST_GTA6 || themeIdx == ST_VECTOR_3D_BIRDSEYE; }
+static inline bool isViceLikeTheme() { return themeIdx == 1 || themeIdx == ST_GTA6 || themeIdx == ST_VECTOR_3D_BIRDSEYE || themeIdx == ST_PRISM3D; }
 static inline bool isRoofCarryTheme() { return isViceLikeTheme() || isGlassStyle(); }
-static inline bool isViceLikeStyle() { int s = styleIdx(); return s == 1 || s == ST_GTA6 || s == ST_VECTOR_3D_BIRDSEYE; }
+static inline bool isViceLikeStyle() { int s = styleIdx(); return s == 1 || s == ST_GTA6 || s == ST_VECTOR_3D_BIRDSEYE || s == ST_PRISM3D; }
+static inline bool isPrismStyle() { return styleIdx() == ST_PRISM3D; }
 // GTA HUD chrome：仅 GTA6 + 矢量简图；鸟瞰(15) 走 MapFrame + Tilt3D（导航蓝）
 static inline bool isGtaHudStyle() { int s = styleIdx(); return s == ST_GTA6 || s == ST_VECTOR; }
 // musicA.134：鸟瞰改走 MapFrame/Tilt3D；矢量简图仍独立排版
@@ -209,6 +213,51 @@ static inline bool isVectorHeroTheme() { return themeIdx == ST_VECTOR; }
 #define MFC_N_SIDE   0x0B141E   // 楼侧 深暗墙
 // musicA.150：样式16 的地图铺满整块圆屏（参考图地面一直画到表圈，没有暗环）
 #define DN_MAP_R     232.0f
+
+// musicA.226：样式19「立体城市3D」三面明暗楼块、双档道路与天际雾色（日间蓝紫棱柱 / 夜间皇家蓝棱柱）
+#define PRISM_D_GROUND    0xEF7E   // #EAEFF7 冷灰白街区
+#define PRISM_D_ROAD      0xFFFF   // #FFFFFF 白色街道
+#define PRISM_D_ROAD_CAS  0xBE5B   // #BFC9DC 道路柔边
+#define PRISM_D_ROAD_ART  0xFF99   // #FFF1C8 主干/高架暖白
+#define PRISM_D_PARK      0x5EE1   // #58DC8C 鲜薄荷绿地
+#define PRISM_D_WATER     0x1D1F   // #1CA0FF 晴空湖蓝
+#define PRISM_D_SHADOW    0xCEBD   // #CFD7E8 建筑地面投影
+#define PRISM_D_ROOF      0x957E   // #96AEF6 常规蓝紫楼顶
+#define PRISM_D_ROOF_T    0xA5DF   // #A4BAFC 高层亮蓝紫楼顶
+#define PRISM_D_ROOF_E    0x747C   // #748CE0 屋顶轮廓线
+#define PRISM_D_WALL_LIT  0x84DD   // #809AE8 左侧受光墙
+#define PRISM_D_WALL_MID  0x6C3B   // #6C85D8 正面墙
+#define PRISM_D_WALL_SHD  0x5378   // #556EC2 右侧背光暗墙
+#define PRISM_D_HAZE      0xE73E   // #E6ECF6 地平线雾色
+#define PRISM_D_SKY       0xC6BF   // #C4D6FA 顶部天空蓝
+
+#define PRISM_N_GROUND    0x00A4   // #061526 深海军蓝地面
+#define PRISM_N_ROAD      0x3B14   // #3C62A0 钢蓝街道
+#define PRISM_N_ROAD_CAS  0x198A   // #192F54 深靛路边
+#define PRISM_N_ROAD_ART  0x5C5B   // #5B88DC 高亮主干道
+#define PRISM_N_PARK      0x028A   // #045256 深翡翠绿地
+#define PRISM_N_WATER     0x022B   // #044658 深海青水面
+#define PRISM_N_SHADOW    0x0062   // #030B16 地面投影
+#define PRISM_N_ROOF      0x227B   // #234FD8 常规皇家蓝楼顶
+#define PRISM_N_ROOF_T    0x2B1E   // #2E60F2 高层亮蓝楼顶
+#define PRISM_N_ROOF_E    0x4BDF   // #4878FF 夜间亮蓝屋顶棱边
+#define PRISM_N_WALL_LIT  0x19F6   // #1A3CB0 左侧受光蓝墙
+#define PRISM_N_WALL_MID  0x1170   // #122B86 正面深蓝墙
+#define PRISM_N_WALL_SHD  0x08CB   // #0A1A58 右侧暗蓝背光墙
+#define PRISM_N_HAZE      0x0927   // #08243A 夜间地平线雾
+#define PRISM_N_SKY       0x0062   // #030C16 夜间深空
+
+// musicA.226：导航页单指上下滑动缩放（250m–1100m，25m 步进显示，双击恢复车速自适应）
+#define PRISM_ZOOM_MIN_M  250.0f
+#define PRISM_ZOOM_MAX_M  1100.0f
+#define PRISM_ZOOM_REF_PX 480.0f
+bool mapZoomGesture = false;
+bool mapZoomManual = false;
+bool mapZoomAutoFlash = false;
+float mapZoomRangeM = 550.0f;
+float mapZoomStartM = 550.0f;
+unsigned long mapZoomHudUntil = 0;
+unsigned long mapZoomLastTapAt = 0;
 
 static inline int16_t rd16(const uint8_t *p) { return (int16_t)(p[0] | (p[1] << 8)); }
 static inline uint16_t rdu16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }

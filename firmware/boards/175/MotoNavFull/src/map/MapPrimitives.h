@@ -33,9 +33,57 @@ bool mapModeActive() {
   float sc = viewScale > 0.05f ? viewScale : 0.55f;
   // sticky 仅限仍盖住视口的栅格；矢量错帧不 sticky，避免奶油底+平切轮廓。
   if (rasterValid && rasterCoversView(posX, posY, sc)) return true;
-  // musicA.150：样式16 有瓦片就进地图页（越界由底图渲染补边渐隐），不再因为驶出瓦片掉回大箭头页
-  if (isGlassStyle() && rasterValid && millis() - rasterAt < 21600000UL) return true;
+  // musicA.150/226：样式16/19 有瓦片就进地图页（越界由底图渲染补边渐隐），不再因为驶出瓦片掉回大箭头页
+  if ((isGlassStyle() || isPrismStyle()) && rasterValid && millis() - rasterAt < 21600000UL) return true;
   return false;
+}
+
+// musicA.226：样式19「立体城市3D」导航页单指上下滑动缩放（250m–1100m，双击回自动车速缩放）
+bool mapTouchZoomEligible(int rawX0, int rawY0) {
+  if (page != 0 || !inNav || !isPrismStyle() || !mapModeActive()) return false;
+  if (sliding || dragging || nbSliding || powerMenuOn || callOn || pairOn || fxOn) return false;
+  float sx = (float)rawX0 - CX, sy = (float)rawY0 - CX;
+  touchVectorToCanvas(sx, sy);
+  const int cx0 = (int)lroundf(CX + sx), cy0 = (int)lroundf(CX + sy);
+  // 中央地图区归缩放；上下边缘 64px 仍保留给 G 值 / 胎压上下切页
+  return cy0 >= 64 && cy0 <= (LCD_HEIGHT - 64) && abs(cx0 - CX) <= 180;
+}
+
+void mapTouchZoomMove(int canvasDy, unsigned long now) {
+  if (!mapZoomGesture) {
+    mapZoomGesture = true;
+    const float curM = mapZoomManual ? mapZoomRangeM : (PRISM_ZOOM_REF_PX / fmaxf(0.30f, viewScale));
+    mapZoomStartM = constrain(curM, PRISM_ZOOM_MIN_M, PRISM_ZOOM_MAX_M);
+    mapZoomManual = true;
+    mapZoomAutoFlash = false;
+  }
+  // 向下拉远（视野米数增大 → 1100m），向上推近（视野米数缩小 → 250m）
+  mapZoomRangeM = constrain(mapZoomStartM + (float)canvasDy * 3.0f, PRISM_ZOOM_MIN_M, PRISM_ZOOM_MAX_M);
+  mapZoomHudUntil = now + 1400UL;
+  navDirty = true;
+}
+
+void mapTouchZoomEnd(unsigned long now) {
+  mapZoomGesture = false;
+  mapZoomHudUntil = now + 1200UL;
+  navDirty = true;
+}
+
+void mapTouchZoomAbort() {
+  mapZoomGesture = false;
+}
+
+void mapTouchZoomTap(int rawX0, int rawY0, unsigned long now) {
+  if (!mapTouchZoomEligible(rawX0, rawY0)) return;
+  if (mapZoomLastTapAt && (now - mapZoomLastTapAt) <= 400UL) {
+    mapZoomManual = false;
+    mapZoomAutoFlash = true;
+    mapZoomHudUntil = now + 1400UL;
+    mapZoomLastTapAt = 0;
+    navDirty = true;
+  } else {
+    mapZoomLastTapAt = now;
+  }
 }
 
 // ---- 画图工具 ----

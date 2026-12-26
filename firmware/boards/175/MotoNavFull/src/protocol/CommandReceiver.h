@@ -13,6 +13,7 @@ void resetNavState() {
   if (idlePowerOffNavigationActive(true, inNav, cruiseOn, navDir == "A"))
     idlePowerOffReset(&idlePowerOffTimer, millis());
   inNav = false;
+  mapZoomGesture = false; mapZoomManual = false; mapZoomAutoFlash = false; mapZoomHudUntil = 0;
   // ui.5：方向 / 距离 / 行程信息一起清。原来只清 inNav，任何一次 navDirty 重绘
   // 都会把上一趟的 "A,0"（剩余 0）重新画回导航页。navDir 清空后新导航首帧
   // 不再触发 progReset()，这里补一次，避免进度条延续上一趟。
@@ -764,6 +765,9 @@ void handleText(const String &m) {
           Bulk &b=bulks[kind];b.id=-1;b.total=0;b.got=0;b.done=false;
           memset(b.mask,0,sizeof(b.mask));
         }
+      }
+      if (t != themeIdx) {
+        mapZoomGesture = false; mapZoomManual = false; mapZoomAutoFlash = false; mapZoomHudUntil = 0;
       }
       themeIdx = t; navDirty = true;
     }   // v7.8.11 0~11

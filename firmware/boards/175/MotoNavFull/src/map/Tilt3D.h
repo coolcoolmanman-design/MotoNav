@@ -51,7 +51,7 @@ static inline float elevTgtPx() { return 0.0f; }   // musicA.172: bridge/overpas
 // musicA.147c：整屏/圆外底色改为变量——样式16 要跟青蓝地面同色，不能再用固定的浅灰白。
 static uint16_t t3dBgCol = 0xEF5D;
 static inline void t3dSyncBg() {
-  if (isGlassStyle()) t3dBgCol = C_BLOCK;      // musicA.150：地面色统一取主题表
+  if (isGlassStyle() || isPrismStyle()) t3dBgCol = C_BLOCK;      // musicA.150/226：地面色统一取主题表
   else t3dBgCol = T3D_OWN_PALETTE ? (nightOn ? 0x18E5 : 0xEF5D) : C_BLOCK;
 }
 #define T3D_FILL (t3dBgCol)
@@ -64,7 +64,10 @@ static inline void t3dSyncBg() {
 static float t3dBlend = 1.0f;
 // 透视常数 / 车头 y / 地平线随 blend 插值；span = D_eff，保证 D→∞ 时精确退化为 u=w。
 static inline float t3dD()    { return (float)T3D_D / (t3dBlend > T3D_BLEND_MIN ? t3dBlend : T3D_BLEND_MIN); }
-static inline float t3dPy()   { return (float)MAP_PY + ((float)T3D_PY - (float)MAP_PY) * t3dBlend; }
+static inline float t3dPy()   {
+  const float py3d = isPrismStyle() ? 304.0f : (float)T3D_PY;
+  return (float)MAP_PY + (py3d - (float)MAP_PY) * t3dBlend;
+}
 static inline float t3dSpan() { return t3dD(); }                 // span = PY - H = D
 static inline float t3dDrawnBlend() { return t3dBlend; }        // 楼块高度按此压平
 // musicA.220：远景软压缩——原单应 u=D*s/(1-s) 在上半屏爆炸（y=100 时 u≈5474px），
@@ -108,7 +111,8 @@ static inline void t3dArray(float *xs, float *ys, int n) {
 // musicA.137：地网/楼块平面尽头的屏幕 y（更小 y = 更远/天空侧）。蓝线与灯以此裁切。
 // musicA.139：随倾斜系数走；blend→0 时 span→∞，edge→负无穷，裁切自然失效（平面模式无天空）。
 static inline float t3dGroundEdgeY() {
-  return t3dPy() - T3D_GROUND_EDGE_S * t3dSpan();
+  const float edgeS = isPrismStyle() ? 0.84f : (float)T3D_GROUND_EDGE_S;
+  return t3dPy() - edgeS * t3dSpan();
 }
 // 点是否落在可画地平面上（含圆屏视锥近似）：地平线以上 / 雷达外 = 否
 static inline bool t3dOnGroundFrustum(float px, float py) {
@@ -120,7 +124,7 @@ static inline bool t3dOnGroundFrustum(float px, float py) {
 static inline float t3dWidthK(float sy) {
   const float span = t3dSpan();
   if (span < 1.0f) return 1.0f;
-  float s = ((float)T3D_PY - sy) / span;
+  float s = (t3dPy() - sy) / span;
   if (s < 0) s = 0;
   if (s > 0.92f) s = 0.92f;
   float k = 1.0f - s;

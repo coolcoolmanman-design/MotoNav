@@ -78,8 +78,9 @@ void drawMapSpeed(bool over) {
   const bool crossUI = crossReady();
   int sx = crossUI ? CX - 18 : (hasCam ? CX - 40 : CX);
   // musicA.135：鸟瞰等浅底上强制白字描边，避免主题 hud 深墨发黑
-  const uint16_t speedCol = over ? C_RED : (themeIdx == ST_VECTOR_3D_BIRDSEYE ? C_WHITE : TH.hud);
-  const uint16_t unitCol = over ? (uint16_t)0xFC10 : (themeIdx == ST_VECTOR_3D_BIRDSEYE ? C_WHITE : TH.hud);
+  const bool whiteHud = themeIdx == ST_VECTOR_3D_BIRDSEYE || themeIdx == ST_PRISM3D;
+  const uint16_t speedCol = over ? C_RED : (whiteHud ? C_WHITE : TH.hud);
+  const uint16_t unitCol = over ? (uint16_t)0xFC10 : (whiteHud ? C_WHITE : TH.hud);
   printOutlined(String(speedKmh), sx, 44, 4, speedCol);
   if (crossUI) printOutlined("km/h", sx + 46, 52, 1, unitCol);
   else printOutlined("km/h", sx, 80, 1, unitCol);

@@ -95,6 +95,7 @@ extern bool touchDown;             // IncomingCall.h（HomePage animateCat 提�
 extern bool dragging;              // PageNavigation.h
 extern bool dragSwallow;           // musicA.183：换页提交后吞掉同一次按住的后续手势
 extern unsigned long dragSwallowAt;
+extern bool mapZoomGesture;        // musicA.226：样式19 导航页单指上下滑动缩放中
 void drawPairScreen();
 static float frand(float a, float b);
 void startArriveFx(bool wp);
@@ -128,6 +129,13 @@ void slideCommit();
 void slideCancel();
 void slideAnimate(float p0, float p1, int ms);
 void touchVectorToCanvas(float &dx, float &dy);
+bool mapTouchZoomEligible(int rawX0, int rawY0);
+void mapTouchZoomMove(int canvasDy, unsigned long now);
+void mapTouchZoomEnd(unsigned long now);
+void mapTouchZoomAbort();
+void mapTouchZoomTap(int rawX0, int rawY0, unsigned long now);
+void drawPrismCompass(float hdgDeg);
+void drawPrismZoomPill();
 void showPageAnimated(int target, int sx, int sy);
 void musicTick();
 void weatherTick();
