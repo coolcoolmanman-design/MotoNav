@@ -473,6 +473,7 @@ void renderPage(int p) {
   else if (p == 1) drawBadgePage();                 // 右滑：电子吧唧（原天气页槽位）
   else if (p == 3) drawGForce();                    // v7.12.9-ui.6 上划 G 值速度页
   else if (p == 4) drawTpms();                      // v7.12.9-ui.6 下划胎压页
+  else if (cycActive()) drawCycCurrentPage();       // musicA.233：骑行健身三页
   else if (inNav) drawNavFrame();
   else drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
   page = keep; sliding = ks;
@@ -741,6 +742,19 @@ void dragMove(int dx, int dy, unsigned long now) {
   touchVectorToCanvas(vx, vy);
   dx = (int)lroundf(vx); dy = (int)lroundf(vy);
   if (dragSwallow) return;                             // musicA.183：本次按住已换过页
+  // musicA.233：骑行健身三页模式独占主屏手势，彻底消除与 DRAG_START(16px) 摩托副页滑动的抢占冲突！
+  // 左右滑超过 32px 立即丝滑切页（主码表 ↔ 心率海拔曲线 ↔ 骑行小地图），垂直滑在地图页仍允许缩放。
+  if (page == 0 && cycActive()) {
+    if (abs(dx) >= 32 && abs(dx) >= abs(dy)) {
+      if (cycHandleSwipe(dx)) {
+        dragSwallow = true;
+        dragSwallowAt = now;
+      }
+    } else if (abs(dy) >= 24 && abs(dy) > abs(dx) && cycPage == 2 && mapTouchZoomEligible(touchX0, touchY0)) {
+      mapTouchZoomMove(dy, now);
+    }
+    return;
+  }
   if (nbSliding) {                                     // musicA.184：无缓冲跟手滑动
     nbPreview((nbHoriz ? dx : dy) * nbSign);
     return;
@@ -783,12 +797,6 @@ void dragMove(int dx, int dy, unsigned long now) {
     int threshold = page == 2 ? 36 : DRAG_START;
     if (abs(dx) < threshold && abs(dy) < threshold) return;
     dragHoriz = abs(dx) >= abs(dy);
-    if (page == 0 && cycActive() && dragHoriz && abs(dx) >= 48) {
-      if (cycHandleSwipe(dx)) {
-        dragSwallow = true; dragSwallowAt = now;
-        return;
-      }
-    }
     if (!dragHoriz && mapTouchZoomEligible(touchX0, touchY0)) {
       mapTouchZoomMove(dy, now);
       return;

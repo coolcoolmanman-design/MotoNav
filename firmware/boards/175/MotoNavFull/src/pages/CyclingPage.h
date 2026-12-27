@@ -73,9 +73,22 @@ void cycReset() {
   cyc.zone = 1;
   cycPage = 0;
   cycDirty = false;
+  cycLastTapAt = 0;
+  cycLongFired = false;
   if (was) {
-    if (inNav) navDirty = true;
-    else { onWaitScreen = true; catForce = true; }
+    page = 0;
+    sliding = false;
+    dragging = false;
+    nbSliding = false;
+    frameIsMap = false;
+    if (inNav) {
+      navDirty = true;
+    } else {
+      onWaitScreen = true;
+      catForce = true;
+      drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
+    }
+    needFlush = true;
   }
 }
 
@@ -109,16 +122,28 @@ void cycHandleCycCmd(const String &m) {
   if (sscanf(m.c_str(), "#CYC,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
              &mode, &paused, &distM, &moveSec, &avg10, &max10, &eleM, &grade10, &ascM, &lapN) < 4) return;
   if (mode <= 0) {
+    const int prevMode = cyc.mode;
+    // musicA.233：自由骑行或路线骑行结束时彻底清理导航残留态并强制回待机页，杜绝卡在小地图不动
+    if (prevMode == 1 || prevMode == 2) {
+      inNav = false;
+      navDirty = false;
+      crossOn = false;
+      crossPrevOn = false;
+    }
     cycReset();
-    if (!inNav && page == 0) drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
     return;
   }
   const bool entering = (cyc.mode == 0);
   if (entering) {
     memset(&cyc, 0, sizeof(cyc));
     cyc.zone = 1;
-    cycPage = (mode == 2) ? 2 : 0;
+    // musicA.233：无论自由骑行还是路线骑行，首次进入优先落主码表盘（顶栏自带路线转向简标），
+    // 一眼确认已进入健身模式；左右轻滑丝滑切「心率曲线页 / 骑行小地图页」
+    cycPage = 0;
     onWaitScreen = false;
+    sliding = false;
+    dragging = false;
+    nbSliding = false;
     page = 0;
   }
   if (!entering && lapN > cyc.lapN) {
@@ -423,9 +448,10 @@ void drawCycChartsPage() {
 // ================= ③ 骑行小地图底部悬浮胶囊（由 MapFrame 末尾调用） =================
 void drawCycMapCapsule() {
   if (!cycActive() || cycPage != 2) return;
-  const int w = 316, h = 52, x = CX - w / 2, y = 372;
-  dimRect(x, y, w, h, 24, 48);
-  gfx->drawRoundRect(x, y, w, h, 24, 0x52AA);
+  const int w = 316, h = 54, x = CX - w / 2, y = 368;
+  gfx->fillRoundRect(x, y, w, h, 24, 0x0863);
+  gfx->drawRoundRect(x, y, w, h, 24, 0x262B);
+  gfx->drawRoundRect(x + 1, y + 1, w - 2, h - 2, 23, 0x262B);
 
   const float spd = speedKmh >= 0 ? (float)speedKmh : (cyc.avgKmh10 / 10.0f);
   const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 18000UL);
@@ -434,18 +460,35 @@ void drawCycMapCapsule() {
   snprintf(s2, sizeof(s2), "%+.1f%%", cyc.grade10 / 10.0f);
   snprintf(s3, sizeof(s3), "%.1fkm", cyc.distM / 1000.0f);
 
-  printCentered(String(s1), x + 52, y + 8, 3, C_WHITE);
-  printCentered("km/h", x + 52, y + 34, 1, 0x94B2);
-  gfx->drawFastVLine(x + 104, y + 10, 32, 0x39E7);
+  printCentered(String(s1), x + 52, y + 9, 3, C_WHITE);
+  printCentered("km/h", x + 52, y + 35, 1, 0x94B2);
+  gfx->drawFastVLine(x + 104, y + 11, 32, 0x39E7);
 
-  cycDrawHeart(x + 124, y + 20, 5, hrOk ? 0xF9CC : 0x52AA);
-  printCentered(hrOk ? String(cyc.hr) : "--", x + 160, y + 10, 2, hrOk ? cycZoneColor(cyc.zone) : 0x7BEF);
-  printCentered(String(s2), x + 150, y + 30, 2, cyc.grade10 >= 30 ? 0xFD02 : 0x35DF);
-  gfx->drawFastVLine(x + 208, y + 10, 32, 0x39E7);
+  cycDrawHeart(x + 124, y + 21, 5, hrOk ? 0xF9CC : 0x52AA);
+  printCentered(hrOk ? String(cyc.hr) : "--", x + 160, y + 11, 2, hrOk ? cycZoneColor(cyc.zone) : 0x7BEF);
+  printCentered(String(s2), x + 150, y + 31, 2, cyc.grade10 >= 30 ? 0xFD02 : 0x35DF);
+  gfx->drawFastVLine(x + 208, y + 11, 32, 0x39E7);
 
-  printCentered(String(s3), x + 262, y + 10, 2, C_WHITE);
-  printCentered(cycFmtDur(cyc.moveSec), x + 262, y + 30, 2, 0x94B2);
+  printCentered(String(s3), x + 262, y + 11, 2, C_WHITE);
+  printCentered(cycFmtDur(cyc.moveSec), x + 262, y + 31, 2, 0x94B2);
+  cycDrawPageDots(2);
   cycDrawLapToast();
+}
+
+void drawCycCurrentPage() {
+  if (cycPage == 0) drawCycMainDial();
+  else if (cycPage == 1) drawCycChartsPage();
+  else drawMapFrame();
+}
+
+bool cycHandleSwipe(int dx) {
+  if (!cycActive() || page != 0) return false;
+  if (dx <= -32) cycPage = (cycPage + 1) % 3;
+  else if (dx >= 32) cycPage = (cycPage + 2) % 3;
+  else return false;
+  cycDirty = true;
+  drawCycCurrentPage();
+  return true;
 }
 
 // 骑行态触摸与手势处理（返回 true 表示已消费）
@@ -477,20 +520,11 @@ void cycPollHold(unsigned long now, bool still) {
   }
 }
 
-bool cycHandleSwipe(int dx) {
-  if (!cycActive() || page != 0) return false;
-  if (dx < -48) cycPage = (cycPage + 1) % 3;
-  else if (dx > 48) cycPage = (cycPage + 2) % 3;
-  else return false;
-  cycDirty = true;
-  return true;
-}
-
 void cycTick() {
   if (!cyc.mode) return;
   if (!bleConnected || (cyc.lastRxAt && millis() - cyc.lastRxAt >= 25000UL)) {
+    inNav = false; navDirty = false;
     cycReset();
-    if (!inNav && page == 0) drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
     return;
   }
   if (page != 0 || sliding || callOn || pairOn || fxOn) return;

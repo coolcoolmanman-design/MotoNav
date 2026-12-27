@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.232-Cycling-Cross16)
+name: Build OptionB Dual-Mode Firmware (musicA.233-Cycling-UX-Fix)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.232-Cycling-Cross16)
+      - name: Compile MotoNavFull OptionB (musicA.233-Cycling-UX-Fix)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,32 +49,32 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.232.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.232.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.233.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.233.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA232
+          name: optionb-firmware-musicA233
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Upload assets to musicA.232 draft release
+      - name: Upload assets to musicA.233 draft release
         if: github.ref == 'refs/heads/fix/review-20261223-firmware'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          if ! gh release view fw-dualmode-musicA.232 >/dev/null 2>&1; then
-            gh release create fw-dualmode-musicA.232 --target "$GITHUB_SHA" \
-              --title "MotoNav 双模圆屏固件 musicA.232 (Draft — 骑行健身三页码表 + 路口放大图真16色放大修复)" \
-              --notes "1) 路口放大图升级：远距 256×141 / 临近 304×168 大窗清晰显示（原 180×99 / 208×115），解除真 16 色(ver=1)去饱和失真，配 iOS 0.16.2.242 真 16 色自适应量化与夜间路面对比提亮；2) 新增自行车健身三页码表（#CYC/#HLT/#CYC_PG）：① 主码表盘（外圈 Z1-Z5 心率彩弧+光标/超大时速+均速箭/心率与坡度/里程时长爬升/双击计圈 T,CYC,LAP/长按暂停 T,CYC,PAUSE）② 心率与海拔实时曲线页 ③ 骑行小地图底部数据胶囊，左右滑自由切页。完整保留 musicA.231 全部 3D 双核提帧优化。" \
+          if ! gh release view fw-dualmode-musicA.233 >/dev/null 2>&1; then
+            gh release create fw-dualmode-musicA.233 --target "$GITHUB_SHA" \
+              --title "MotoNav 双模圆屏固件 musicA.233 (Draft — 修复骑行三页划屏冲突与退出残留)" \
+              --notes "1) 骑行三页模式独占主屏水平手势（32px 丝滑直切，彻底解决与原 16px 摩托副页滑动抢占导致的难切换问题）；2) 退出自由/路线骑行时彻底清理导航残留状态并强制重绘待机表盘，修复停留在小地图页不动的问题；3) 路线骑行同样默认首落主码表盘并带顶部转向简标与三页圆点提示，完整保留真 16 色放大路口图与 musicA.231 全部 3D 双核提帧优化。" \
               --draft
           fi
-          gh release upload fw-dualmode-musicA.232 \
-            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.232.bin \
-            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.232.tar.gz \
+          gh release upload fw-dualmode-musicA.233 \
+            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.233.bin \
+            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.233.tar.gz \
             --clobber
-          gh release edit fw-dualmode-musicA.232 --draft
+          gh release edit fw-dualmode-musicA.233 --draft

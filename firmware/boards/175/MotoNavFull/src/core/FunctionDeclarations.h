@@ -205,6 +205,7 @@ void cycHandleCycCmd(const String &m);
 void cycHandleHltCmd(const String &m);
 void cycHandlePageCmd(const String &m);
 void drawCycMapCapsule();
+void drawCycCurrentPage();
 bool cycHandleTap(unsigned long now);
 void cycPollHold(unsigned long now, bool still);
 bool cycHandleSwipe(int dx);
