@@ -451,10 +451,10 @@ void drawCycMapCapsule() {
   if (!cycActive() || cycPage != 2) return;
 
   // 1. 顶部深色渐隐导航栏（对齐效果图 ③：清晰白色矢量转向箭头 + 大号剩余距离）
-  gfx->fillRect(0, 0, SCR_W, 88, 0x0841);
-  dimRect(0, 88, SCR_W, 8, 0, 76);
-  dimRect(0, 96, SCR_W, 8, 0, 146);
-  dimRect(0, 104, SCR_W, 8, 0, 206);
+  gfx->fillRect(0, 0, 466, 88, 0x0841);
+  dimRect(0, 88, 466, 8, 0, 76);
+  dimRect(0, 96, 466, 8, 0, 146);
+  dimRect(0, 104, 466, 8, 0, 206);
 
   if (inNav && navDir.length()) {
     const uint16_t turnCol = (navDist <= STAGE_NEAR_M && navDir != "S") ? C_ORANGE : C_WHITE;
