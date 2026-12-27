@@ -246,7 +246,7 @@ static void cycDrawLapToast() {
 // ================= ① 骑行主码表盘（466×466 默认首屏） =================
 void drawCycMainDial() {
   gfx->fillScreen(C_BLACK);
-  const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 18000UL);
+  const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 28000UL);
   const float spd = speedKmh >= 0 ? (float)speedKmh : (cyc.avgKmh10 / 10.0f);
 
   // 1. 外圈 5 区间心率彩弧（-130° 到 +130°，顺时针 0=正上）
@@ -287,10 +287,10 @@ void drawCycMainDial() {
     gfx->fillRoundRect(CX + 2, 70, 114, 30, 15, 0x5240);
     gfx->drawRoundRect(CX + 2, 70, 114, 30, 15, 0xFD02);
     printCentered("PAUSED", CX + 59, 78, 2, 0xFD02);
-  } else if (inNav && navDist > 0) {
+  } else if (inNav && navDir.length()) {
     gfx->fillRoundRect(CX + 2, 70, 114, 30, 15, 0x0A30);
     gfx->drawRoundRect(CX + 2, 70, 114, 30, 15, 0x35DF);
-    String dTxt = (navDir.length() ? navDir + " " : "") + distText(navDist);
+    String dTxt = navDir + " " + distText(navDist);
     printCentered(dTxt, CX + 59, 78, 2, 0x35DF);
   } else {
     gfx->fillRoundRect(CX + 2, 70, 102, 30, 15, 0x10C5);
@@ -360,7 +360,7 @@ void drawCycChartsPage() {
   gfx->fillScreen(C_BLACK);
   fillAnnulus(226.0f, 231.0f, 0x18E3);
 
-  const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 18000UL);
+  const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 28000UL);
   // 上半圆：心率趋势曲线 + 区间色条
   cycDrawHeart(160, 74, 7, 0xF9CC);
   char hrHead[24];
@@ -432,8 +432,12 @@ void drawCycChartsPage() {
   } else {
     printCentered("RECORDING ALTITUDE", CX, 318, 2, 0x528A);
   }
-  char eleSub[40];
-  snprintf(eleSub, sizeof(eleSub), "+%dm   MAX %.1f   %dW", cyc.ascentM, cyc.maxKmh10 / 10.0f, cyc.powerW);
+  char eleSub[44];
+  if (cyc.cadence > 0) {
+    snprintf(eleSub, sizeof(eleSub), "+%dm   %d RPM   %dW", cyc.ascentM, cyc.cadence, cyc.powerW);
+  } else {
+    snprintf(eleSub, sizeof(eleSub), "+%dm   MAX %.1f   %dW", cyc.ascentM, cyc.maxKmh10 / 10.0f, cyc.powerW);
+  }
   printCentered(String(eleSub), CX, 376, 2, 0xAD55);
 
   cycDrawPageDots(1);
@@ -442,16 +446,54 @@ void drawCycChartsPage() {
   frameIsMap = false;
 }
 
-// ================= ③ 骑行小地图底部悬浮胶囊（由 MapFrame 末尾调用） =================
+// ================= ③ 骑行小地图顶部转向栏 + 底部悬浮胶囊（由 MapFrame 末尾调用） =================
 void drawCycMapCapsule() {
   if (!cycActive() || cycPage != 2) return;
+
+  // 1. 顶部深色渐隐导航栏（对齐效果图 ③：清晰白色矢量转向箭头 + 大号剩余距离）
+  gfx->fillRect(0, 0, SCR_W, 88, 0x0841);
+  dimRect(0, 88, SCR_W, 8, 0, 76);
+  dimRect(0, 96, SCR_W, 8, 0, 146);
+  dimRect(0, 104, SCR_W, 8, 0, 206);
+
+  if (inNav && navDir.length()) {
+    const uint16_t turnCol = (navDist <= STAGE_NEAR_M && navDir != "S") ? C_ORANGE : C_WHITE;
+    const String dt = distText(navDist);
+    const int dSize = dt.length() <= 4 ? 5 : 4;
+    const int dY = dSize == 5 ? 42 : 46;
+    iconHalo = false;
+    drawBigIconAt(navDir, turnCol, 59, 0.92f, CX - 64, 34, 82, 54);
+    printCentered(dt, CX + 34, dY, dSize, turnCol);
+    if (cyc.paused) {
+      gfx->fillRoundRect(CX - 46, 90, 92, 22, 11, 0x5240);
+      gfx->drawRoundRect(CX - 46, 90, 92, 22, 11, 0xFD02);
+      printCentered("PAUSED", CX, 94, 2, 0xFD02);
+    }
+  } else {
+    // 自由骑行无路线时显示简洁时钟与状态胶囊
+    String clk = cycClockStr();
+    if (clk.length()) printCentered(clk, CX - 50, 48, 3, 0xCE79);
+    if (cyc.paused) {
+      gfx->fillRoundRect(CX + 4, 45, 98, 28, 14, 0x5240);
+      gfx->drawRoundRect(CX + 4, 45, 98, 28, 14, 0xFD02);
+      printCentered("PAUSED", CX + 53, 52, 2, 0xFD02);
+    } else {
+      gfx->fillRoundRect(CX + 4, 45, 98, 28, 14, 0x10C5);
+      gfx->drawRoundRect(CX + 4, 45, 98, 28, 14, 0x262B);
+      char lb[16];
+      snprintf(lb, sizeof(lb), "LAP %d", cyc.lapN + 1);
+      printCentered(String(lb), CX + 53, 52, 2, 0x262B);
+    }
+  }
+
+  // 2. 底部高对比骑行数据胶囊（车速 | 心率·坡度 | 里程·时长）
   const int w = 316, h = 54, x = CX - w / 2, y = 368;
   gfx->fillRoundRect(x, y, w, h, 24, 0x0863);
   gfx->drawRoundRect(x, y, w, h, 24, 0x262B);
   gfx->drawRoundRect(x + 1, y + 1, w - 2, h - 2, 23, 0x262B);
 
   const float spd = speedKmh >= 0 ? (float)speedKmh : (cyc.avgKmh10 / 10.0f);
-  const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 18000UL);
+  const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 28000UL);
   char s1[12], s2[16], s3[16];
   snprintf(s1, sizeof(s1), "%.1f", spd);
   snprintf(s2, sizeof(s2), "%+.1f%%", cyc.grade10 / 10.0f);

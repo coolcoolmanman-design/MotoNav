@@ -296,7 +296,10 @@ void drawMapFrame() {
   // musicA.147b：样式16「昼夜通透」的 HUD 全部由 drawDayNightGlassHud() 画，
   // 旧的外圈行程环 / 车速 / 车道 / 底部大箭头 / 电量必须整体屏蔽，否则两套叠在一起
   // （这是 .145/.146 实机「元素重叠」的根因）。红线外的告警信息 drawNavHints 仍保留。
-  if (!dnGlass) {
+  // musicA.234：骑行第 ③ 页（骑行小地图）由 drawCycMapCapsule() 独占顶部转向栏与底部骑行胶囊，
+  // 屏蔽旧摩托导航顶部车速牌、车道、底部转向牌、电量和通透底遮罩，彻底消除遮挡与遗漏
+  const bool cycMapMode = cycActive() && cycPage == 2;
+  if (!dnGlass && !cycMapMode) {
     {                                                   // v5.9 外圈一次画完
       bool isNear = navDist <= STAGE_NEAR_M;
       // v7.4 平时外圈是行程环；出现转弯倒计时就换成倒计时环（盖掉行程环）
@@ -313,11 +316,11 @@ void drawMapFrame() {
   }
   hasCam = saveCam; tripOn = saveTrip;
   drawNavHints(300);                                    // v5.0 重新规划中 / 更快路线 / GPS 信号弱
-  if (!dnGlass) drawBattery(CX - 16, 18, true);           // v6.8 电量（车速上方）；v7.2 带黑底
-  if (dnGlass) { dnGlassTopScrim(); dnGlassBottomScrim(); }   // musicA.147c 顶部渐变遮罩（压在路口浮窗之下）；musicA.150 加底部渐变
+  if (!dnGlass && !cycMapMode) drawBattery(CX - 16, 18, true);           // v6.8 电量（车速上方）；v7.2 带黑底
+  if (dnGlass && !cycMapMode) { dnGlassTopScrim(); dnGlassBottomScrim(); }   // musicA.147c 顶部渐变遮罩（压在路口浮窗之下）；musicA.150 加底部渐变
   if (crossReady()) drawCrossOverlay();                   // musicA.28 路口图浮窗压在最上层
   if (prism3d && mapZoomHudUntil && (long)(millis() - mapZoomHudUntil) < 0) drawPrismZoomPill();
-  drawCycMapCapsule();                                    // musicA.232 骑行小地图底部数据胶囊
+  drawCycMapCapsule();                                    // musicA.234 骑行小地图顶部转向栏 + 底部数据胶囊
   profMark(10);
   // v2.9 小地图里不画顶部的蓝牙小圆点（会和 N 标记重叠；能收到地图就说明连着）
   needFlush = true;
