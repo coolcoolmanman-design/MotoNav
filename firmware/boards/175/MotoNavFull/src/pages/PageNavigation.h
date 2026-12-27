@@ -745,6 +745,10 @@ void dragMove(int dx, int dy, unsigned long now) {
   // musicA.233：骑行健身三页模式独占主屏手势，彻底消除与 DRAG_START(16px) 摩托副页滑动的抢占冲突！
   // 左右滑超过 32px 立即丝滑切页（主码表 ↔ 心率海拔曲线 ↔ 骑行小地图），垂直滑在地图页仍允许缩放。
   if (page == 0 && cycActive()) {
+    if (mapZoomGesture) {
+      mapTouchZoomMove(dy, now);
+      return;
+    }
     if (abs(dx) >= 32 && abs(dx) >= abs(dy)) {
       if (cycHandleSwipe(dx)) {
         dragSwallow = true;

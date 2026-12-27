@@ -123,12 +123,9 @@ void cycHandleCycCmd(const String &m) {
              &mode, &paused, &distM, &moveSec, &avg10, &max10, &eleM, &grade10, &ascM, &lapN) < 4) return;
   if (mode <= 0) {
     const int prevMode = cyc.mode;
-    // musicA.233：自由骑行或路线骑行结束时彻底清理导航残留态并强制回待机页，杜绝卡在小地图不动
+    // musicA.233：自由骑行或路线骑行结束时彻底清理导航与地图残留态并强制回待机页，杜绝卡在小地图不动
     if (prevMode == 1 || prevMode == 2) {
-      inNav = false;
-      navDirty = false;
-      crossOn = false;
-      crossPrevOn = false;
+      resetNavState();
     }
     cycReset();
     return;

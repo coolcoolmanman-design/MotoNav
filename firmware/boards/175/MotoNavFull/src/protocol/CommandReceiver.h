@@ -641,7 +641,7 @@ void handleText(const String &m) {
   // musicA.86：C 勿强行 WAIT_READY——断链后清屏应回 no-link / idle。
   if (m == "C") {
     stopArriveFx(); progReset(); resetNavState();
-    if (!saverActive) drawWaiting(shownConn ? WAIT_READY : WAIT_NOLINK);
+    if (!saverActive && !cycActive()) drawWaiting(shownConn ? WAIT_READY : WAIT_NOLINK);
     return;
   }
 

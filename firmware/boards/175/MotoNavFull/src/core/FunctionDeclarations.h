@@ -199,6 +199,7 @@ void drawTrafficLight(float cx, float cy, float h);
 void drawTripLine(int y);
 void drawMapLanes();
 void drawCrossLanes();                       // musicA.33 浮窗下方的车道胶囊
+extern int cycPage;                          // musicA.233 骑行三页索引（0码表/1曲线/2小地图）
 bool cycActive();                            // musicA.232 自行车健身三页码表
 void cycReset();
 void cycHandleCycCmd(const String &m);
