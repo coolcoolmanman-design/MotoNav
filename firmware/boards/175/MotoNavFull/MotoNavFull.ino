@@ -57,6 +57,7 @@
 #include "src/map/RadarEffects.h"
 #include "src/map/CrossImage.h"                 // musicA.26 路口放大图（bulk type 9），须在 MapHud/NavigationMarkers/RadarEffects 之后
 #include "src/graphics/Atmosphere.h"            // musicA.214 氛围粒子/挂件（须早于 MapFrame/CommandReceiver）
+#include "src/pages/CyclingPage.h"              // musicA.232 自行车健身三页码表（须早于 MapFrame/CommandReceiver）
 #include "src/map/MapFrame.h"
 #include "src/pages/NavigationPage.h"
 #include "src/connectivity/Wifi3DStream.h"
@@ -459,7 +460,7 @@ void loop() {
     // Wi-Fi mode disables the screensaver outright: its branch returns early
     // and would starve wifi3dLoopTick() (idle fallback / exit / frames).
     const bool svBusy = wifi3dMode || sliding || dragging || powerMenuOn || callOn || pairOn ||
-                        fxOn || inNav || page != 0 || screenOff || touchDown;
+                        fxOn || inNav || cycActive() || page != 0 || screenOff || touchDown;
     if (svBusy) svActAt = millis();
     if (saverActive) {
       if (svBusy) {
@@ -567,6 +568,7 @@ void loop() {
   weatherTick();                                       // 首页天气仍请求/刷新；右滑页已改为吧唧
   badgeTick();                                         // 电子吧唧页（右滑进入）
   gTpmsTick();                                         // v7.12.9-ui.6 G 值 / 胎压页动画节拍
+  cycTick();                                           // musicA.232 自行车健身码表主节拍
   // FO-209：Infograph 全屏指针触摸中勿整页重画（色轨极重，会卡死划页）
   if (onWaitScreen && wxDirty && page == 0 && !inNav && !sliding && !fxOn && !callOn && !pairOn
       && !(centerFunc == 2 && (touchDown || dragging))) {
@@ -586,7 +588,7 @@ void loop() {
     return;
   }
   if (inNav && tlOverlayDirty()) navDirty = true;   // musicA.217 读秒秒变先整帧重绘防大数字残影
-  if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding) {
+  if (inNav && !cycActive() && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding) {
     drawNavFrame();
     navDirty = false;
   }

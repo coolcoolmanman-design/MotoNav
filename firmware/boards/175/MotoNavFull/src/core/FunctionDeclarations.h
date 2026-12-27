@@ -199,6 +199,16 @@ void drawTrafficLight(float cx, float cy, float h);
 void drawTripLine(int y);
 void drawMapLanes();
 void drawCrossLanes();                       // musicA.33 浮窗下方的车道胶囊
+bool cycActive();                            // musicA.232 自行车健身三页码表
+void cycReset();
+void cycHandleCycCmd(const String &m);
+void cycHandleHltCmd(const String &m);
+void cycHandlePageCmd(const String &m);
+void drawCycMapCapsule();
+bool cycHandleTap(unsigned long now);
+void cycPollHold(unsigned long now, bool still);
+bool cycHandleSwipe(int dx);
+void cycTick();
 void obsAdd(float x0, float y0, float x1, float y1);
 bool obsHit(int x0, int y0, int x1, int y1);
 void drawMapCams(float cx, float cy, float sc, float cs, float sn);

@@ -104,14 +104,16 @@ bool parseCross(const uint8_t *b, uint32_t n, int gen) {
     }
   }
   memcpy(pal, palNew, sizeof(palNew));
-  // musicA.224 inset 去饱和：pal4/5 被绿地/蓝天劫持时荧光过饱和，向亮度灰混合打折
-  for (int i = 4; i <= 5; i++) {
-    uint16_t c = pal[i];
-    int r = (c >> 11) << 3, g = ((c >> 5) & 63) << 2, bl = (c & 31) << 3;
-    int lum = (r * 299 + g * 587 + bl * 114) / 1000;
-    float k = nightOn ? (i == 4 ? 0.72f : 0.55f) : (i == 4 ? 0.62f : 0.42f);
-    r = lum + (int)((r - lum) * k); g = lum + (int)((g - lum) * k); bl = lum + (int)((bl - lum) * k);
-    pal[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3));
+  // musicA.232：仅对旧版 6 色包（ver==2）保留兼容去饱和；新版真 16 色自适应量化包（ver==1）原色直出不失真
+  if (ver == 2) {
+    for (int i = 4; i <= 5; i++) {
+      uint16_t c = pal[i];
+      int r = (c >> 11) << 3, g = ((c >> 5) & 63) << 2, bl = (c & 31) << 3;
+      int lum = (r * 299 + g * 587 + bl * 114) / 1000;
+      float k = nightOn ? (i == 4 ? 0.72f : 0.55f) : (i == 4 ? 0.62f : 0.42f);
+      r = lum + (int)((r - lum) * k); g = lum + (int)((g - lum) * k); bl = lum + (int)((bl - lum) * k);
+      pal[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3));
+    }
   }
 
   lastCrossGen = gen;                 // #CXH 时据此判断「隐藏的是哪一代」
@@ -199,10 +201,10 @@ void crossBlit() {
 // 图的内容和底色由 App 随包下发的 5 色调色板决定，固件这里只负责一条边。
 void crossBlitFrame() {
   crossBlit();
-  const uint16_t edge = nightOn ? 0x52AA : 0x4208;
+  // musicA.232：清透双像素圆角框（夜冷青银 / 昼深石板灰），凸显放大路口卡片轮廓
+  const uint16_t edge = nightOn ? 0x6B94 : 0x528A;
   int rx, ry, rw, rh;
   crossDispRect(rx, ry, rw, rh);
-  // musicA.223 续作：描边加宽到 2px，inset 在浅色地图上轮廓更清（昼深灰/夜青绿不变）
   gfx->drawRoundRect(rx - 2, ry - 2, rw + 4, rh + 4, CROSS_CORNER + 2, edge);
   gfx->drawRoundRect(rx - 1, ry - 1, rw + 2, rh + 2, CROSS_CORNER + 1, edge);
 }

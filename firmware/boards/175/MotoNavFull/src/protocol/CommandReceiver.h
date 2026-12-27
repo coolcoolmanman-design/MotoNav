@@ -43,6 +43,9 @@ int hexVal(char c) {
 
 // 处理文字类消息
 void handleText(const String &m) {
+  if (m.startsWith("#CYC,")) { cycHandleCycCmd(m); return; }        // musicA.232 自行车健身码表遥测
+  if (m.startsWith("#HLT,")) { cycHandleHltCmd(m); return; }        // musicA.232 Watch 心率/热量/功率
+  if (m.startsWith("#CYC_PG,")) { cycHandlePageCmd(m); return; }    // musicA.232 远程切换圆屏骑行页
   if (m == "#mfc,0") {
     // musicA.221：iOS 切后台不再清帧——保留缓存 M04 继续画建筑（年龄放宽 600s、驶出帧范围停用，
     // 见 mfcUsableAt），帧外由后台 2D 底图接续；断连/导航结束 resetNavState 仍清帧防串趟。

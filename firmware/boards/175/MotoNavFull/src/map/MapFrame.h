@@ -317,6 +317,7 @@ void drawMapFrame() {
   if (dnGlass) { dnGlassTopScrim(); dnGlassBottomScrim(); }   // musicA.147c 顶部渐变遮罩（压在路口浮窗之下）；musicA.150 加底部渐变
   if (crossReady()) drawCrossOverlay();                   // musicA.28 路口图浮窗压在最上层
   if (prism3d && mapZoomHudUntil && (long)(millis() - mapZoomHudUntil) < 0) drawPrismZoomPill();
+  drawCycMapCapsule();                                    // musicA.232 骑行小地图底部数据胶囊
   profMark(10);
   // v2.9 小地图里不画顶部的蓝牙小圆点（会和 N 标记重叠；能收到地图就说明连着）
   needFlush = true;

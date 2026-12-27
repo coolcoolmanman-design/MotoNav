@@ -34,12 +34,14 @@ RouteSegmentCache<256> routeSegmentCache;
 // MAP_NEAR_M）接管放大到 248x137（约屏宽一半）。上沿固定 96 让开顶部车速，
 // 下沿 215/233 让开 y=262 车头；读秒大徽本就让位 crossReady，车道胶囊压 inset 下沿。
 // 实际矩形由 CrossImage.h crossDispRect() 按接管状态算（带锁存防边界抖动）。
-#define CROSS_DW_FAR  180   // musicA.224 inset 收尺寸（248占屏55%遮挡）
-#define CROSS_DH_FAR  99
-#define CROSS_DW_NEAR 208
-#define CROSS_DH_NEAR 115
-#define CROSS_DY      84
-#define CROSS_CORNER  6
+// musicA.232：放大路口放大图显示尺寸（原 180×99 / 208×115 偏小且缩小掉像素）
+// 远距 256×141（近 1:1 源图清晰度），临近 150m 放大接管 304×168（65% 屏宽，上沿 y=82 避开顶速，下沿 250 避开 y=304 车头）
+#define CROSS_DW_FAR  256
+#define CROSS_DH_FAR  141
+#define CROSS_DW_NEAR 304
+#define CROSS_DH_NEAR 168
+#define CROSS_DY      82
+#define CROSS_CORNER  10
 #define CROSS_HDR     38            // 2(magic+ver) + 2(w) + 2(h) + 32(调色板)
 #define CROSS_MAX     (150 * 1024)  // 压缩包上限
 #define CROSS_HOLD_MS 60000UL       // App 没发 hide 时的兜底失效时间（红灯久等也不该中途消失）

@@ -783,6 +783,12 @@ void dragMove(int dx, int dy, unsigned long now) {
     int threshold = page == 2 ? 36 : DRAG_START;
     if (abs(dx) < threshold && abs(dy) < threshold) return;
     dragHoriz = abs(dx) >= abs(dy);
+    if (page == 0 && cycActive() && dragHoriz && abs(dx) >= 48) {
+      if (cycHandleSwipe(dx)) {
+        dragSwallow = true; dragSwallowAt = now;
+        return;
+      }
+    }
     if (!dragHoriz && mapTouchZoomEligible(touchX0, touchY0)) {
       mapTouchZoomMove(dy, now);
       return;
