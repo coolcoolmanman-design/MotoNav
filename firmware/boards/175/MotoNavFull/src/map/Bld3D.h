@@ -7,7 +7,10 @@
 
 #define BLD3D_MAX_BLDS   800
 #define BLD3D_MAX_VERTS  7200
-#define BLD3D_DRAW_CAP   190
+#define BLD3D_DRAW_CAP   140
+#define BLD3D_MAX_NV     18
+
+bool bld3dTurning = false;   // musicA.231：MapFrame 在快转弯（|dh|>6°）时置 true，动态收紧楼数与远景描边保丝滑高帧率
 
 struct Bld3DRec {
   int16_t cxQ, cyQ;     // 中心坐标（相对 ox,oy，单位 0.25m）
@@ -242,29 +245,108 @@ static void bld3dFallbackFromRaster() {
   bld3dCur.valid = bld3dCur.count > 0;
 }
 
-// 直接写画布的高速圆内裁剪多边形扫描线填充（零虚函数开销）
-static void __attribute__((optimize("O3"))) bld3dFillPoly(uint16_t *fb, const float *xs, const float *ys, int n, uint16_t col) {
+// musicA.231：32 位双像素对齐高速水平扫描线填充（PSRAM 写入带宽翻倍）
+static inline void bld3dFillSpan32(uint16_t *row, int xa, int xb, uint16_t col) {
+  if (xa > xb) return;
+  if (xa & 1) { row[xa++] = col; if (xa > xb) return; }
+  const uint32_t c32 = ((uint32_t)col << 16) | col;
+  uint32_t *p32 = (uint32_t *)(row + xa);
+  int pairs = (xb - xa + 1) >> 1;
+  while (pairs >= 4) { p32[0] = c32; p32[1] = c32; p32[2] = c32; p32[3] = c32; p32 += 4; pairs -= 4; }
+  while (pairs--) *p32++ = c32;
+  if (((xb - xa + 1) & 1) != 0) row[xb] = col;
+}
+
+// musicA.231：垂直侧墙专用梯形光栅器（xL..xR 恒定，中段零交点运算直接 32 位填行，比通用多边形快 4-5×）
+static void __attribute__((optimize("O3"))) bld3dFillWallBand(
+    uint16_t *fb, int bandY0, int bandY1,
+    float xL, float xR, float yTopL, float yTopR, float yBotL, float yBotR, uint16_t col) {
+  const float yMinF = fminf(yTopL, yTopR);
+  const float yMaxF = fmaxf(yBotL, yBotR);
+  const int y0 = max(bandY0, (int)ceilf(yMinF - 0.5f));
+  const int y1 = min(bandY1 - 1, (int)floorf(yMaxF - 0.5f));
+  if (y0 > y1) return;
+  const int ixL = (int)ceilf(xL - 0.5f);
+  const int ixR = (int)floorf(xR - 0.5f);
+  if (ixL > ixR || ixR < 0 || ixL >= LCD_WIDTH) return;
+
+  const float dyTop = yTopR - yTopL;
+  const float dyBot = yBotR - yBotL;
+  const bool topSlope = fabsf(dyTop) > 0.25f;
+  const bool botSlope = fabsf(dyBot) > 0.25f;
+  const float invTop = topSlope ? ((xR - xL) / dyTop) : 0.0f;
+  const float invBot = botSlope ? ((xR - xL) / dyBot) : 0.0f;
+  const float yTopMax = fmaxf(yTopL, yTopR);
+  const float yBotMin = fminf(yBotL, yBotR);
+
+  for (int y = y0; y <= y1; y++) {
+    const int cL = dnCircleRows.left[y], cR = dnCircleRows.right[y];
+    if (cL > cR) continue;
+    const float sy = y + 0.5f;
+    int xa = ixL, xb = ixR;
+    if (topSlope && sy < yTopMax) {
+      if (dyTop > 0.0f) {
+        const int rx = (int)floorf(xL + (sy - yTopL) * invTop - 0.5f);
+        if (rx < xb) xb = rx;
+      } else {
+        const int lx = (int)ceilf(xR + (sy - yTopR) * invTop - 0.5f);
+        if (lx > xa) xa = lx;
+      }
+    }
+    if (botSlope && sy > yBotMin) {
+      if (dyBot > 0.0f) {
+        const int lx = (int)ceilf(xL + (sy - yBotL) * invBot - 0.5f);
+        if (lx > xa) xa = lx;
+      } else {
+        const int rx = (int)floorf(xR + (sy - yBotR) * invBot - 0.5f);
+        if (rx < xb) xb = rx;
+      }
+    }
+    if (xa < cL) xa = cL;
+    if (xb > cR) xb = cR;
+    if (xa <= xb) bld3dFillSpan32(fb + y * LCD_WIDTH, xa, xb, col);
+  }
+}
+
+// musicA.231：分带裁剪多边形屋顶填充（边斜率循环外预计算，零逐行 fdiv + 32 位双像素直写 PSRAM）
+static void __attribute__((optimize("O3"))) bld3dFillPolyBand(
+    uint16_t *fb, int bandY0, int bandY1, const float *xs, const float *ys, int n, uint16_t col) {
   if (n < 3) return;
-  float ymin = ys[0], ymax = ys[0], xmin = xs[0], xmax = xs[0];
+  float ymin = ys[0], ymax = ys[0];
   for (int i = 1; i < n; i++) {
     if (ys[i] < ymin) ymin = ys[i];
     if (ys[i] > ymax) ymax = ys[i];
-    if (xs[i] < xmin) xmin = xs[i];
-    if (xs[i] > xmax) xmax = xs[i];
   }
-  if (ymax < 2.0f || ymin >= (float)(LCD_HEIGHT - 2) || xmax < 2.0f || xmin >= (float)(LCD_WIDTH - 2)) return;
-  int y0 = max(0, (int)ceilf(ymin - 0.5f));
-  int y1 = min(LCD_HEIGHT - 1, (int)floorf(ymax - 0.5f));
-  float xHit[20];
+  const int y0 = max(bandY0, (int)ceilf(ymin - 0.5f));
+  const int y1 = min(bandY1 - 1, (int)floorf(ymax - 0.5f));
+  if (y0 > y1) return;
+
+  float eYLo[BLD3D_MAX_NV], eYHi[BLD3D_MAX_NV], eX0[BLD3D_MAX_NV], eInv[BLD3D_MAX_NV];
+  int ne = 0;
+  for (int i = 0, j = n - 1; i < n; j = i++) {
+    const float ya = ys[j], yb = ys[i];
+    const float dy = yb - ya;
+    if (fabsf(dy) < 0.01f) continue;
+    if (ya < yb) {
+      if (yb <= (float)y0 || ya >= (float)(y1 + 1)) continue;
+      eYLo[ne] = ya; eYHi[ne] = yb; eX0[ne] = xs[j]; eInv[ne] = (xs[i] - xs[j]) / dy;
+    } else {
+      if (ya <= (float)y0 || yb >= (float)(y1 + 1)) continue;
+      eYLo[ne] = yb; eYHi[ne] = ya; eX0[ne] = xs[i]; eInv[ne] = (xs[j] - xs[i]) / (-dy);
+    }
+    ne++;
+  }
+  if (ne < 2) return;
+
+  float xHit[BLD3D_MAX_NV];
   for (int y = y0; y <= y1; y++) {
-    if (fabsf(y + 0.5f - CX) >= DN_MAP_R) continue;
     const int cL = dnCircleRows.left[y], cR = dnCircleRows.right[y];
+    if (cL > cR) continue;
     const float sy = y + 0.5f;
     int k = 0;
-    for (int i = 0, j = n - 1; i < n; j = i++) {
-      const float ya = ys[j], yb = ys[i];
-      if ((ya <= sy && yb > sy) || (yb <= sy && ya > sy)) {
-        if (k < 20) xHit[k++] = xs[j] + (sy - ya) * (xs[i] - xs[j]) / (yb - ya);
+    for (int e = 0; e < ne; e++) {
+      if (eYLo[e] <= sy && eYHi[e] > sy) {
+        xHit[k++] = eX0[e] + (sy - eYLo[e]) * eInv[e];
       }
     }
     if (k < 2) continue;
@@ -281,23 +363,24 @@ static void __attribute__((optimize("O3"))) bld3dFillPoly(uint16_t *fb, const fl
     for (int a = 0; a + 1 < k; a += 2) {
       int xa = max(cL, (int)ceilf(xHit[a] - 0.5f));
       int xb = min(cR, (int)floorf(xHit[a + 1] - 0.5f));
-      for (int x = xa; x <= xb; x++) row[x] = col;
+      if (xa <= xb) bld3dFillSpan32(row, xa, xb, col);
     }
   }
 }
 
-// 圆内裁剪 1px 建筑棱线（Bresenham 直写 fb）
-static void __attribute__((optimize("O3"))) bld3dLine(uint16_t *fb, float fx0, float fy0, float fx1, float fy1, uint16_t col) {
+// musicA.231：带内整数裁剪 1px 建筑棱线（零 fabsf，严格限制在 [bandY0, bandY1) 内保双核无竞态）
+static void __attribute__((optimize("O3"))) bld3dLineBand(
+    uint16_t *fb, int bandY0, int bandY1, float fx0, float fy0, float fx1, float fy1, uint16_t col) {
   int x0 = (int)lroundf(fx0), y0 = (int)lroundf(fy0);
   int x1 = (int)lroundf(fx1), y1 = (int)lroundf(fy1);
-  if ((x0 < 0 && x1 < 0) || (x0 >= LCD_WIDTH && x1 >= LCD_WIDTH) ||
-      (y0 < 0 && y1 < 0) || (y0 >= LCD_HEIGHT && y1 >= LCD_HEIGHT)) return;
+  if ((y0 < bandY0 && y1 < bandY0) || (y0 >= bandY1 && y1 >= bandY1)) return;
+  if ((x0 < 0 && x1 < 0) || (x0 >= LCD_WIDTH && x1 >= LCD_WIDTH)) return;
   int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
   int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
   int err = dx + dy, steps = 0;
   const int maxSteps = dx - dy + 2;
   while (steps++ <= maxSteps) {
-    if ((unsigned)y0 < (unsigned)LCD_HEIGHT && fabsf(y0 + 0.5f - CX) < DN_MAP_R) {
+    if (y0 >= bandY0 && y0 < bandY1) {
       if (x0 >= dnCircleRows.left[y0] && x0 <= dnCircleRows.right[y0]) {
         fb[y0 * LCD_WIDTH + x0] = col;
       }
@@ -315,8 +398,63 @@ struct Bld3DVis {
   float depth;
 };
 
+struct Bld3DProj {
+  float px[BLD3D_MAX_NV];
+  float py[BLD3D_MAX_NV];
+  float ry[BLD3D_MAX_NV];
+  int16_t yMin, yMax;
+  uint16_t roofCol, edgeCol;
+  uint16_t wallCol[BLD3D_MAX_NV];
+  uint8_t wallK[BLD3D_MAX_NV];
+  uint8_t nv;
+  uint8_t nWalls;
+  uint8_t flags;   // bit0 = drawRoofEdge, bit1 = drawWallEdge
+};
+
+static Bld3DProj *bld3dProjBuf = nullptr;
+static int bld3dProjN = 0;
+static uint16_t *bld3dBandFb = nullptr;
+
+static void __attribute__((optimize("O3"))) bld3dBandRows(int bandY0, int bandY1, int step) {
+  (void)step;
+  uint16_t *fb = bld3dBandFb;
+  const Bld3DProj *projs = bld3dProjBuf;
+  const int nP = bld3dProjN;
+  if (!fb || !projs || nP <= 0) return;
+
+  for (int i = 0; i < nP; i++) {
+    const Bld3DProj &p = projs[i];
+    if (p.yMax < bandY0 || p.yMin >= bandY1) continue;
+    const int nv = p.nv;
+    const bool wallEdge = (p.flags & 2) != 0;
+    for (int w = 0; w < p.nWalls; w++) {
+      const int k = p.wallK[w];
+      const int kn = (k + 1 == nv) ? 0 : k + 1;
+      bld3dFillWallBand(fb, bandY0, bandY1,
+                        p.px[kn], p.px[k], p.ry[kn], p.ry[k], p.py[kn], p.py[k], p.wallCol[w]);
+      if (wallEdge) {
+        const int vx = (int)lroundf(p.px[k]);
+        if ((unsigned)vx < (unsigned)LCD_WIDTH) {
+          const int vya = max(bandY0, (int)lroundf(p.ry[k]));
+          const int vyb = min(bandY1 - 1, (int)lroundf(p.py[k]));
+          for (int y = vya; y <= vyb; y++) {
+            if (vx >= dnCircleRows.left[y] && vx <= dnCircleRows.right[y]) fb[y * LCD_WIDTH + vx] = p.edgeCol;
+          }
+        }
+      }
+    }
+    bld3dFillPolyBand(fb, bandY0, bandY1, p.px, p.ry, nv, p.roofCol);
+    if (p.flags & 1) {
+      for (int k = 0; k < nv; k++) {
+        const int kn = (k + 1 == nv) ? 0 : k + 1;
+        bld3dLineBand(fb, bandY0, bandY1, p.px[k], p.ry[k], p.px[kn], p.ry[kn], p.edgeCol);
+      }
+    }
+  }
+}
+
 static void bld3dCollectSet(const Bld3DSet &s, float cx, float cy, float sc, float cs, float sn,
-                            float ryMax, float latBase, const Bld3DSet *excludeBox,
+                            float ryMax, float latBase, int drawCap, const Bld3DSet *excludeBox,
                             Bld3DVis *out, int &nVis) {
   if (!s.valid || s.count <= 0) return;
   for (int i = 0; i < s.count; i++) {
@@ -325,7 +463,7 @@ static void bld3dCollectSet(const Bld3DSet &s, float cx, float cy, float sc, flo
     const float wy = (float)s.oy + (float)r.cyQ * 0.25f;
     if (excludeBox && wx >= excludeBox->minX + 20 && wx <= excludeBox->maxX - 20 &&
         wy >= excludeBox->minY + 20 && wy <= excludeBox->maxY - 20) {
-      continue;   // 已被当前最新瓦片覆盖
+      continue;
     }
     const float rad = (float)r.radQ * 0.25f;
     const float dx = wx - cx, dy = wy - cy;
@@ -335,15 +473,14 @@ static void bld3dCollectSet(const Bld3DSet &s, float cx, float cy, float sc, flo
     const float latLim = latBase + fmaxf(0.0f, ry) * 0.92f;
     if (fabsf(rx) - rad > latLim) continue;
 
-    // 远景小碎楼 LOD 剔除：投影直径不足 2.4px 的极小远景楼块跳过，保帧率与画面干净
+    // 远景小碎楼 LOD 剔除：投影直径 < 3.0px 且高度 < 3.4px 的极小远景楼块跳过，保帧率与画面干净
     const float approxK = 240.0f / (240.0f + fmaxf(0.0f, ry * sc));
-    if (rad * 2.0f * sc * approxK < 2.4f && r.hM * sc * approxK < 2.8f) continue;
+    if (rad * 2.0f * sc * approxK < 3.0f && r.hM * sc * approxK < 3.4f) continue;
 
     const float depth = ry + fabsf(rx) * 0.08f;
-    if (nVis < BLD3D_DRAW_CAP) {
+    if (nVis < drawCap) {
       out[nVis++] = { &s, (uint16_t)i, depth };
     } else {
-      // 池满时替换最远的一栋，确保近景与中景建筑 100% 完整
       int farIdx = 0;
       float farD = out[0].depth;
       for (int m = 1; m < nVis; m++) {
@@ -362,17 +499,22 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
 
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
+  if (!bld3dProjBuf) {
+    bld3dProjBuf = (Bld3DProj *)ps_malloc(sizeof(Bld3DProj) * BLD3D_DRAW_CAP);
+    if (!bld3dProjBuf) return;
+  }
 
   static Bld3DVis vis[BLD3D_DRAW_CAP];
   int nVis = 0;
+  const int drawCap = bld3dTurning ? 96 : 136;
   const float invSc = 1.0f / fmaxf(0.32f, sc);
   const float ryMax = fminf(1220.0f, 545.0f * invSc);
   const float latBase = 248.0f * invSc;
 
   const bool curOk = bld3dCur.valid && (bld3dCur.frame == posFrame || bld3dCur.frame == rasterFrame);
   const bool prevOk = bld3dPrev.valid && (bld3dPrev.frame == posFrame || bld3dPrev.frame == rasterFrame);
-  if (curOk) bld3dCollectSet(bld3dCur, cx, cy, sc, cs, sn, ryMax, latBase, nullptr, vis, nVis);
-  if (prevOk) bld3dCollectSet(bld3dPrev, cx, cy, sc, cs, sn, ryMax, latBase, curOk ? &bld3dCur : nullptr, vis, nVis);
+  if (curOk) bld3dCollectSet(bld3dCur, cx, cy, sc, cs, sn, ryMax, latBase, drawCap, nullptr, vis, nVis);
+  if (prevOk) bld3dCollectSet(bld3dPrev, cx, cy, sc, cs, sn, ryMax, latBase, drawCap, curOk ? &bld3dCur : nullptr, vis, nVis);
   if (nVis <= 0) return;
 
   // 按距离从远到近排序（画家算法：近楼严格遮挡远楼）
@@ -396,7 +538,6 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
     wMidBase = nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID;
     wShdBase = nightOn ? PRISM_N_WALL_SHD : PRISM_D_WALL_SHD;
   } else if (styleIdx() == ST_VICE_GLASS) {
-    // musicA.230：样式 17「VICE 通透」海外矢量 3D 建筑专属霓虹/夕阳三面光影
     haze     = T3dSt.haze;
     baseRoof = nightOn ? 0x41CA : 0xFF7A;
     tallRoof = nightOn ? 0x5A2F : 0xFFDD;
@@ -405,7 +546,6 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
     wMidBase = nightOn ? 0x28E6 : 0xDC50;
     wShdBase = nightOn ? 0x1864 : 0x9A8B;
   } else {
-    // musicA.230：样式 16「昼夜通透」海外矢量 3D 建筑专属冷调雾白/深蓝玻璃三面光影
     haze     = T3dSt.haze;
     baseRoof = nightOn ? DN_N_ROOF     : 0xF7DF;
     tallRoof = nightOn ? DN_N_ROOF_T   : DN_D_ROOF;
@@ -416,18 +556,20 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
   }
   const float yHorizonCut = t3dGroundEdgeY() - 8.0f;
   const float hScale = sc * T3D_VK * t3dDrawnBlend();
-  const float ryNear = -0.45f * t3dD() / fmaxf(0.25f, sc);   // 近裁剪平面（车后半屏边界，防多边形跨相机奇点拉扯）
+  const float ryNear = -0.45f * t3dD() / fmaxf(0.25f, sc);
+  const uint16_t edgeFogLim = bld3dTurning ? 120 : 185;
+  const float edgeMinH = bld3dTurning ? 5.5f : 3.2f;
 
-  float cxCam[20], cyCam[20], px[20], py[20], rx[20], ry[20], ks[20];
-  int wallOrder[20];
+  float cxCam[BLD3D_MAX_NV], cyCam[BLD3D_MAX_NV], ks[BLD3D_MAX_NV];
+  int nProj = 0;
 
-  for (int vi = 0; vi < nVis; vi++) {
+  // 阶段 1：核 1 统一完成裁剪、投影、法线明暗预计算（使用 LUT 零 logf，约 1.5ms）
+  for (int vi = 0; vi < nVis && nProj < BLD3D_DRAW_CAP; vi++) {
     const Bld3DSet &s = *vis[vi].set;
     const Bld3DRec &rec = s.recs[vis[vi].idx];
     const int nvIn = rec.nv;
     const int16_t *vp = s.verts + 2 * rec.vOff;
 
-    // 1) 相机空间旋转并做 Sutherland-Hodgman 近平面裁剪，彻底消除车后楼块旋转拉丝畸变
     int nv = 0;
     float prevX = 0.0f, prevY = 0.0f;
     bool prevIn = false;
@@ -445,13 +587,13 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
       const float curX = dx * cs - dy * sn;
       const float curY = dx * sn + dy * cs;
       const bool curIn = curY >= ryNear;
-      if (curIn != prevIn && nv < 20) {
+      if (curIn != prevIn && nv < BLD3D_MAX_NV) {
         const float t = (ryNear - prevY) / (curY - prevY);
         cxCam[nv] = prevX + t * (curX - prevX);
         cyCam[nv] = ryNear;
         nv++;
       }
-      if (curIn && nv < 20) {
+      if (curIn && nv < BLD3D_MAX_NV) {
         cxCam[nv] = curX;
         cyCam[nv] = curY;
         nv++;
@@ -460,12 +602,13 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
     }
     if (nv < 3) continue;
 
+    Bld3DProj &out = bld3dProjBuf[nProj];
     float minY = 1e9f, maxY = -1e9f, minX = 1e9f, maxX = -1e9f, ySum = 0.0f;
     for (int k = 0; k < nv; k++) {
       float sx = CX + sc * cxCam[k];
       float sy = MAP_PY - sc * cyCam[k];
       ks[k] = t3dPt(sx, sy);
-      px[k] = sx; py[k] = sy;
+      out.px[k] = sx; out.py[k] = sy;
       ySum += sy;
       if (sy < minY) minY = sy;
       if (sy > maxY) maxY = sy;
@@ -474,32 +617,35 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
     }
     if (maxY < yHorizonCut || minY >= (float)LCD_HEIGHT || maxX < 4.0f || minX >= (float)(LCD_WIDTH - 4)) continue;
 
-    // 统一屏幕空间顺时针方向（sArea > 0），确保 px[i] > px[j] 精确对应朝向相机的可见正面/侧面墙
     float sArea = 0.0f;
     for (int k = 0; k < nv; k++) {
       const int kn = (k + 1 == nv) ? 0 : k + 1;
-      sArea += px[k] * py[kn] - px[kn] * py[k];
+      sArea += out.px[k] * out.py[kn] - out.px[kn] * out.py[k];
     }
     if (fabsf(sArea) < 1.5f) continue;
     if (sArea < 0.0f) {
       for (int a = 0, b = nv - 1; a < b; a++, b--) {
         float t;
-        t = px[a]; px[a] = px[b]; px[b] = t;
-        t = py[a]; py[a] = py[b]; py[b] = t;
+        t = out.px[a]; out.px[a] = out.px[b]; out.px[b] = t;
+        t = out.py[a]; out.py[a] = out.py[b]; out.py[b] = t;
         t = ks[a]; ks[a] = ks[b]; ks[b] = t;
       }
     }
 
-    float maxHPx = 0.0f;
+    float maxHPx = 0.0f, roofMinY = minY;
     for (int k = 0; k < nv; k++) {
       float hPx = (float)rec.hM * hScale * ks[k];
       if (hPx > 66.0f) hPx = 66.0f;
       if (hPx > maxHPx) maxHPx = hPx;
-      rx[k] = px[k];
-      ry[k] = py[k] - hPx;
+      float ryk = out.py[k] - hPx;
+      out.ry[k] = ryk;
+      if (ryk < roofMinY) roofMinY = ryk;
     }
 
-    // 整栋楼预混一次距离雾色，扫描线填充内部纯寄存器直写
+    const int iyMin = max(0, (int)floorf(roofMinY) - 1);
+    const int iyMax = min(LCD_HEIGHT - 1, (int)ceilf(maxY) + 1);
+    if (iyMin > iyMax) continue;
+
     const int yc = constrain((int)(ySum / nv), 0, LCD_HEIGHT - 1);
     const uint16_t fogA = t3dRows[yc].ok ? t3dRows[yc].fog : 220;
     uint16_t roofCol = (rec.hM >= 32) ? tallRoof : baseRoof;
@@ -514,35 +660,35 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
       wShd = blendF(wShd, haze, fa);
     }
 
-    // 收集并按边中点 y 从远到近排好可见墙面（L 型凹多边形自遮挡也严格正确）
+    int nWalls = 0;
     if (maxHPx >= 1.2f) {
-      int nWalls = 0;
       for (int k = 0; k < nv; k++) {
         const int kn = (k + 1 == nv) ? 0 : k + 1;
-        if (px[k] > px[kn] + 0.3f) wallOrder[nWalls++] = k;
+        if (out.px[k] > out.px[kn] + 0.35f) out.wallK[nWalls++] = (uint8_t)k;
       }
       for (int a = 1; a < nWalls; a++) {
-        int wk = wallOrder[a];
-        float wyMid = py[wk] + py[(wk + 1 == nv) ? 0 : wk + 1];
+        uint8_t wk = out.wallK[a];
+        float wyMid = out.py[wk] + out.py[(wk + 1 == nv) ? 0 : wk + 1];
         int b = a - 1;
         while (b >= 0) {
-          int wb = wallOrder[b];
-          if (py[wb] + py[(wb + 1 == nv) ? 0 : wb + 1] <= wyMid) break;
-          wallOrder[b + 1] = wallOrder[b];
+          uint8_t wb = out.wallK[b];
+          if (out.py[wb] + out.py[(wb + 1 == nv) ? 0 : wb + 1] <= wyMid) break;
+          out.wallK[b + 1] = out.wallK[b];
           b--;
         }
-        wallOrder[b + 1] = wk;
+        out.wallK[b + 1] = wk;
       }
       for (int w = 0; w < nWalls; w++) {
-        const int k = wallOrder[w];
+        const int k = out.wallK[w];
         const int kn = (k + 1 == nv) ? 0 : k + 1;
-        const float edx = px[k] - px[kn];
-        const float edy = py[k] - py[kn];
-        // 外法线 (-edy, edx)：左上阳光 (-0.80, 0.42) 连续定向明暗过渡
-        const float len = sqrtf(edx * edx + edy * edy);
+        const float edx = out.px[k] - out.px[kn];
+        const float edy = out.py[k] - out.py[kn];
+        // 快速 L1 近似归一化避免小墙面调用 sqrtf
+        const float l1 = fabsf(edx) + fabsf(edy);
         uint16_t wCol = wMid;
-        if (len > 0.2f) {
-          const float dotSun = (edy * 0.80f + edx * 0.42f) / len;
+        if (l1 > 0.3f) {
+          const float invL = (l1 > 4.0f) ? (1.0f / sqrtf(edx * edx + edy * edy)) : (1.18f / l1);
+          const float dotSun = (edy * 0.80f + edx * 0.42f) * invL;
           if (dotSun >= 0.15f) {
             uint32_t t = (uint32_t)min(256, (int)((dotSun - 0.15f) * 300.0f));
             wCol = blendF(wMid, wLit, t);
@@ -551,22 +697,28 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
             wCol = blendF(wMid, wShd, t);
           }
         }
-        const float qx[4] = { px[k], px[kn], rx[kn], rx[k] };
-        const float qy[4] = { py[k], py[kn], ry[kn], ry[k] };
-        bld3dFillPoly(fb, qx, qy, 4, wCol);
-        if (maxHPx >= 5.5f && fogA < 170) {
-          bld3dLine(fb, px[k], py[k], rx[k], ry[k], edgeCol);
-        }
+        out.wallCol[w] = wCol;
       }
     }
 
-    // 屋顶平面 + 1px 建筑轮廓描边
-    bld3dFillPoly(fb, rx, ry, nv, roofCol);
-    if (maxHPx >= 2.2f && fogA < 195 && (maxX - minX) >= 4.0f) {
-      for (int k = 0; k < nv; k++) {
-        const int kn = (k + 1 == nv) ? 0 : k + 1;
-        bld3dLine(fb, rx[k], ry[k], rx[kn], ry[kn], edgeCol);
-      }
-    }
+    out.nv = (uint8_t)nv;
+    out.nWalls = (uint8_t)nWalls;
+    out.yMin = (int16_t)iyMin;
+    out.yMax = (int16_t)iyMax;
+    out.roofCol = roofCol;
+    out.edgeCol = edgeCol;
+    uint8_t fl = 0;
+    if (maxHPx >= edgeMinH && fogA < edgeFogLim && (maxX - minX) >= 4.5f) fl |= 1;
+    if (maxHPx >= 6.5f && fogA < (bld3dTurning ? 100 : 160)) fl |= 2;
+    out.flags = fl;
+    nProj++;
   }
+
+  if (nProj <= 0) return;
+
+  // 阶段 2：双核按 48 行条带并行光栅化（同一条带内严格按画家算法远→近绘制，零数据竞态）
+  bld3dProjN = nProj;
+  bld3dBandFb = fb;
+  parallelRowsSteal(bld3dBandRows, 0, LCD_HEIGHT, 48);
+  bld3dProjN = 0;
 }

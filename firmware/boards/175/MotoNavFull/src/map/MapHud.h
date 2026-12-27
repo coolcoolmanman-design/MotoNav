@@ -52,20 +52,9 @@ void dimRect(int x, int y, int w, int h, int r, int keep) {
   }
 }
 
-// musicA.217 借鉴实拍：底部路名/转向区渐变压暗托底（昼夜都托白字，中性黑不随节日）。
-// 与玻璃样式 dnGlassBottomScrim 同曲线；非玻璃地图样式由 drawMapBadge 调用。
+// musicA.217/231：底部路名/转向区渐变压暗托底（直接复用 LUT + 圆内裁切 + SRAM 行缓冲，零 powf 重复开销）
 void drawBottomScrim() {
-  uint16_t *fb = gfx->getFramebuffer();
-  if (!fb) return;
-  const int y0 = 330, y1 = LCD_HEIGHT;
-  for (int y = y0; y < y1; y++) {
-    const int k = 255 - (int)(175.0f * powf((float)(y - y0) / (y1 - y0), 0.7f));
-    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-    for (int x = 0; x < LCD_WIDTH; x++) {
-      const uint16_t c = row[x];
-      row[x] = (uint16_t)(((((c >> 11) & 0x1F) * k) >> 8 << 11) | ((((c >> 5) & 0x3F) * k) >> 8 << 5) | (((c & 0x1F) * k) >> 8));
-    }
-  }
+  dnGlassBottomScrim();
 }
 
 // 车速（浮在顶部）+ 测速牌

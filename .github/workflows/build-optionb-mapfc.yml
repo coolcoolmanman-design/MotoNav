@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.230-EdgeFix-GlassBld3D)
+name: Build OptionB Dual-Mode Firmware (musicA.231-3D-FPS-Boost)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.230-EdgeFix-GlassBld3D)
+      - name: Compile MotoNavFull OptionB (musicA.231-3D-FPS-Boost)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,32 +49,32 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.230.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.230.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.231.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.231.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA230
+          name: optionb-firmware-musicA231
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Upload assets to musicA.230 draft release
+      - name: Upload assets to musicA.231 draft release
         if: github.ref == 'refs/heads/fix/review-20261223-firmware'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          if ! gh release view fw-dualmode-musicA.230 >/dev/null 2>&1; then
-            gh release create fw-dualmode-musicA.230 --target "$GITHUB_SHA" \
-              --title "MotoNav 双模圆屏固件 musicA.230 (Draft — 消除远景道路拉伸 + 海外昼夜通透3D建筑)" \
-              --notes "1) Tilt3DRaster/RasterRenderer 越界补边优先无缝拼接上一块瓦片（rasterBackBuf），仍越界时地色渐隐雾色、彻底禁止拉伸边界道路像素（消除远景道路拉条）；2) 样式 16 昼夜通透 & 样式 17 VICE 通透海外模式直接支持 B3D1 矢量 3D 棱柱建筑（专属雾白/深蓝玻璃与霓虹光影色表 + 严格透视逆变换 + 0.15s 无撕裂跟手旋转），国内高德 M04 保持不变。配 iOS 0.16.2.240。" \
+          if ! gh release view fw-dualmode-musicA.231 >/dev/null 2>&1; then
+            gh release create fw-dualmode-musicA.231 --target "$GITHUB_SHA" \
+              --title "MotoNav 双模圆屏固件 musicA.231 (Draft — 3D 地图双核提帧优化)" \
+              --notes "1) 无锁原子行块池（parallelRowsSteal）全线接入立体城市3D/昼夜通透/晨昏双景等样式，消除核 0 推屏期间核 1 空等气泡，零撕裂下双核满载；2) Bld3D 矢量建筑双核分带并行光栅化 + 垂直侧墙梯形直填 + 32 位双像素写 PSRAM + t3dExpandU 256 项 LUT 消灭 1500+ 次 logf + 转弯自适应 LOD；3) prismRows3D/rasterRows3D 接入内部 SRAM 行缓冲、纹素复用缓存与远景路缘剪枝，大幅减少 PSRAM 随机读；4) 底部/顶部渐暗遮罩 LUT + 圆内裁切 + SRAM 行缓冲，非 90° 小地图快速最近邻推屏 + 4× 字节序展开。配套 iOS 0.16.2.241+。" \
               --draft
           fi
-          gh release upload fw-dualmode-musicA.230 \
-            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.230.bin \
-            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.230.tar.gz \
+          gh release upload fw-dualmode-musicA.231 \
+            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.231.bin \
+            /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.231.tar.gz \
             --clobber
-          gh release edit fw-dualmode-musicA.230 --draft
+          gh release edit fw-dualmode-musicA.231 --draft

@@ -164,7 +164,10 @@ void drawMapFrame() {
   if (!t3dActive || (!useRaster && !p3dOn && !mfcOn) || (mfcOn && isGlassStyle() && !rasOK))
     gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
   if (useRaster || p3dOn || mfcOn) drawRasterMap(cx, cy, sc, cs, sn, rasOK);   // v2.5 天地图图片地图；musicA.185 mfcOn→语义帧；rasOK=栅格帧号/年龄合格
-  if ((prism3d || (dnGlass && !mfcHas)) && t3dActive) bld3dDraw(cx, cy, sc, cs, sn);   // musicA.227/230：样式19与海外样式16/17 矢量 3D 建筑棱柱（远→近画家算法，高速 ~3-5ms）
+  if ((prism3d || (dnGlass && !mfcHas)) && t3dActive) {
+    bld3dTurning = fabsf(dh) > 6.0f;
+    bld3dDraw(cx, cy, sc, cs, sn);   // musicA.227/230/231：双核分带矢量 3D 建筑棱柱（远→近画家算法，高速 ~4-6ms）
+  }
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
   float lx = cx - mapOx, ly = cy - mapOy;

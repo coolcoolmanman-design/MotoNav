@@ -496,7 +496,7 @@ bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   return true;
 }
 
-// 仿射采样：双核并行渲染（parallelRows），将 M04 绘制耗时从 53ms 降至 ~26ms，帧率提升至 ~14-15 fps。
+// 仿射采样：双核动态抢活渲染（parallelRowsSteal），推屏期间核 1 持续推进无空等。
 bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   if (!mfcPrepareCtx(fb, cx, cy, hasBg2D)) return false;
   if (isGlassStyle() && t3dActive) {
@@ -504,9 +504,9 @@ bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
     mfcCtx.span = t3dSpan();
     mfcCtx.py = t3dPy();
     mfcCtx.D = t3dD();
-    parallelRows(mfcRows3D, 0, LCD_HEIGHT);
+    parallelRowsSteal(mfcRows3D, 0, LCD_HEIGHT, 16);
   } else {
-    parallelRows(mfcRows, 0, LCD_HEIGHT);
+    parallelRowsSteal(mfcRows, 0, LCD_HEIGHT, 16);
   }
   return true;
 }

@@ -339,6 +339,17 @@ static inline uint16_t t3dBuildingAt(int y, int x, const T3dRow &r, bool &done) 
 //  ② 整行只遍历一次：圆外直接写 T3D_FILL，圆内写地图色，省掉 MapFrame 的第二次 466² fillScreen。
 //  ③ fog 取极值时跳过 blendF。
 // 两个核心各有自己的栈上缓存，不共享状态。
+static inline void t3dFillRow32(uint16_t *dst, int x0, int x1, uint16_t col) {
+  if (x0 >= x1) return;
+  if (x0 & 1) { dst[x0++] = col; if (x0 >= x1) return; }
+  uint32_t c32 = ((uint32_t)col << 16) | col;
+  uint32_t *p = (uint32_t *)(dst + x0);
+  int pairs = (x1 - x0) >> 1;
+  while (pairs >= 4) { p[0] = c32; p[1] = c32; p[2] = c32; p[3] = c32; p += 4; pairs -= 4; }
+  while (pairs--) *p++ = c32;
+  if ((x1 - x0) & 1) dst[x1 - 1] = col;
+}
+
 void __attribute__((optimize("O3"))) rasterRows3D(int y0, int y1, int step) {
   (void)step;
   const uint32_t t3dT0 = micros();                      // musicA.143：计时（y0 == 0 是主核心那一半）
@@ -346,17 +357,17 @@ void __attribute__((optimize("O3"))) rasterRows3D(int y0, int y1, int step) {
   const uint16_t *pal = RM.pal;
   const bool ext = T3dSt.ext;
   const bool dn = isGlassStyle();                 // musicA.150：样式16 铺满到 DN_MAP_R，越界补边
-  const float mapR = dn ? DN_MAP_R : 212.0f;
   const CircleRowBounds<LCD_WIDTH,LCD_HEIGHT> &rows = dn ? dnCircleRows : mapCircleRows;
   uint16_t bcol[(LCD_WIDTH >> 1) + 2];
   uint8_t  bdone[(LCD_WIDTH >> 1) + 2];
+  uint16_t lineBuf[LCD_WIDTH];                    // musicA.231：内部 SRAM 行缓冲，整行画完一次 burst 写 PSRAM
   for (int y = y0; y < y1; y += 2) {
     // 本组两行的圆内公共 x 范围 + 取样基准行（只用其中一行算楼块颜色）
     int xaLo = LCD_WIDTH, xbHi = -1, baseY = -1;
     for (int k = 0; k < 2; k++) {
       const int yy = y + k;
       if (yy < 0 || yy >= LCD_HEIGHT) continue;
-      if (fabsf(yy + 0.5f - CX) >= mapR) continue;
+      if (rows.left[yy] > rows.right[yy]) continue;
       if (baseY < 0) baseY = yy;
       if (rows.left[yy] < xaLo) xaLo = rows.left[yy];
       if (rows.right[yy] > xbHi) xbHi = rows.right[yy];
@@ -390,33 +401,43 @@ void __attribute__((optimize("O3"))) rasterRows3D(int y0, int y1, int step) {
       const int yy = y + k;
       if (yy < 0 || yy >= LCD_HEIGHT) continue;
       uint16_t *row = fb + yy * LCD_WIDTH;
-      if (fabsf(yy + 0.5f - CX) >= mapR) {                 // 圆外行：整行填背景（替代 fillScreen）
-        for (int x = 0; x < LCD_WIDTH; x++) row[x] = T3D_FILL;
+      const int xa = rows.left[yy], xb = rows.right[yy];
+      if (xa > xb) {                                       // 圆外行：32位成对填背景
+        t3dFillRow32(row, 0, LCD_WIDTH, T3D_FILL);
         continue;
       }
-      const int xa = rows.left[yy], xb = rows.right[yy];
-      for (int x = 0; x < xa; x++) row[x] = T3D_FILL;      // 圆外像素：背景，一次写完
-      for (int x = xb + 1; x < LCD_WIDTH; x++) row[x] = T3D_FILL;
+      t3dFillRow32(row, 0, xa, T3D_FILL);
+      t3dFillRow32(row, xb + 1, LCD_WIDTH, T3D_FILL);
       const T3dRow &r = t3dRows[yy];
-      if (!r.ok) { for (int x = xa; x <= xb; x++) row[x] = T3dSt.haze; continue; }
+      if (!r.ok) { t3dFillRow32(row, xa, xb + 1, T3dSt.haze); continue; }
       int32_t U = r.U0 + (xa - CX) * r.DU, V = r.V0 + (xa - CX) * r.DV;
+      const uint16_t rfog = r.fog;
+      int lastUi = INT32_MIN, lastVi = INT32_MIN;
+      uint16_t lastCol = 0;
       for (int x = xa; x <= xb; x++, U += r.DU, V += r.DV) {
-        const int ui = U >> 16, vi = V >> 16;
         uint16_t color;
-        bool done = false;
-        if (ext && bdone[x >> 1]) { color = bcol[x >> 1]; done = true; }
-        if (!done) {
-          const uint8_t idx = t3dIdx(ui, vi);
-          if (idx == 0xFF) {                                               // musicA.230：优先拼旧瓦片，仍越界则地色渐隐雾色，绝不拉伸边界道路
-            color = t3dOutColor(ui, vi, pal, T3dSt.haze);
+        if (ext && bdone[x >> 1]) {
+          color = bcol[x >> 1];
+        } else {
+          const int ui = U >> 16, vi = V >> 16;
+          if (!ext && ui == lastUi && vi == lastVi) {
+            color = lastCol;
+          } else {
+            const uint8_t idx = t3dIdx(ui, vi);
+            if (idx == 0xFF) {
+              color = t3dOutColor(ui, vi, pal, T3dSt.haze);
+            } else if (ext && t3dIsBld(idx)) {
+              color = T3dSt.glass2Tier ? T3dSt.wallShdL : ((T3D_QUALITY >= 2 && !t3dTall(ui, vi)) ? T3dSt.wallL : T3dSt.wallT);
+            } else {
+              color = pal[idx];
+            }
+            if (!ext) { lastUi = ui; lastVi = vi; lastCol = color; }
           }
-          else if (ext && t3dIsBld(idx))                                   // 自己就是脚印：底座墙面（带微压暗接地感）
-            color = T3dSt.glass2Tier ? T3dSt.wallShdL : ((T3D_QUALITY >= 2 && !t3dTall(ui, vi)) ? T3dSt.wallL : T3dSt.wallT);
-          else color = pal[idx];
         }
-        if (r.fog) color = (r.fog >= 256) ? T3dSt.haze : blendF(color, T3dSt.haze, r.fog);
-        row[x] = color;
+        if (rfog >= 6) color = (rfog >= 256) ? T3dSt.haze : blendF(color, T3dSt.haze, rfog);
+        lineBuf[x] = color;
       }
+      memcpy(row + xa, lineBuf + xa, (size_t)(xb - xa + 1) * 2);
     }
   }
   { const uint32_t dt = micros() - t3dT0; if (y0 == 0) t3dTMain = dt; else t3dTHelp = dt; }
@@ -437,64 +458,83 @@ void __attribute__((optimize("O3"))) prismRows3D(int y0, int y1, int step) {
   const uint16_t haze = T3dSt.haze;
   const uint16_t skyTop = T3dSt.skyTop;
   const uint16_t roadCas = pal[8];
-  const bool dynCasing = !rasterCarriesBuildings && !rasHasPal;   // 2D 基础包（0..3）即时补 1px 路缘线，白路高对比清晰
-  const bool bevelRoads = (RM.sc >= 0.65f) && !rasHasPal;
+  const bool wantCasing = !rasterCarriesBuildings && !rasHasPal;
+  const bool wantBevel = (RM.sc >= 0.72f) && !rasHasPal;
+  uint16_t lineBuf[LCD_WIDTH];   // musicA.231：内部 SRAM 行缓冲，零 PSRAM 单像素写停顿
   for (int y = y0; y < y1; y++) {
     uint16_t *row = fb + y * LCD_WIDTH;
-    if (fabsf(y + 0.5f - CX) >= DN_MAP_R) {
-      for (int x = 0; x < LCD_WIDTH; x++) row[x] = T3D_FILL;
+    const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
+    if (xa > xb) {
+      t3dFillRow32(row, 0, LCD_WIDTH, T3D_FILL);
       continue;
     }
-    const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
-    for (int x = 0; x < xa; x++) row[x] = T3D_FILL;
-    for (int x = xb + 1; x < LCD_WIDTH; x++) row[x] = T3D_FILL;
+    t3dFillRow32(row, 0, xa, T3D_FILL);
+    t3dFillRow32(row, xb + 1, LCD_WIDTH, T3D_FILL);
     const T3dRow &r = t3dRows[y];
     if (!r.ok) {
       int tSky = (104 - y) * 256 / 90;
       if (tSky < 0) tSky = 0; else if (tSky > 256) tSky = 256;
       const uint16_t skyCol = (tSky == 0) ? haze : ((tSky >= 256) ? skyTop : blendF(haze, skyTop, (uint32_t)tSky));
-      for (int x = xa; x <= xb; x++) row[x] = skyCol;
+      t3dFillRow32(row, xa, xb + 1, skyCol);
       continue;
     }
     int32_t U = r.U0 + (xa - CX) * r.DU, V = r.V0 + (xa - CX) * r.DV;
     const uint16_t rfog = r.fog;
+    // musicA.231：远景行（y < 220）已被透视与雾化压缩，关闭逐像素邻域路缘/斜边查表砍掉 ~65% PSRAM 随机读
+    const bool nearDetail = (y >= 220) && (rfog < 40);
+    const bool dynCasing = nearDetail && wantCasing;
+    const bool bevelRoads = nearDetail && wantBevel;
+    int lastUi = INT32_MIN, lastVi = INT32_MIN;
+    uint16_t lastCol = 0;
+    uint8_t lastIdx = 0;
+    bool lastCased = false;
     for (int x = xa; x <= xb; x++, U += r.DU, V += r.DV) {
       const int ui = U >> 16, vi = V >> 16;
-      const uint8_t idx = t3dIdx(ui, vi);
       uint16_t color;
-      if (idx == 0xFF) {
-        color = t3dOutColor(ui, vi, pal, haze);
+      uint8_t idx;
+      bool cased;
+      if (ui == lastUi && vi == lastVi) {
+        color = lastCol;
+        idx = lastIdx;
+        cased = lastCased;
       } else {
-        color = pal[idx];
-        bool cased = false;
-        if (dynCasing && idx == 0) {
-          if (t3dIdx(ui + 1, vi) == 1 || t3dIdx(ui - 1, vi) == 1 ||
-              t3dIdx(ui, vi + 1) == 1 || t3dIdx(ui, vi - 1) == 1) {
-            color = roadCas;
-            cased = true;
+        idx = t3dIdx(ui, vi);
+        cased = false;
+        if (idx == 0xFF) {
+          color = t3dOutColor(ui, vi, pal, haze);
+        } else {
+          color = pal[idx];
+          if (dynCasing && idx == 0) {
+            // 2 邻域方向路缘线（右/下 1px），相比 4 邻域减少 50% PSRAM 查表且保留清晰道路边界
+            if (t3dIdx(ui + 1, vi) == 1 || t3dIdx(ui, vi + 1) == 1) {
+              color = roadCas;
+              cased = true;
+            }
           }
         }
-        if (!cased && bevelRoads) {
-          const int fu = (U >> 8) & 255, fv = (V >> 8) & 255;
-          const int sx = (fu >= 128) ? 1 : -1;
-          const int sy = (fv >= 128) ? 1 : -1;
-          const int dxq = (fu >= 128) ? (255 - fu) : fu;
-          const int dyq = (fv >= 128) ? (255 - fv) : fv;
-          const int qsum = dxq + dyq;
-          if (qsum < 156) {
-            const uint8_t cH = t3dIdx(ui + sx, vi);
-            if (cH != idx && cH < 16) {
-              const uint8_t cV = t3dIdx(ui, vi + sy);
-              if (cV == cH) {
-                color = (qsum < 112) ? pal[cH] : prismHalf(color, pal[cH]);
-              }
+        lastUi = ui; lastVi = vi; lastCol = color; lastIdx = idx; lastCased = cased;
+      }
+      if (bevelRoads && !cased && idx != 0xFF) {
+        const int fu = (U >> 8) & 255, fv = (V >> 8) & 255;
+        const int sx = (fu >= 128) ? 1 : -1;
+        const int sy = (fv >= 128) ? 1 : -1;
+        const int dxq = (fu >= 128) ? (255 - fu) : fu;
+        const int dyq = (fv >= 128) ? (255 - fv) : fv;
+        const int qsum = dxq + dyq;
+        if (qsum < 156) {
+          const uint8_t cH = t3dIdx(ui + sx, vi);
+          if (cH != idx && cH < 16) {
+            const uint8_t cV = t3dIdx(ui, vi + sy);
+            if (cV == cH) {
+              color = (qsum < 112) ? pal[cH] : prismHalf(color, pal[cH]);
             }
           }
         }
       }
       if (rfog >= 6) color = (rfog >= 256) ? haze : blendF(color, haze, rfog);
-      row[x] = color;
+      lineBuf[x] = color;
     }
+    memcpy(row + xa, lineBuf + xa, (size_t)(xb - xa + 1) * 2);
   }
   { const uint32_t dt = micros() - t0; if (y0 == 0) t3dTMain = dt; else t3dTHelp = dt; }
 }

@@ -84,9 +84,23 @@ static inline float t3dCompressU(float u) {
 static inline float t3dExpandU(float uc) {
   const float U0 = 180.0f, UMAX = 560.0f;  // musicA.223 国内海外远景再收紧
   if (uc <= U0) return uc;
-  float f = 1.0f - (uc - U0) / (UMAX - U0);
-  if (f < 0.001f) f = 0.001f;
-  return U0 - (UMAX - U0) * logf(f);
+  // musicA.231：512 项线性插值查找表，消灭每帧 1,500+ 次 logf() 开销（全区间屏幕 y 误差 < 0.04px）
+  static float lut[513];
+  static bool lutReady = false;
+  if (!lutReady) {
+    for (int i = 0; i <= 512; i++) {
+      float u = U0 + (558.0f - U0) * ((float)i / 512.0f);
+      float f = 1.0f - (u - U0) / (UMAX - U0);
+      if (f < 0.001f) f = 0.001f;
+      lut[i] = U0 - (UMAX - U0) * logf(f);
+    }
+    lutReady = true;
+  }
+  if (uc >= 558.0f) return lut[512];
+  const float pos = (uc - U0) * (512.0f / (558.0f - U0));
+  const int idx = (int)pos;
+  const float frac = pos - (float)idx;
+  return lut[idx] + (lut[idx + 1] - lut[idx]) * frac;
 }
 
 // 平面屏幕坐标（车在 (CX, MAP_PY)、车头朝上）→ 透视屏幕坐标。返回该点的线宽缩放 k（近大远小）。

@@ -366,30 +366,30 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
     mfcCtx.span = t3dSpan();
     mfcCtx.py = t3dPy();
     mfcCtx.D = t3dD();
-    parallelRows(mfcRows3DFused, 0, LCD_HEIGHT);
+    parallelRowsSteal(mfcRows3DFused, 0, LCD_HEIGHT, 16);
   } else if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
     // musicA.195：样式18 晨昏双景前台有可用 M04 3D 语义帧时已双核画完
   } else if (themeIdx == ST_MAPFC) {
     // 样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片；栅格须 rasOK（帧号/年龄合格），
     // 不合格宁可留 MapFrame 已填的底色，也不画上一趟导航的旧瓦片。
-    if (rasOK && rasterValid) parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
+    if (rasOK && rasterValid) parallelRowsSteal(rasterRows, (int)(CX - 213), (int)(CX + 213), 16);
   } else if (p3dModeOn()) {                            // musicA.168：原生 3D 底图开着，只画 P3D（无帧时铺底色）
     p3dDrawScreen(RM.fb);
-  } else if (t3dActive && isPrismStyle()) {            // musicA.226：样式19「立体城市3D」双核实心三档楼块棱柱 + 可缩放视角
+  } else if (t3dActive && isPrismStyle()) {            // musicA.226/231：样式19「立体城市3D」动态抢活双核地面 + SRAM行缓冲
     t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
-    parallelRowsAt(prismRows3D, 0, LCD_HEIGHT, t3dMid);
-  } else if (t3dActive) {                              // musicA.195：样式16/17 退后台自动落回这里，100% 保留原有 3D 斜俯视效果！
+    parallelRowsSteal(prismRows3D, 0, LCD_HEIGHT, 16);
+  } else if (t3dActive) {                              // musicA.195/231：样式15/16/17 动态抢活双核 3D 地面
     t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
-    // musicA.138：3D 行渲染现在自己写圆外背景（替代 fillScreen），必须覆盖整屏所有行。
-    parallelRowsAt(rasterRows3D, 0, LCD_HEIGHT, t3dMid);   // musicA.143：按开销 + 实测用时分核
+    // musicA.138：3D 行渲染现在自己写圆外背景（替代 fillScreen），必须覆盖整屏所有行；bandH=16 为偶数保证两行成组对齐。
+    parallelRowsSteal(rasterRows3D, 0, LCD_HEIGHT, 16);
   } else if (isViceLikeStyle() && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);
     // 按方形像素的面积覆盖率过渡，斜边的支撑范围自然扩展到约 1.414 像素。
     RM.viceGain = (int32_t)(sc * rasMpp * (65536.0f / (127.0f * 1.5f)));
     RM.viceRotation = (int)lroundf(atan2f(sn, cs) * (32.0f / PI));
-    parallelRows(rasterViceRows, (int)(CX - 213), (int)(CX + 213));
+    parallelRowsSteal(rasterViceRows, (int)(CX - 213), (int)(CX + 213), 16);
   } else {
-    parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
+    parallelRowsSteal(rasterRows, (int)(CX - 213), (int)(CX + 213), 16);
   }
   rasMsAcc += millis() - t0;
 }

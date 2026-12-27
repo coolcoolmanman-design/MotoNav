@@ -13,6 +13,7 @@ uint16_t *volatile flushSrc = nullptr;
 volatile uint32_t flushMsAcc = 0, flushCnt = 0;
 volatile bool flushEverOk = false;   // 永不清零：flushCnt 每 2 秒被统计清零，不能拿它判「快刷从未成功」
 volatile int flushBandY = 0, flushBandH = 0;      // musicA.143：>0 = 本帧按圆形分带只推 [Y, Y+H) 这些行；0 = 整屏（旧路径）
+volatile bool flushMapFast = false;               // musicA.231：小地图帧启用固定圆带推屏 + 非90°快速最近邻旋转推屏
 static bool bandPrevOk = false;                   // musicA.143：fbBuf[fbCur^1] 的内容 == 屏幕上现在显示的内容（只有连续的地图帧才成立）
 static uint8_t bandCnt = 0;
 
@@ -112,7 +113,7 @@ bool fastFlushInit() {
 // v7.7 RGB565 拆成 0x0GGRRBB 形式（绿、红、蓝之间留空），一次乘法就能三个颜色一起按权重混合
 static inline uint32_t rgbSpread(uint16_t c) { return ((uint32_t)c | ((uint32_t)c << 16)) & 0x07E0F81Fu; }
 
-void __attribute__((optimize("O3"))) fastPush(const uint16_t *fb) {
+void __attribute__((optimize("O3"))) fastPush(const uint16_t *fb, bool mapFast = false) {
   if (!fb) return;
   if (!fastDev || !fastBuf[0] || !fastBuf[1]) {   // 快刷未装好/部分失败：降级屏幕库同步推
     panel->draw16bitRGBBitmap(0, 0, fb, LCD_WIDTH, LCD_HEIGHT);
@@ -159,20 +160,26 @@ void __attribute__((optimize("O3"))) fastPush(const uint16_t *fb) {
         }
         uint16_t v = 0;
         if (px >= xs && px <= xe) {
-          // v7.7 双线性插值：取周围 4 个点按距离混合（以前只取最近的一个点，斜着转时字的笔画粗细不均、发糊）
-          int32_t bx = fx - 32768, by = fy - 32768;          // 去掉“四舍五入”的 0.5，换成小数部分当权重
-          int sx = bx >> 16, sy = by >> 16;
-          if ((unsigned)sx < (unsigned)(W - 1) && (unsigned)sy < (unsigned)(W - 1)) {
-            const uint16_t *r0 = fb + sy * W + sx, *r1 = r0 + W;
-            uint32_t ax = (bx >> 11) & 31, ay = (by >> 11) & 31;   // 0~31 的权重
-            uint32_t a = rgbSpread(r0[0]), b = rgbSpread(r0[1]), c = rgbSpread(r1[0]), d = rgbSpread(r1[1]);
-            uint32_t top = ((a * (32 - ax) + b * ax) >> 5) & 0x07E0F81Fu;
-            uint32_t bot = ((c * (32 - ax) + d * ax) >> 5) & 0x07E0F81Fu;
-            uint32_t m = ((top * (32 - ay) + bot * ay) >> 5) & 0x07E0F81Fu;
-            v = (uint16_t)(m | (m >> 16));
-          } else {
-            int nx = fx >> 16, ny = fy >> 16;                 // 画布最边上一圈：还按最近的点取
+          if (mapFast) {
+            // musicA.231：任意角小地图高速刷新用定点最近邻（推屏 ~55ms → ~18ms，省 4 点 PSRAM 随机读）
+            int nx = fx >> 16, ny = fy >> 16;
             if ((unsigned)nx < (unsigned)W && (unsigned)ny < (unsigned)W) v = fb[ny * W + nx];
+          } else {
+            // v7.7 双线性插值：待机/静态文字页保持抗锯齿清晰
+            int32_t bx = fx - 32768, by = fy - 32768;
+            int sx = bx >> 16, sy = by >> 16;
+            if ((unsigned)sx < (unsigned)(W - 1) && (unsigned)sy < (unsigned)(W - 1)) {
+              const uint16_t *r0 = fb + sy * W + sx, *r1 = r0 + W;
+              uint32_t ax = (bx >> 11) & 31, ay = (by >> 11) & 31;
+              uint32_t a = rgbSpread(r0[0]), b = rgbSpread(r0[1]), c = rgbSpread(r1[0]), d = rgbSpread(r1[1]);
+              uint32_t top = ((a * (32 - ax) + b * ax) >> 5) & 0x07E0F81Fu;
+              uint32_t bot = ((c * (32 - ax) + d * ax) >> 5) & 0x07E0F81Fu;
+              uint32_t m = ((top * (32 - ay) + bot * ay) >> 5) & 0x07E0F81Fu;
+              v = (uint16_t)(m | (m >> 16));
+            } else {
+              int nx = fx >> 16, ny = fy >> 16;
+              if ((unsigned)nx < (unsigned)W && (unsigned)ny < (unsigned)W) v = fb[ny * W + nx];
+            }
           }
         }
         d16[i] = (uint16_t)((v >> 8) | (v << 8));
@@ -276,10 +283,18 @@ bool fastPushRectSrc(const uint16_t *src, int x, int y, int w, int h) {   // mus
       inflight--;
     }
     uint32_t *dst = (uint32_t *)fastBuf[bi];
-    for (int r = 0; r < rows; r++) {               // 逐行拷贝并交换高低字节（屏幕要高字节在前）
+    for (int r = 0; r < rows; r++) {               // 逐行拷贝并交换高低字节（4× 展开加速）
       const uint32_t *s = (const uint32_t *)(src + (y + done + r) * LCD_WIDTH + x);
       uint32_t *d = dst + r * halfW;
-      for (int i = 0; i < halfW; i++) {
+      int i = 0;
+      for (; i + 3 < halfW; i += 4) {
+        uint32_t v0 = s[i], v1 = s[i + 1], v2 = s[i + 2], v3 = s[i + 3];
+        d[i]     = ((v0 & 0x00FF00FFu) << 8) | ((v0 >> 8) & 0x00FF00FFu);
+        d[i + 1] = ((v1 & 0x00FF00FFu) << 8) | ((v1 >> 8) & 0x00FF00FFu);
+        d[i + 2] = ((v2 & 0x00FF00FFu) << 8) | ((v2 >> 8) & 0x00FF00FFu);
+        d[i + 3] = ((v3 & 0x00FF00FFu) << 8) | ((v3 >> 8) & 0x00FF00FFu);
+      }
+      for (; i < halfW; i++) {
         uint32_t v = s[i];
         d[i] = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
       }
@@ -341,10 +356,11 @@ void flushTask(void *arg) {
     crumb(100);
     uint32_t t0 = millis();
     const int bandH = flushBandH, bandY = flushBandY;
-    flushBandH = 0; flushBandY = 0;               // musicA.148：带用完即清，绝不允许粘到下一帧
+    const bool mapFast = flushMapFast;
+    flushBandH = 0; flushBandY = 0; flushMapFast = false;  // musicA.148/231：用完即清，绝不粘到下一帧
     if (flushSrc) {
-      if (fastDev && bandH > 0) { if (!fastPushCircleBands(flushSrc, bandY, bandY + bandH)) fastPush(flushSrc); }   // musicA.143：圆内 + 只推变化的行
-      else if (fastDev) fastPush(flushSrc);
+      if (fastDev && bandH > 0) { if (!fastPushCircleBands(flushSrc, bandY, bandY + bandH)) fastPush(flushSrc, mapFast); }
+      else if (fastDev) fastPush(flushSrc, mapFast);
       else panel->draw16bitRGBBitmap(0, 0, flushSrc, LCD_WIDTH, LCD_HEIGHT);
       flushEverOk = true;
     }
@@ -375,6 +391,7 @@ void flushAsync() {
   flushWait();                                    // 等上一帧推完
   flushSrc = fbBuf[fbCur];
   flushBandY = 0; flushBandH = 0;                 // 默认整屏（旧路径）
+  flushMapFast = frameIsMap;                      // musicA.231：地图帧启用固定圆带 + 非90°快速最近邻推屏
   bool doPush = true;
 #if BAND_PUSH
   // musicA.143：整屏推送是显示链路的上限（≈12fps）。
