@@ -67,9 +67,12 @@ jobs:
         run: |
           TAG="fw-dualmode-musicA.235"
           TITLE="MotoNav 双模圆屏固件 musicA.235 (Draft — 海外样式16防M04残留抢底图 + 高清2m/px卫星图适配)"
-          NOTES="## MotoNav 双模圆屏固件 musicA.235 (Draft)
-- 基于 \`musicA.234\`（完整保留骑行第3页顶部转向导航栏与全指标联通）。
-- 新增 \`#mfc,2\` 强制清空 M04 缓存指令，彻底防止国内残留 M04 帧在海外样式 16/17 昼夜通透下抢占或遮挡 2D+B3D1 底图。
-- 适配 iOS \`0.16.2.248\` 高清 2.0m/px 卫星图（800×800），放宽城区缩放上限至 \`0.72\` 呈现更清晰道路与建筑细节。"
+          cat > /tmp/fw_notes.md <<'EOF'
+          ## MotoNav 双模圆屏固件 musicA.235 (Draft)
+          - 基于 `musicA.234`（完整保留骑行第3页顶部转向导航栏与全指标联通）。
+          - 新增 `#mfc,2` 强制清空 M04 缓存指令，彻底防止国内残留 M04 帧在海外样式 16/17 昼夜通透下抢占或遮挡 2D+B3D1 底图。
+          - 适配 iOS `0.16.2.248` 高清 2.0m/px 卫星图（800×800），放宽城区缩放上限至 `0.72` 呈现更清晰道路与建筑细节。
+          EOF
+          sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true
-          gh release create "$TAG" /tmp/optb_dist/* --draft --title "$TITLE" --notes "$NOTES"
+          gh release create "$TAG" /tmp/optb_dist/* --draft --title "$TITLE" --notes-file /tmp/fw_notes.md
