@@ -729,7 +729,7 @@ struct ConnectPuckSceneView: UIViewRepresentable {
                 UIColor(red: 0.71, green: 0.80, blue: 0.92, alpha: 0.35).setStroke(); badge.lineWidth = 4; badge.stroke()
                 cg.setStrokeColor(UIColor.white.cgColor); cg.setLineWidth(14); cg.setLineCap(.round); cg.setLineJoin(.round)
                 cg.move(to: CGPoint(x: 536, y: 216)); cg.addLine(to: CGPoint(x: 536, y: 172))
-                cg.addQuadCurve(to: CGPoint(x: 520, y: 156), controlPoint: CGPoint(x: 536, y: 156))
+                cg.addQuadCurve(to: CGPoint(x: 520, y: 156), control: CGPoint(x: 536, y: 156))
                 cg.addLine(to: CGPoint(x: 480, y: 156)); cg.strokePath()
                 cg.move(to: CGPoint(x: 500, y: 134)); cg.addLine(to: CGPoint(x: 474, y: 156)); cg.addLine(to: CGPoint(x: 500, y: 178)); cg.strokePath()
 
