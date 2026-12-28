@@ -265,55 +265,55 @@ struct ContentView: View {
     // bottomPad：系统 TabView 用较小留白（安全区已含底栏）；旧自定义悬浮条仍要 128
     // forcedTab：Path A 每个系统 Tab 根传入固定页码；旧壳传 nil 则跟 `page`
     // trackTabMinimize：Path A 主 ScrollView 驱动触底/上滑展开四键
-    private func pages(wide: Bool, coverCompact: Bool = false, bottomPad: CGFloat = 128, forcedTab: Int? = nil, trackTabMinimize: Bool = false) -> some View {
+    private func pages(wide: Bool, coverCompact: Bool = false, bottomPad: CGFloat = 128, forcedTab: Int? = nil, trackTabMinimize: Bool = false) -> AnyView {
         let tab = forcedTab ?? page
-        return ScrollView {
+        return AnyView(ScrollView {
             Group {
                 if tab == 0 && wide {
                     // Duo / 宽屏：左规划/地图 · 右连接摘要 + 收藏（去掉「行程」「全部收藏」chip）
-                    HStack(alignment: .top, spacing: 16) {
+                    AnyView(HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 16) {
                             homeRegionPicker
                             homeTopCard(coverCompact: false)
-                            cruiseCard
+                            AnyView(cruiseCard)
                         }
                         VStack(alignment: .leading, spacing: 16) {
-                            statusCard
-                            favoritesCard
+                            AnyView(statusCard)
+                            AnyView(favoritesCard)
                         }
-                    }
+                    })
                 } else if tab == 1 {
                     // 同一入口：wideSplit 只改内部，避免 Path A 五 Tab 首帧 wide 翻转时换根视图闪退
-                    TripsOverviewView(wideSplit: wide)
+                    AnyView(TripsOverviewView(wideSplit: wide))
                 } else if tab == 2 {
-                    FitnessTabView(wide: wide) {
+                    AnyView(FitnessTabView(wide: wide) {
                         if !independent.running { independent.arrived = false }
                         webMotorForFitness = true
                         independentMode = .bicycle
                         showWebMotor = true
-                    }
+                    })
                 } else if tab == 3 {
-                    deviceTabContent(wide: wide)
+                    AnyView(deviceTabContent(wide: wide))
                 } else {
-                    VStack(alignment: .leading, spacing: 16) {
+                    AnyView(VStack(alignment: .leading, spacing: 16) {
                         if tab == 0 {
                             // 0.16.2.116 / FO-275：合并顶卡（brand+圆屏Tab设备+搜索，无「去哪儿」）→ 巡航第二卡
                             homeRegionPicker
                             homeTopCard(coverCompact: coverCompact)
-                            cruiseCard
+                            AnyView(cruiseCard)
                             if !coverCompact {
-                                favoritesCard
+                                AnyView(favoritesCard)
                             }
                         } else {
-                            settingsTabContent(coverCompact: coverCompact)
+                            AnyView(settingsTabContent(coverCompact: coverCompact))
                         }
-                    }
+                    })
                 }
             }.padding(.horizontal, 16).padding(.top, 16).padding(.bottom, bottomPad)
         }
         .modifier(PathATabMinimizeScrollMirror(enabled: trackTabMinimize, preferMinimize: $tabMinimizeOnScrollDown))
         .frame(maxWidth: wide ? 1080 : .infinity)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity))
     }
 
     /// 圆屏 Tab：窄屏单列；宽屏左 b7+TPMS / 右设置入口（同一函数，避免 wide 翻转换根）
@@ -757,12 +757,11 @@ struct ContentView: View {
     }
 
     /// 首页顶卡：国内/海外统一 0.16.2.247 视觉体系
-    @ViewBuilder
-    private func homeTopCard(coverCompact: Bool = false) -> some View {
+    private func homeTopCard(coverCompact: Bool = false) -> AnyView {
         if settings.overseasNav {
-            overseasHomeCard(coverCompact: coverCompact)
+            return AnyView(overseasHomeCard(coverCompact: coverCompact))
         } else {
-            mergedHomeCard(coverCompact: coverCompact)
+            return AnyView(mergedHomeCard(coverCompact: coverCompact))
         }
     }
 
