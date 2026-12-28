@@ -4,10 +4,17 @@
 #include <string.h>
 void resetNavState() {
   cancelPendingRaster();
+  // 审核 #7：断连/导航结束清 M04 与栅格有效标志，防重连后画上一趟导航的旧地图；
+  // 路口图同理清掉，防下一趟导航开头闪出上个路口的图。
+  mfcCur.have = false; mfcOld.have = false; mfcBg = false;
+  rasterValid = false; rasterBackValid = false; rasterViceValid = false;
+  bld3dClear();
+  crossOn = false; crossPrevOn = false;
   trafficLightFrame.clear();trafficLightLab.clear();
   if (idlePowerOffNavigationActive(true, inNav, cruiseOn, navDir == "A"))
     idlePowerOffReset(&idlePowerOffTimer, millis());
   inNav = false;
+  mapZoomGesture = false; mapZoomManual = false; mapZoomAutoFlash = false; mapZoomHudUntil = 0;
   // ui.5：方向 / 距离 / 行程信息一起清。原来只清 inNav，任何一次 navDirty 重绘
   // 都会把上一趟的 "A,0"（剩余 0）重新画回导航页。navDir 清空后新导航首帧
   // 不再触发 progReset()，这里补一次，避免进度条延续上一趟。
@@ -36,12 +43,18 @@ int hexVal(char c) {
 
 // 处理文字类消息
 void handleText(const String &m) {
+  if (m.startsWith("#CYC,")) { cycHandleCycCmd(m); return; }        // musicA.232 自行车健身码表遥测
+  if (m.startsWith("#HLT,")) { cycHandleHltCmd(m); return; }        // musicA.232 Watch 心率/热量/功率
+  if (m.startsWith("#CYC_PG,")) { cycHandlePageCmd(m); return; }    // musicA.232 远程切换圆屏骑行页
   if (m == "#mfc,0") {
-    // musicA.199：iOS 切后台主动通知，立即退出前台 M04 3D，瞬切后台 2D/3D 兜底底图
-    mfcCur.have = false; mfcOld.have = false;
+    // musicA.221：iOS 切后台不再清帧——保留缓存 M04 继续画建筑（年龄放宽 600s、驶出帧范围停用，
+    // 见 mfcUsableAt），帧外由后台 2D 底图接续；断连/导航结束 resetNavState 仍清帧防串趟。
+    mfcBg = true;
     navDirty = true;
     return;
   }
+  if (m == "#mfc,1") { mfcBg = false; navDirty = true; return; }   // musicA.221：回前台（新帧到达也会自动清 bg）
+  if (m == "#mfc,2") { mfcCur.have = false; mfcOld.have = false; mfcBg = false; navDirty = true; return; }   // musicA.235：强制清空 M04（海外样式 16/17 改走 2D+B3D1，防止残留国内 M04 帧遮挡/抢占底图）
   if(m.startsWith("#TLA,")) {
     const int previous=trafficLightFrame.key;
     const bool accepted=trafficLightFrame.receive(m.c_str(),millis());
@@ -54,11 +67,15 @@ void handleText(const String &m) {
     return;
   }
   if (m.startsWith("#TL,") || m.startsWith("#TLS,")) {
+#if FPS_SERIAL_DIAGNOSTICS
     Serial.printf("TL WIRE at=%lu %s\n",millis(),m.c_str());
+#endif
     bool accepted=trafficLightLab.receive(m.c_str(), millis());
+#if FPS_SERIAL_DIAGNOSTICS
     Serial.printf("TL JUNCTION RX accepted=%d source=%d count=%u left=%d straight=%d right=%d other=%d\n",
       accepted,trafficLightLab.source,trafficLightLab.count(millis()),trafficLightLab.phases[0].valid(millis()),
       trafficLightLab.phases[1].valid(millis()),trafficLightLab.phases[2].valid(millis()),trafficLightLab.phases[3].valid(millis()));
+#endif
     return;
   }
   if (m.startsWith("#LY,")) {
@@ -521,6 +538,13 @@ void handleText(const String &m) {
         musicStyle = (uint8_t)id;
         musicChromeReady = false;
         musicDirty = true;
+        // 审核 #11：切样式（进/出封面流）统一取消手势/吸附/自动前进，
+        // 防吸附在新样式上继续画、收尾误发切歌命令。
+        cfSnap = false; cfGesture = false; cfAdvanceAuto = false;
+        cfPendingReady = false;
+        cfPendingSlotOk[0] = cfPendingSlotOk[1] = cfPendingSlotOk[2] = false;
+        cfPhase = 0.0f; cfShift = 0; cfSwallowTap = false;
+        if (musicStyle != 7) { releaseCoverQueueExtras(); cfReleaseResident(); }   // 离开封面流释放 slot 0/2 + 常驻缓冲
         Serial.printf("[MS] style=%d\n", id);
       }
     }
@@ -618,7 +642,7 @@ void handleText(const String &m) {
   // musicA.86：C 勿强行 WAIT_READY——断链后清屏应回 no-link / idle。
   if (m == "C") {
     stopArriveFx(); progReset(); resetNavState();
-    if (!saverActive) drawWaiting(shownConn ? WAIT_READY : WAIT_NOLINK);
+    if (!saverActive && !cycActive()) drawWaiting(shownConn ? WAIT_READY : WAIT_NOLINK);
     return;
   }
 
@@ -742,10 +766,14 @@ void handleText(const String &m) {
       if (t != themeIdx && m.indexOf(',',3)>=0) {
         cancelPendingRaster();
         rasterValid=false; rasterBackValid=false; mapValid=false;
+        bld3dClear();
         for(int kind : {1,3}) {
           Bulk &b=bulks[kind];b.id=-1;b.total=0;b.got=0;b.done=false;
           memset(b.mask,0,sizeof(b.mask));
         }
+      }
+      if (t != themeIdx) {
+        mapZoomGesture = false; mapZoomManual = false; mapZoomAutoFlash = false; mapZoomHudUntil = 0;
       }
       themeIdx = t; navDirty = true;
     }   // v7.8.11 0~11
@@ -846,6 +874,14 @@ void handleText(const String &m) {
   if (m == "#o") { ghostN = 0; navDirty = true; return; }   // v4.4 不显示原路线
   if (m == "#WXRESET") { wxHave = false; wxExtra = false; wxDetail = 0; wxDirty = true; return; }
   if (m.startsWith("#WX,")) { parseWeatherExtra(m); return; }
+  if (m.startsWith("#ATMO,")) {                        // musicA.214 氛围：#ATMO,<粒子>,<密度0-100>,<挂件>
+    int p = 0, d = 50, h = 0, mk = 0;
+    sscanf(m.c_str(), "#ATMO,%d,%d,%d,%d", &p, &d, &h, &mk);
+    atmoApply((uint8_t)p, (uint8_t)d, (uint8_t)h, true, (uint8_t)mk);
+    pendingVehAck = "ATMO," + String(atmoParticle) + "," + String(atmoDensity) + "," + String(atmoHang);
+    navDirty = true;
+    return;
+  }
   if (m.startsWith("#W,")) { parseWeather(m); return; }   // v5.3 天气
   if (m.startsWith("#i,")) {                             // v5.1 来电："#i,1,号码" / "#i,0"
     bool on = m.charAt(3) == '1';

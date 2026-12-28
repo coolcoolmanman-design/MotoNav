@@ -1,7 +1,7 @@
 #pragma once
 // 地图帧组合及帧率统计。由 MotoNav.ino 按依赖顺序包含，仅编译一次。
 // v5.8 分步计时（微秒累计，每 2 秒发一次）
-#define PROF_N 11
+#define PROF_N 12   // musicA.214：段 11 = 氛围层耗时（Q 包末字段）
 uint32_t profAcc[PROF_N];
 uint32_t profT = 0;
 static inline void profMark(int i) { uint32_t n = micros(); profAcc[i] += n - profT; profT = n; crumb((uint32_t)i); }   // musicA.143：同时记重启面包屑
@@ -32,8 +32,10 @@ void drawMapFrame() {
   float vdt = lastViewAt ? (t - lastViewAt) / 1000.0f : 0.05f;
   lastViewAt = t;
   if (vdt > 0.25f) vdt = 0.25f;
-  float hstep = dh * (1.0f - expf(-vdt / 0.22f));       // v6.7 0.35 → 0.22 秒：追得更紧
-  float hmax = fminf(70.0f * vdt, 3.5f);                // v6.0 每帧最多转 3.5°（防撕裂）
+  const bool fastRot = isPrismStyle() || isGlassStyle();
+  const float hTau = fastRot ? 0.15f : 0.22f;
+  float hstep = dh * (1.0f - expf(-vdt / hTau));        // musicA.229/230：推屏已消除撕裂，样式 16/17/19 均启用 0.15s 快速平滑转弯（90° 约 0.8s）
+  float hmax = fastRot ? fminf(150.0f * vdt, 14.0f) : fminf(70.0f * vdt, 3.5f);
   if (hstep > hmax) hstep = hmax;
   if (hstep < -hmax) hstep = -hmax;
   viewHdg += hstep;
@@ -44,19 +46,20 @@ void drawMapFrame() {
   // musicA.150：样式16 只要手上有瓦片就一直铺（ sticky 不再要求「整视口在瓦片内」）——
   // 车驶出瓦片后由 rasterRows3D 把边界色向外延伸并渐隐，而不是整块地图消失（.149 实机「瓦片一会儿就没了」）。
   const bool dnGlass = isGlassStyle();
-  // musicA.151：样式16 不再要求瓦片帧号 == 定位帧号（天地图底图帧号与手机定位帧号本就不同源，
-  // 一帧对不上就整块切走 → 「瓦片时不时消失」）。只要在 6h sticky 窗内就一直铺。
-  bool rasFrameOK = !dragon && rasterValid && (dnGlass || rasterFrame == posFrame);
+  const bool prism3d = isPrismStyle();
+  const bool sticky3d = dnGlass || prism3d;
+  // musicA.151/226：样式16/19 不再要求瓦片帧号 == 定位帧号，只要在 6h sticky 窗内就一直铺。
+  bool rasFrameOK = !dragon && rasterValid && (sticky3d || rasterFrame == posFrame);
   bool rasStickyOK = !dragon && rasterValid && !rasFrameOK &&
-                     (dnGlass ? (millis() - rasterAt < 21600000UL) : rasterCoversView(cx, cy, scGuess));
+                     (sticky3d ? (millis() - rasterAt < 21600000UL) : rasterCoversView(cx, cy, scGuess));
   bool rasOK = rasFrameOK || rasStickyOK;
-  // musicA.151：样式16 不透底图（vecOK 只影响矢量路网；样式16 不发路网，残留 mapValid 会误切）
-  bool useRaster = rasOK && (dnGlass || !vecOK || rasterAt >= vectorAt);   // v2.5 两种都有时用最新收到的
+  // musicA.151/226：样式16/19 不透矢量底图
+  bool useRaster = rasOK && (sticky3d || !vecOK || rasterAt >= vectorAt);   // v2.5 两种都有时用最新收到的
   {                                                     // musicA.134 3D 鸟瞰：带网格/特效的风格仍是平面，不开透视
     const int st3 = styleIdx();
-    // style 15 自动开；也接受 "#3D,1"（其它可用透视的风格）
+    // style 15/19 自动开；也接受 "#3D,1"（其它可用透视的风格）
     // musicA.147c：样式16「昼夜通透」必须是透视视角（参考图/视频都是斜俯视，楼块有厚度），不能再走 90° 正俯视
-    const bool want3d = t3dOn || themeIdx == ST_VECTOR_3D_BIRDSEYE || isGlassStyle();
+    const bool want3d = t3dOn || themeIdx == ST_VECTOR_3D_BIRDSEYE || isGlassStyle() || prism3d;
     t3dActive = want3d && st3 != ST_DRAGON && st3 != ST_MINIMAL && st3 != ST_BLUEPRINT &&
                 st3 != ST_RADAR && st3 != ST_COMPASS && st3 != ST_PIXEL;
     if (t3dActive) t3dSyncBg();
@@ -71,8 +74,9 @@ void drawMapFrame() {
   if (themeIdx == ST_MAPFC) t3dActive = false;
   // 路线/幽灵仍要求 frame 对齐，避免串进上一次导航的线。
   const bool routeOK = !cruiseOn && routeN > 1 && routeFrame == posFrame;
-  // 图片地图每像素 2 米，放太大会显得粗糙，所以最大放大倍数小一些
-  float speedS = constrain(0.85f - posKmh * 0.006f, 0.38f, useRaster ? 0.6f : 0.85f);
+  // 图片地图每像素 2 米，放太大会显得粗糙；musicA.235 高清 2m/px 卫星图放宽上限至 0.72f 呈现更清晰细节
+  const float rasMaxS = (rasHasPal && rasMpp > 0.01f && rasMpp <= 2.1f) ? 0.72f : 0.6f;
+  float speedS = constrain(0.85f - posKmh * 0.006f, 0.38f, useRaster ? rasMaxS : 0.85f);
   // musicA.80 Option A · 微远推：导航/巡航会话 + 开关开 + 低速延时进入；
   // viewScale 在近端(停车跟车) ↔ 微远端之间 3–20s 呼吸；起步立刻交回车速公式；等待态藏网格。
   static bool rlWait = false;
@@ -105,7 +109,7 @@ void drawMapFrame() {
   // musicA.139 等红灯平视化：样式15/3D 鸟瞰下，停稳 5 秒把倾斜系数平滑降到 0.02（≈平面），
   // 同时放大 1.25x 看清路口；起步（>4km/h）立即平滑恢复到全 3D。植被/楼块/路线共用 t3dBlend。
   static unsigned long birdStillSince = 0;
-  const bool birdFlatAvail = t3dActive && inNav;        // 只在导航中的 3D 鸟瞰才平视化（断连/待机不触发）
+  const bool birdFlatAvail = t3dActive && inNav && !prism3d; // 样式19 停车/巡航恒保持立体 3D，不压平
   const bool birdStill = birdFlatAvail && posKmh >= 0 && posKmh < 2.0f;
   if (!birdStill) birdStillSince = 0;
   else if (!birdStillSince) birdStillSince = t;
@@ -126,27 +130,45 @@ void drawMapFrame() {
   }
   // 等待态用稍慢平滑（~2.0s）减轻眩晕；退出交回车速公式仍用 1.2s
   float zoomTau = rlWait ? 2.0f : 1.2f;
+  if (prism3d) {
+    if (mapZoomManual) {
+      targetS = PRISM_ZOOM_REF_PX / constrain(mapZoomRangeM, PRISM_ZOOM_MIN_M, PRISM_ZOOM_MAX_M);
+      zoomTau = mapZoomGesture ? 0.08f : 0.22f;         // 单指拖动缩放即时跟手，松手平滑定格
+    } else {
+      const float autoRangeM = constrain(450.0f + posKmh * 4.2f, 350.0f, 950.0f);
+      targetS = PRISM_ZOOM_REF_PX / autoRangeM;
+      if (mapZoomAutoFlash && mapZoomHudUntil && (long)(t - mapZoomHudUntil) < 0) zoomTau = 0.25f;
+    }
+  }
   viewScale += (targetS - viewScale) * (1.0f - expf(-vdt / zoomTau));
   if (p3dOn) {                                          // musicA.168：P3D 帧与 3D 几何（缩放、倾斜）绑定，生效时锁住
     if (p3dHasFrame()) viewScale = p3dSc;
     t3dBlend = 1.0f;
   }
-  if (mfcHas) {                                         // musicA.196：样式16/17 鸟瞰视角对齐 0.90 px/m（视野与后台一致且楼块清晰）；样式18 原生 1:1
-    viewScale = isGlassStyle() ? 0.90f : (1.0f / 0.65f);
+  if (mfcHas) {                                         // musicA.221：样式16/17 鸟瞰 0.90→0.68 px/m（近景线性尺寸 -24%，与后台 2D speedS 上限 0.6 更接近、前后台切换跳变小；手机 1.1m/px+cf150 时帧顶约 y=195，其上由 2D 底图+雾接续）；样式18 原生 1:1
+    viewScale = isGlassStyle() ? ((mfcCur.h.tok == 2) ? 0.98f : 0.88f) : (1.0f / 0.65f);   // musicA.225 海外 mm901 sc0.88 帧只盖420/466屏宽、远景~210px 露2D蓝底；海外0.98盖满屏宽，国内0.88不变防回归
   }
   float sc = viewScale, hs = viewHdg * PI / 180, cs = cosf(hs), sn = sinf(hs);
   float viewR = (CX + (MAP_PY - CX) + 30) / sc;
   if (t3dActive) viewR *= 1.9f;                         // musicA.134 透视能看到更远，路线/路网剔除半径放大
 
-  float wk = (mfcHas && !isGlassStyle()) ? 1.15f : (sc / 0.6f);
+  float wk = prism3d ? constrain(0.65f + 0.45f * (sc / 0.75f), 0.75f, 1.55f)
+                     : ((mfcHas && !isGlassStyle()) ? 1.15f : (sc / 0.6f));
   profT = micros();
   // 先铺主题陆地，避免瓦片外/未写像素残留纯黑弧（平切上方发黑）。
   // musicA.138：3D 鸟瞰且有位图时，背景由 rasterRows3D 在逐行遍历里一次写完（同为 T3D_FILL），
   // 跳过这次整屏填充，省掉第二遍 466² 写入；没有位图时仍按原路径铺底。
   // musicA.163：P3D（高德原生 3D 底图）可用时，即使没有普通瓦片也要走底图绘制
 
-  if (!t3dActive || (!useRaster && !p3dOn && !mfcOn)) gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
-  if (useRaster || p3dOn || mfcOn) drawRasterMap(cx, cy, sc, cs, sn);   // v2.5 天地图图片地图；musicA.185 mfcOn→语义帧
+  // 样式16/17 有 M04 但无合格栅格（rasOK=false）时融合路径不跑，M04 只写圆内行段，
+  // 必须先整屏填底色，否则圆外四角残留上一帧。
+  if (!t3dActive || (!useRaster && !p3dOn && !mfcOn) || (mfcOn && isGlassStyle() && !rasOK))
+    gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
+  if (useRaster || p3dOn || mfcOn) drawRasterMap(cx, cy, sc, cs, sn, rasOK);   // v2.5 天地图图片地图；musicA.185 mfcOn→语义帧；rasOK=栅格帧号/年龄合格
+  if ((prism3d || (dnGlass && !mfcHas)) && t3dActive) {
+    bld3dTurning = fabsf(dh) > 6.0f;
+    bld3dDraw(cx, cy, sc, cs, sn);   // musicA.227/230/231：双核分带矢量 3D 建筑棱柱（远→近画家算法，高速 ~4-6ms）
+  }
   profMark(0);
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
   float lx = cx - mapOx, ly = cy - mapOy;
@@ -245,20 +267,25 @@ void drawMapFrame() {
   // musicA.208：全样式（含样式16 昼夜通透 / 样式17 GTA通透）均开启地图电子眼与海外 OSM 交通图标
   if (!dragon) drawMapCams(cx, cy, sc, cs, sn);
   if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
-  if (isGlassStyle()) dnGlassPlayer(CX, MAP_CAR_Y);
-  else drawPlayer(CX, MAP_CAR_Y);
+  if (!atmoDrawMarker(CX, MAP_CAR_Y)) {   // musicA.214 节日车标优先（同级尺寸）
+    if (isGlassStyle()) dnGlassPlayer(CX, MAP_CAR_Y);
+    else drawPlayer(CX, MAP_CAR_Y);
+  }
   profMark(3);
   {
     int st = styleIdx();                                // v6.1 纸地图、蓝图、掌机像素不压暗边缘
-    // musicA.150：样式16 也不压暗——参考图地图一直画到表圈，没有这一圈固定的暗环
-    if (st != 0 && st != ST_MINIMAL && st != ST_DRAGON && st != ST_PAPER && st != ST_BLUEPRINT && st != ST_PIXEL && !isGlassStyle()) drawVignette(178, 211, 150);   // v2.9 雷达边缘渐暗
+    // musicA.150/226：样式16/19 也不压暗——参考图/视频地图一直画到表圈，没有这一圈固定的暗环
+    if (st != 0 && st != ST_MINIMAL && st != ST_DRAGON && st != ST_PAPER && st != ST_BLUEPRINT && st != ST_PIXEL && !isGlassStyle() && !prism3d) drawVignette(178, 211, 150);   // v2.9 雷达边缘渐暗
   }
   profMark(4);
   if (styleIdx() == ST_COMPASS) drawCompassRose(viewHdg);   // v6.1 罗盘刻度
+  else if (prism3d) drawPrismCompass(viewHdg);              // musicA.226：样式19 左侧圆指南针
   else if (!dragon && !dnGlass) drawNorth(viewHdg);                   // v2.9 北向标记（样式16 改画左下指南针徽，见 HUD）
   // musicA.208：全样式（含样式16/17）均绘制电子眼/OSM 类型图标（清爽模式除外）
   if (!dragon && !cleanOn) drawCamIcons(cx, cy, sc, cs, sn);       // v3.8 电子眼图标（v4.9 清爽模式不画）
   profMark(5);
+  atmoDrawMapLayer();                                 // musicA.214 氛围层：地图之上、HUD 之下
+  profMark(11);
   unsigned long tMapDone = millis();                   // v2.6 统计：画地图用时
   mapMsAcc += tMapDone - t;
 
@@ -270,7 +297,10 @@ void drawMapFrame() {
   // musicA.147b：样式16「昼夜通透」的 HUD 全部由 drawDayNightGlassHud() 画，
   // 旧的外圈行程环 / 车速 / 车道 / 底部大箭头 / 电量必须整体屏蔽，否则两套叠在一起
   // （这是 .145/.146 实机「元素重叠」的根因）。红线外的告警信息 drawNavHints 仍保留。
-  if (!dnGlass) {
+  // musicA.234：骑行第 ③ 页（骑行小地图）由 drawCycMapCapsule() 独占顶部转向栏与底部骑行胶囊，
+  // 屏蔽旧摩托导航顶部车速牌、车道、底部转向牌、电量和通透底遮罩，彻底消除遮挡与遗漏
+  const bool cycMapMode = cycActive() && cycPage == 2;
+  if (!dnGlass && !cycMapMode) {
     {                                                   // v5.9 外圈一次画完
       bool isNear = navDist <= STAGE_NEAR_M;
       // v7.4 平时外圈是行程环；出现转弯倒计时就换成倒计时环（盖掉行程环）
@@ -287,9 +317,11 @@ void drawMapFrame() {
   }
   hasCam = saveCam; tripOn = saveTrip;
   drawNavHints(300);                                    // v5.0 重新规划中 / 更快路线 / GPS 信号弱
-  if (!dnGlass) drawBattery(CX - 16, 18, true);           // v6.8 电量（车速上方）；v7.2 带黑底
-  if (dnGlass) { dnGlassTopScrim(); dnGlassBottomScrim(); }   // musicA.147c 顶部渐变遮罩（压在路口浮窗之下）；musicA.150 加底部渐变
+  if (!dnGlass && !cycMapMode) drawBattery(CX - 16, 18, true);           // v6.8 电量（车速上方）；v7.2 带黑底
+  if (dnGlass && !cycMapMode) { dnGlassTopScrim(); dnGlassBottomScrim(); }   // musicA.147c 顶部渐变遮罩（压在路口浮窗之下）；musicA.150 加底部渐变
   if (crossReady()) drawCrossOverlay();                   // musicA.28 路口图浮窗压在最上层
+  if (prism3d && mapZoomHudUntil && (long)(millis() - mapZoomHudUntil) < 0) drawPrismZoomPill();
+  drawCycMapCapsule();                                    // musicA.234 骑行小地图顶部转向栏 + 底部数据胶囊
   profMark(10);
   // v2.9 小地图里不画顶部的蓝牙小圆点（会和 N 标记重叠；能收到地图就说明连着）
   needFlush = true;
@@ -321,7 +353,7 @@ void updateStats() {
     Serial.printf("FPSSTAT %s %s %d\n",pendingStat.c_str(),q.c_str(),screenDeg);
     if (hudTFrames > 0) {
       // 段序：时间 / 大距离 / 单位 / 箭头 / 车速 / 右徽 / 底胶囊+路名 / 指南针+车道 / 双环
-      Serial.printf("RAST v=%d age=%lums ins=%u rej=%u blank=%u mapV=%d psram=%u\n",
+      Serial.printf("RAST v=%d age=%lus ins=%u rej=%u blank=%u mapV=%d psram=%u\n",
                     rasterValid ? 1 : 0,
                     (unsigned long)(rasterValid ? (millis() - rasterAt) / 1000 : 0),
                     (unsigned)rasInstallCnt, (unsigned)rasRejectCnt, (unsigned)rasBlankCnt,

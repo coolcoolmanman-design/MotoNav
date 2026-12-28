@@ -33,9 +33,57 @@ bool mapModeActive() {
   float sc = viewScale > 0.05f ? viewScale : 0.55f;
   // sticky 仅限仍盖住视口的栅格；矢量错帧不 sticky，避免奶油底+平切轮廓。
   if (rasterValid && rasterCoversView(posX, posY, sc)) return true;
-  // musicA.150：样式16 有瓦片就进地图页（越界由底图渲染补边渐隐），不再因为驶出瓦片掉回大箭头页
-  if (isGlassStyle() && rasterValid && millis() - rasterAt < 21600000UL) return true;
+  // musicA.150/226：样式16/19 有瓦片就进地图页（越界由底图渲染补边渐隐），不再因为驶出瓦片掉回大箭头页
+  if ((isGlassStyle() || isPrismStyle()) && rasterValid && millis() - rasterAt < 21600000UL) return true;
   return false;
+}
+
+// musicA.226：样式19「立体城市3D」导航页单指上下滑动缩放（250m–1100m，双击回自动车速缩放）
+bool mapTouchZoomEligible(int rawX0, int rawY0) {
+  if (page != 0 || !inNav || !isPrismStyle() || !mapModeActive()) return false;
+  if (sliding || dragging || nbSliding || powerMenuOn || callOn || pairOn || fxOn) return false;
+  float sx = (float)rawX0 - CX, sy = (float)rawY0 - CX;
+  touchVectorToCanvas(sx, sy);
+  const int cx0 = (int)lroundf(CX + sx), cy0 = (int)lroundf(CX + sy);
+  // 中央地图区归缩放；上下边缘 64px 仍保留给 G 值 / 胎压上下切页
+  return cy0 >= 64 && cy0 <= (LCD_HEIGHT - 64) && abs(cx0 - CX) <= 180;
+}
+
+void mapTouchZoomMove(int canvasDy, unsigned long now) {
+  if (!mapZoomGesture) {
+    mapZoomGesture = true;
+    const float curM = mapZoomManual ? mapZoomRangeM : (PRISM_ZOOM_REF_PX / fmaxf(0.30f, viewScale));
+    mapZoomStartM = constrain(curM, PRISM_ZOOM_MIN_M, PRISM_ZOOM_MAX_M);
+    mapZoomManual = true;
+    mapZoomAutoFlash = false;
+  }
+  // 向下拉远（视野米数增大 → 1100m），向上推近（视野米数缩小 → 250m）
+  mapZoomRangeM = constrain(mapZoomStartM + (float)canvasDy * 3.0f, PRISM_ZOOM_MIN_M, PRISM_ZOOM_MAX_M);
+  mapZoomHudUntil = now + 1400UL;
+  navDirty = true;
+}
+
+void mapTouchZoomEnd(unsigned long now) {
+  mapZoomGesture = false;
+  mapZoomHudUntil = now + 1200UL;
+  navDirty = true;
+}
+
+void mapTouchZoomAbort() {
+  mapZoomGesture = false;
+}
+
+void mapTouchZoomTap(int rawX0, int rawY0, unsigned long now) {
+  if (!mapTouchZoomEligible(rawX0, rawY0)) return;
+  if (mapZoomLastTapAt && (now - mapZoomLastTapAt) <= 400UL) {
+    mapZoomManual = false;
+    mapZoomAutoFlash = true;
+    mapZoomHudUntil = now + 1400UL;
+    mapZoomLastTapAt = 0;
+    navDirty = true;
+  } else {
+    mapZoomLastTapAt = now;
+  }
 }
 
 // ---- 画图工具 ----
@@ -265,43 +313,60 @@ void dnGlassPlayer(float x, float y) {
 }
 
 // musicA.150 样式16：底部渐变遮罩（参考稿路名/底部胶囊下方的地面压到近黑）
-void dnGlassBottomScrim() {
+// musicA.217 借鉴实拍：托底提前到 y330 并改 0.7 次幂曲线，路名（中心 y364）整行落在压暗区，
+// 昼间浅底白字同样可读；底部峰值压暗 175（保留 80），中性黑不随节日换色。
+void __attribute__((optimize("O3"))) dnGlassBottomScrim() {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
-  const int y0 = 366, y1 = LCD_HEIGHT;
+  const int y0 = 330, y1 = LCD_HEIGHT;
+  static uint8_t botK[LCD_HEIGHT - 330];
+  static bool botInit = false;
+  if (!botInit) {
+    for (int y = y0; y < y1; y++) botK[y - y0] = (uint8_t)(255 - (int)(175.0f * powf((float)(y - y0) / (y1 - y0), 0.7f)));
+    botInit = true;
+  }
+  uint16_t buf[LCD_WIDTH];
   for (int y = y0; y < y1; y++) {
-    const int k = 255 - (150 * (y - y0) / (y1 - y0));   // musicA.151 减轻: 225->150
-    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-    for (int x = 0; x < LCD_WIDTH; x++) {
-      const uint16_t c = row[x];
-      row[x] = (uint16_t)(((((c >> 11) & 0x1F) * k) >> 8 << 11) | ((((c >> 5) & 0x3F) * k) >> 8 << 5) | (((c & 0x1F) * k) >> 8));
+    const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
+    if (xa > xb) continue;
+    const int k = botK[y - y0];
+    const int len = xb - xa + 1;
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH + xa;
+    memcpy(buf, row, (size_t)len * 2);
+    for (int i = 0; i < len; i++) {
+      const uint16_t c = buf[i];
+      buf[i] = (uint16_t)(((((c >> 11) & 0x1F) * k) >> 8 << 11) | ((((c >> 5) & 0x3F) * k) >> 8 << 5) | (((c & 0x1F) * k) >> 8));
     }
+    memcpy(row, buf, (size_t)len * 2);
   }
 }
 
 // ---- musicA.147c 样式16：顶部「深色渐变遮罩」（参考图文案里写的「深色渐变顶遮罩」）----
 // 上方最浓、向下一路淡出，HUD 文字压在上面才不会和亮色路网打起来。
-// 白天用深青蓝、夜间用近黑；按 4 行一条带算一次 alpha，省 3/4 的取色开销。
-void dnGlassTopScrim() {
+// musicA.231：仅处理圆内有效区间 [xa..xb] + SRAM 行缓冲，节省 ~55% PSRAM 读写。
+void __attribute__((optimize("O3"))) dnGlassTopScrim() {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
-  const bool night = nightOn; (void)night;
-  // musicA.150 按参考稿重调：顶部近黑（≈95%），向下拉长到 y≈172 才完全透明，曲线用 0.6 次幂（比线性更「压得住」上半截）
-  const int yEnd = 132;   // musicA.152 150->132：阴影区域再收，贴参考稿
-  const int peak = 158;   // musicA.152 185->158                             // 顶部最大不透明度（0..255）
+  const int yEnd = 132;
+  const int peak = 158;
   static uint8_t dnScrimA[yEnd];
   static bool dnScrimInit = false;
   if (!dnScrimInit) {
-    // musicA.152：指数 0.6→0.78，近顶端更柔和、末端不突然断掉
     for (int y = 0; y < yEnd; y++) dnScrimA[y] = (uint8_t)fminf(255.0f, peak * powf((float)(yEnd - y) / yEnd, 0.78f) + 0.5f);
     dnScrimInit = true;
   }
+  uint16_t buf[LCD_WIDTH];
   for (int y = 0; y < yEnd; y++) {
-    const int k = 255 - dnScrimA[y];                  // 剩余亮度（移位乘法，比 blend565 的三次除法快）
-    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-    for (int x = 0; x < LCD_WIDTH; x++) {
-      const uint16_t c = row[x];
-      row[x] = (uint16_t)(((((c >> 11) & 0x1F) * k) >> 8 << 11) | ((((c >> 5) & 0x3F) * k) >> 8 << 5) | (((c & 0x1F) * k) >> 8));
+    const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
+    if (xa > xb) continue;
+    const int k = 255 - dnScrimA[y];
+    const int len = xb - xa + 1;
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH + xa;
+    memcpy(buf, row, (size_t)len * 2);
+    for (int i = 0; i < len; i++) {
+      const uint16_t c = buf[i];
+      buf[i] = (uint16_t)(((((c >> 11) & 0x1F) * k) >> 8 << 11) | ((((c >> 5) & 0x3F) * k) >> 8 << 5) | (((c & 0x1F) * k) >> 8));
     }
+    memcpy(row, buf, (size_t)len * 2);
   }
 }

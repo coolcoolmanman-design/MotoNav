@@ -74,12 +74,16 @@ void blitCamIcon(int id, int cx, int cy) {
 // 画一个电子眼：测速且有限速值 = 红圈限速牌（数字是实时的）；其他 = 对应类型的图标
 void drawOneCam(int i, float x, float y) {
   if (mapCamTyp[i] == CAMI_SPEED && mapCamSpd[i] > 0) {
-    aaDisc(x, y, 15, C_BLACK);
+    aaDisc(x, y, 15, festActive() ? festPal().accent : C_BLACK);   // musicA.215 图标底板联动（限速红环白盘语义不动）
     aaDisc(x, y, 13.6f, C_SIGNRED);
     aaDisc(x, y, 10.2f, C_WHITE);
     String t = String(mapCamSpd[i]);
     printCentered(t, (int)x + (t.length() == 3 ? 0 : 1), (int)y - 3, 1, C_BLACK);
   } else {
+    if (festActive()) {   // musicA.215 节日图标底板
+      aaDisc(x, y, 17, festPal().accent);
+      aaDisc(x, y, 15.5f, festPal().plate);
+    }
     blitCamIcon(mapCamTyp[i], (int)lroundf(x), (int)lroundf(y));
   }
 }

@@ -28,6 +28,8 @@
 // BLE 连接态内部堆 largest 仅 18.4KB，WiFi SoftAP init 需要更大连续块（0x3001 失败根因）。
 // 解压速度略降（PSRAM 延迟），对偶发解压场景可接受。
 // 必须在 miniz.h 之后、BootAnimation.h 之前定义。
+// 分配失败不锁死：g 为空时每次调用都重试（PSRAM/内部 RAM 后来腾出空间即可恢复），
+// 调用方若把返回值缓存下来（如 mapfc_set_inflater），须在为空时后续再调本函数重试装入。
 inline tinfl_decompressor *motonavSharedInflater() {
   static tinfl_decompressor *g = nullptr;
   if (!g) {
@@ -330,7 +332,8 @@ int cfShift = 0;                       // 本地队列滚动一格，等手机�
 #define CF_BAND_Y 76
 #define CF_BAND_W 318
 #define CF_BAND_H 220
-uint16_t *cfBandBg = nullptr;          // PSRAM：干净背景带快照（拖动帧反复恢复）
+uint16_t *cfBandBg = nullptr;          // PSRAM：干净背景带快照（318×220×2≈139.9KB，拖动帧反复恢复）
+void cfReleaseResident();              // MusicThemes.h：离开封面流释放 cfBandBg/cfFallback/占位图（约 188KB）
 float cfPhase = 0.0f;                  // -1..1：卡组位移格数，0 = 当前居中
 float cfStartPhase = 0.0f;
 bool cfGesture = false;                // 手指正在拖卡组

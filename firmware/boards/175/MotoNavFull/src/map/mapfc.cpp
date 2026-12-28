@@ -73,11 +73,19 @@ static bool idx_ok(const mapfc_head_t *h, size_t off, const uint8_t *d, size_t n
 typedef void (*put_fn)(void *ctx, size_t off, const uint8_t *p, size_t n);
 
 #ifdef ESP_PLATFORM
+// musicA.210：共享 tinfl。原来每帧都 heap_caps_malloc(sizeof(tinfl_decompressor) ≈ 11 KB, PSRAM)，
+// PSRAM 余量掉到 11 KB 以下就必然失败（实测 [MFC] store fail 全是这里）。和 RasterDecoder 的
+// 栅格/封面/吧唧/背景/封面流一样改用 motonavSharedInflater()：主循环单线程、每次解压前 tinfl_init 重置。
+static tinfl_decompressor *extInflater = nullptr;
+void mapfc_set_inflater(void *p) { extInflater = (tinfl_decompressor *)p; }
+
 // tinfl：dst 不为 NULL 时直接解进 dst（不回绕）；否则输出进 32 KB 环形缓冲（不占整张图），每段交给 put（可以为 NULL，只校验）
 static bool inflate_run(const mapfc_head_t *h, uint8_t *dst, put_fn put, void *ctx)
 {
     const size_t need = mapfc_bytes(h);
-    tinfl_decompressor *r = (tinfl_decompressor *)heap_caps_malloc(sizeof *r, MALLOC_CAP_SPIRAM);
+    const bool ownInflater = (extInflater == nullptr);
+    tinfl_decompressor *r = extInflater;
+    if (!r) r = (tinfl_decompressor *)heap_caps_malloc(sizeof *r, MALLOC_CAP_SPIRAM);
     uint8_t *ring = dst ? NULL : (uint8_t *)heap_caps_malloc(TINFL_LZ_DICT_SIZE, MALLOC_CAP_SPIRAM);
     bool ok = false;
     do {
@@ -86,7 +94,13 @@ static bool inflate_run(const mapfc_head_t *h, uint8_t *dst, put_fn put, void *c
         const uint8_t *in = h->z;
         size_t in_left = h->zn, got = 0, pos = 0;
         bool bad = false;
+        // 无进展保护：畸形流让 tinfl 反复返回 HAS_MORE_OUTPUT/NEEDS_MORE_INPUT 且
+        // in_n==0 && out_n==0 时必须退出，否则主循环永久打转只能等看门狗。
+        // 迭代上限取 zn+need+1024：每轮有进展至少吃掉 1 字节输入或吐出 1 字节输出，
+        // 合法流的总进展不超过 zn+need，上限永不误伤；超限即坏包，丢弃保留当前帧。
+        size_t iter_left = h->zn + need + 1024;
         for (;;) {
+            if (!iter_left--) { bad = true; break; }
             size_t in_n = in_left, out_n;
             uint8_t *base = dst ? dst : ring, *next = dst ? dst + got : ring + pos;
             out_n = dst ? need - got : TINFL_LZ_DICT_SIZE - pos;
@@ -100,16 +114,19 @@ static bool inflate_run(const mapfc_head_t *h, uint8_t *dst, put_fn put, void *c
             got += out_n;
             pos = (pos + out_n) & (TINFL_LZ_DICT_SIZE - 1);
             if (st == TINFL_STATUS_DONE) break;
+            if (!in_n && !out_n) { bad = true; break; }   // 无进展：坏包丢弃
             if (st < 0 || (st == TINFL_STATUS_NEEDS_MORE_INPUT && !in_left)) { bad = true; break; }
             if (st == TINFL_STATUS_HAS_MORE_OUTPUT && dst && got == need) { bad = true; break; }
         }
         if (!bad) ok = got == need && in_left == 0;
     } while (0);
     heap_caps_free(ring);
-    heap_caps_free(r);
+    if (ownInflater) heap_caps_free(r);
     return ok;
 }
 #else
+// 主机（zlib）实现：没有共享 tinfl，接口留空
+void mapfc_set_inflater(void *p) { (void)p; }
 // zlib：dst 不为 NULL 时一次解进 dst；否则分段解进 32 KB 的临时缓冲，每段交给 put（可以为 NULL，只校验）
 static bool inflate_run(const mapfc_head_t *h, uint8_t *dst, put_fn put, void *ctx)
 {
@@ -127,11 +144,15 @@ static bool inflate_run(const mapfc_head_t *h, uint8_t *dst, put_fn put, void *c
     } else {
         static uint8_t tmp[32768];
         size_t got = 0;
+        size_t iter_left = h->zn + need + 1024;   // 与 tinfl 分支同一无进展/迭代上限
         for (;;) {
+            if (!iter_left--) break;
             s.next_out = tmp;
             s.avail_out = sizeof tmp;
+            uInt in_before = s.avail_in;
             int st = inflate(&s, Z_NO_FLUSH);
             size_t n = sizeof tmp - s.avail_out;
+            if (!n && s.avail_in == in_before && st != Z_STREAM_END) break;   // 无进展
             if (n > need - got || !idx_ok(h, got, tmp, n)) break;   // 比该有的多、下标越界
             if (put && n) put(ctx, got, tmp, n);
             got += n;
@@ -179,10 +200,13 @@ bool mapfc_store(mapfc_t *f, const mapfc_head_t *h, int64_t now_ms, void *(*allo
     size_t need = mapfc_bytes(h);
     f->have = false;
     if (need > f->cap) {
+        // 先申请成功再释放旧缓冲：申请失败时旧 px/cap 原样保留，下一帧还能用，
+        // 不因一次超尺寸帧把槽位打成空指针（PSRAM 紧张时尤其重要）。
+        uint8_t *np = (uint8_t *)alloc(need);
+        if (!np) return false;
         if (f->px) fr(f->px);
-        f->px = (uint8_t *)alloc(need);
-        f->cap = f->px ? need : 0;
-        if (!f->px) return false;
+        f->px = np;
+        f->cap = need;
     }
     if (mapfc_classy(h->fmt)) {
         // 手机已经按分块顺序排好：直接解进 px，不要环形缓冲
@@ -354,10 +378,12 @@ void mapfc_cls_pal(const uint32_t col[4], uint32_t route, uint32_t edge, uint32_
     out[MAPFC_C_GREEN] = col[2] & 0xFFFFFF;
     out[MAPFC_C_WATER] = col[3] & 0xFFFFFF;
     out[MAPFC_C_ROOF] = out[MAPFC_C_ROOF_SP] = roof;
-    out[MAPFC_C_SIDE_LIT] = mapfc_mix(g, side, 128);
-    out[MAPFC_C_SIDE_MID] = mapfc_mix(g, side, 192);
+    // musicA.212 A2：侧墙三阶以屋顶为锚（旧版以地面为锚，海外暖灰墙混完与地面同明度、墙面隐形；
+    // 夜版地面近黑还会把 lit 压得比 dark 还暗、层次倒置）。lit=mix(roof,side,45%)、mid=75%、edge=mix(ground,side,60%)。
+    out[MAPFC_C_SIDE_LIT] = mapfc_mix(roof, side, 115);
+    out[MAPFC_C_SIDE_MID] = mapfc_mix(roof, side, 192);
     out[MAPFC_C_SIDE_DARK] = side;
-    out[MAPFC_C_BLD_EDGE] = mapfc_mix(g, side, 96);
+    out[MAPFC_C_BLD_EDGE] = mapfc_mix(g, side, 154);
     out[MAPFC_C_ROUTE] = route & 0xFFFFFF;
     out[MAPFC_C_ROUTE_EDGE] = edge & 0xFFFFFF;
     out[MAPFC_C_PASSED] = passed & 0xFFFFFF;

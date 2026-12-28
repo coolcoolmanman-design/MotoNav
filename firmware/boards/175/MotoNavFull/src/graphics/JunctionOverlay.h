@@ -86,6 +86,100 @@ static void tlDrawDirArrow(int slot, int cx, int cy, uint16_t col) {
   }
 }
 
+// ---- musicA.217 借鉴实拍：临近路口读秒大徽接管顶部 ----
+// 条件：导航中 + 有有效读秒（红/绿/黄且秒数>0）+ 距转向 ≤150m（MAP_NEAR_M，与近路口放大同阈值；
+// 读秒包不带路口距离，navDist 是现有最近似）。预览（#TLP,1）直接进接管版式便于目视核对。
+// 语义色锁定：徽底红/绿/黄不随节日/氛围换色，大数字恒白。
+static bool tlSlotActive(int i, uint32_t now) {
+  const TrafficLightPhase &p = trafficLightLab.phases[i];
+  return p.valid(now) && (p.status == 1 || p.status == 4 || p.status == -1) && p.seconds(now) > 0;
+}
+static int tlPrimarySlot(uint32_t now) {
+  // 主徽优先当前转向对应的灯控方向（左转看左灯、右转看右灯、其余直行灯），无则取第一个有效方向
+  int want = (navDir == "L" || navDir == "SL" || navDir == "UL") ? 0
+           : (navDir == "R" || navDir == "SR" || navDir == "UR") ? 2 : 1;
+  if (tlSlotActive(want, now)) return want;
+  for (int i = 0; i < 4; ++i) if (tlSlotActive(i, now)) return i;
+  return -1;
+}
+bool tlTakeoverActive() {
+  const uint32_t now = millis();
+  if (trafficLightPreviewUntil && (int32_t)(trafficLightPreviewUntil - now) > 0) return inNav && !crossReady();
+  return inNav && !crossReady() && navDist > 0 && navDist <= MAP_NEAR_M && tlPrimarySlot(now) >= 0;
+}
+// 叠加层签名：接管/胶囊形态 + 各方向灯态/秒数。变化时整帧重绘再叠加，
+// 否则无胶囊底的大数字逐秒跳变会在旧帧上留残影（胶囊版同理一并干净）。
+static uint32_t tlSignature(uint32_t now) {
+  const bool preview = trafficLightPreviewUntil && (int32_t)(trafficLightPreviewUntil - now) > 0;
+  uint32_t sig = preview ? 0x9E3779B9u : (tlTakeoverActive() ? 0x51EDu : 0x1234u);
+  for (int i = 0; i < 4; ++i) {
+    const TrafficLightPhase &p = trafficLightLab.phases[i];
+    sig = sig * 31 + (p.valid(now) ? (uint32_t)((p.status + 2) * 1000 + p.seconds(now)) : 0);
+  }
+  return sig;
+}
+static uint32_t tlDrawnSignature = 0;
+bool tlOverlayDirty() {
+  if (!inNav || crossReady()) return false;
+  const uint32_t now = millis();
+  const bool any = trafficLightLab.valid(now) ||
+                   (trafficLightPreviewUntil && (int32_t)(trafficLightPreviewUntil - now) > 0);
+  return any && tlSignature(now) != tlDrawnSignature;
+}
+// 大徽内白箭头（灯控方向，非转向指令）：小箭头 ×3.2 的粗笔画版
+static void tlDrawDirArrowBig(int slot, int cx, int cy, uint16_t col) {
+  if (slot == 1) {        // 直行 ↑
+    gfx->fillRect(cx - 6, cy - 8, 12, 30, col);
+    gfx->fillTriangle(cx, cy - 26, cx - 19, cy - 4, cx + 19, cy - 4, col);
+  } else if (slot == 0) { // 左转 ←（竖杆+横臂+左箭头）
+    gfx->fillRect(cx + 6, cy - 6, 12, 28, col);
+    gfx->fillRect(cx - 12, cy - 14, 30, 12, col);
+    gfx->fillTriangle(cx - 27, cy - 8, cx - 6, cy - 23, cx - 6, cy + 7, col);
+  } else if (slot == 2) { // 右转 →
+    gfx->fillRect(cx - 18, cy - 6, 12, 28, col);
+    gfx->fillRect(cx - 18, cy - 14, 30, 12, col);
+    gfx->fillTriangle(cx + 27, cy - 8, cx + 6, cy - 23, cx + 6, cy + 7, col);
+  } else {
+    gfx->fillCircle(cx, cy, 13, col);
+  }
+}
+// 接管版式：80px 灯色圆徽（白描边、白箭头）+ GA_X 约 89px 粗体白数字无胶囊底，
+// 其余方向缩为数字右侧小圆徽（灯色底+白秒数）。逐秒硬跳变，无动画。
+static void tlDrawTakeover(uint32_t now, bool preview) {
+  const bool glass = isGlassStyle();
+  const int bcx = glass ? 148 : 168, bcy = glass ? 112 : 88, br = 40;
+  const int slot = preview ? 0 : tlPrimarySlot(now);
+  if (slot < 0) return;
+  const int st = preview ? 1 : trafficLightLab.phases[slot].status;
+  const unsigned sec = preview ? 24 : trafficLightLab.phases[slot].seconds(now);
+  aaDisc(bcx, bcy, br + 2, 0xFFFF);                    // 白描边：昼间浅底上徽形不糊
+  aaDisc(bcx, bcy, br, tlPhaseColor(st));              // 语义色锁定，不随节日换色
+  tlDrawDirArrowBig(slot, bcx, bcy, 0xFFFF);
+  const String num = String(sec);
+  const int nx = bcx + br + 14, ny = bcy - 44;         // GA_X cap 89，数字与徽同高
+  drawGlyphText(GA_X, num, nx + 2, ny + 3, 0x2104, GA_LEFT);   // 深影保昼间可读
+  drawGlyphText(GA_X, num, nx, ny, 0xFFFF, GA_LEFT);
+  // 次方向小徽（预览固定绿直行 14 / 黄右转 3）
+  int mini = 0;
+  for (int i = 0; i < 4 && mini < 2; ++i) {
+    int s, sSt; unsigned sSec;
+    if (preview) {
+      if (i == 0) continue;
+      s = i; sSt = (i == 1) ? 4 : -1; sSec = (i == 1) ? 14 : 3;
+      if (i > 2) break;
+    } else {
+      if (i == slot || !tlSlotActive(i, now)) continue;
+      s = i; sSt = trafficLightLab.phases[i].status; sSec = trafficLightLab.phases[i].seconds(now);
+    }
+    const int mx = nx + gaWidth(GA_X, num) + 30, my = bcy - 24 + mini * 48;
+    aaDisc(mx, my, 17, 0xFFFF);
+    aaDisc(mx, my, 15, tlPhaseColor(sSt));
+    printCentered(String(sSec), mx, my - 8, 2, 0xFFFF);
+    (void)s;
+    mini++;
+  }
+}
+
 void drawTrafficLightLab(uint32_t now) {
   // 路口放大图浮窗显示时自动隐藏避让
   if (crossReady()) return;
@@ -100,6 +194,13 @@ void drawTrafficLightLab(uint32_t now) {
     }
   }
   if (!preview && activeCount == 0) return;
+  tlDrawnSignature = tlSignature(now);
+  // musicA.217：临近路口接管顶部大徽；远离/无转向距离时保留原毛玻璃胶囊
+  if (preview ? inNav : tlTakeoverActive()) {
+    tlDrawTakeover(now, preview);
+    needFlush = true;
+    return;
+  }
 
   // musicA.209：改为顶部居中横排毛玻璃胶囊（只显示有效方向 1~3 路，左实心箭头 + 右彩色读秒数字），
   // 彻底避让右侧电子眼距离红徽 (395,228)、右侧限速牌 (380,298)、左侧车速圆 (86,228) 与车道条 (y=168..210)。

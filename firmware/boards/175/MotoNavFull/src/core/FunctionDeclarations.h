@@ -95,6 +95,7 @@ extern bool touchDown;             // IncomingCall.h（HomePage animateCat 提�
 extern bool dragging;              // PageNavigation.h
 extern bool dragSwallow;           // musicA.183：换页提交后吞掉同一次按住的后续手势
 extern unsigned long dragSwallowAt;
+extern bool mapZoomGesture;        // musicA.226：样式19 导航页单指上下滑动缩放中
 void drawPairScreen();
 static float frand(float a, float b);
 void startArriveFx(bool wp);
@@ -128,6 +129,16 @@ void slideCommit();
 void slideCancel();
 void slideAnimate(float p0, float p1, int ms);
 void touchVectorToCanvas(float &dx, float &dy);
+bool mapTouchZoomEligible(int rawX0, int rawY0);
+void mapTouchZoomMove(int canvasDy, unsigned long now);
+void mapTouchZoomEnd(unsigned long now);
+void mapTouchZoomAbort();
+void mapTouchZoomTap(int rawX0, int rawY0, unsigned long now);
+void drawPrismCompass(float hdgDeg);
+void drawPrismZoomPill();
+bool parseBld3D(const uint8_t *p, uint32_t len);
+void bld3dDraw(float cx, float cy, float sc, float cs, float sn);
+void bld3dClear();
 void showPageAnimated(int target, int sx, int sy);
 void musicTick();
 void weatherTick();
@@ -150,6 +161,7 @@ void parseCover(const uint8_t *p, uint32_t len);
 void parseBadge(const uint8_t *p, uint32_t len);
 void parseCsp(const uint8_t *p, uint32_t len);   // musicA.50 中央自定义精灵 bulk type 11
 void parseCoverQueue(const uint8_t *p, uint32_t len);  // FO-225b 封面流 3 张真封 bulk type 12
+void releaseCoverQueueExtras();                        // musicA.210 非封面流样式释放 slot 0/2（每张 8 KB）
 void cancelPendingRaster();
 void setRasterBuildingCarry(bool on);
 void enterBadgeMode();
@@ -162,7 +174,7 @@ static uint16_t vicePatchColor(uint16_t cell, int fx, int fy);
 static bool viceReadColor(int x, int y, int fx, int fy, uint16_t &color);
 static uint16_t viceJoinColor(uint16_t color, int x, int y, int qx, int qy);
 void rasterViceRows(int y0, int y1, int step);
-void drawRasterMap(float cx, float cy, float sc, float cs, float sn);
+void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK);   // musicA.211：rasOK=栅格帧号/年龄合格
 void parseRoute(const uint8_t *p, uint32_t len);
 static float segLen(int k);
 void routePt(float u, float &x, float &y);
@@ -187,6 +199,18 @@ void drawTrafficLight(float cx, float cy, float h);
 void drawTripLine(int y);
 void drawMapLanes();
 void drawCrossLanes();                       // musicA.33 浮窗下方的车道胶囊
+extern int cycPage;                          // musicA.233 骑行三页索引（0码表/1曲线/2小地图）
+bool cycActive();                            // musicA.232 自行车健身三页码表
+void cycReset();
+void cycHandleCycCmd(const String &m);
+void cycHandleHltCmd(const String &m);
+void cycHandlePageCmd(const String &m);
+void drawCycMapCapsule();
+void drawCycCurrentPage();
+bool cycHandleTap(unsigned long now);
+void cycPollHold(unsigned long now, bool still);
+bool cycHandleSwipe(int dx);
+void cycTick();
 void obsAdd(float x0, float y0, float x1, float y1);
 bool obsHit(int x0, int y0, int x1, int y1);
 void drawMapCams(float cx, float cy, float sc, float cs, float sn);
@@ -229,6 +253,8 @@ void drawMapFrame();
 bool parseCross(const uint8_t *b, uint32_t n, int gen);   // musicA.35 gen = bulk 头里的路口代 id
 bool crossReady();
 void drawCrossOverlay();                         // musicA.28 B 方案：路口图浮窗
+void crossDispRect(int &x, int &y, int &w, int &h);  // musicA.223 续作：居中 inset 矩形（两段式接管）
+int crossLaneY();                                // 车道胶囊 y（随 inset 下沿）
 void updateStats();
 void updateRingTarget();
 void animateRing();
@@ -240,4 +266,6 @@ void makeBleName();
 void setup();
 void idlePowerOffShutdown();
 void drawTrafficLightLab(uint32_t now);
+bool tlTakeoverActive();   // musicA.217 读秒大徽接管顶部（玻璃 HUD / 车速让位判定）
+bool tlOverlayDirty();     // musicA.217 读秒签名变化需整帧重绘（大数字无胶囊底防残影）
 void loop();

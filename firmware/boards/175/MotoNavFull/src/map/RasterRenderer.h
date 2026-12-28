@@ -238,8 +238,9 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
     float s = (C.py - (y + 0.5f)) / C.span;
     if (s < -1.5f) s = -1.5f;
     const float k = 1.0f - s;
-    const float ry = (C.D * s / k) * invSc;
-    const float lat = invSc / k;
+    const float uc = t3dCompressU(C.D * s / k);         // musicA.221：M04 融合路径接远景软压缩（与 2D 行表同公式，雾走 r.fog 0.62/210）
+    const float ry = uc * invSc;
+    const float lat = invSc * (C.D + uc) / C.D;
     const float rx0 = (xa + 0.5f - CX) * lat;
 
     const float du0 = (rx0 * C.xf.cs + ry * C.xf.sn) * C.invX;
@@ -262,73 +263,87 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
     int32_t rU = r.U0 + (xa - CX) * r.DU;
     int32_t rV = r.V0 + (xa - CX) * r.DV;
     const uint16_t fog = r.fog;
+    const uint16_t bldExtra = mfcBldFogExtra(s);   // musicA.223 续作：建筑层远端渐隐（s=0.43 起，早于地面雾 0.62）
 
     for (int x = xa; x <= xb; x++, u += du, v += dv, ou += odu, ov += odv, rU += r.DU, rV += r.DV) {
       int ui = u >> 16, vi = v >> 16;
       uint16_t color;
+      bool isBld = false;
       if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
-        color = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
+        uint8_t midx = mfcSampleIdx(&mfcCur, ui, vi);
+        color = mfcPalCur[midx];
+        isBld = bldExtra && mfcIsBld(&mfcCur, midx);
         if (C.hasBg2D) {
           int ex = ui < (W1 - ui) ? ui : (W1 - ui);
           int ey = vi < (H1 - vi) ? vi : (H1 - vi);
           int ed = ex < ey ? ex : ey;
-          if (ed < 16) {
+          if (ed < 24) {   // musicA.223 续作：帧缘羽化 16->32px，部分覆盖帧边不硬切
             const int rui = rU >> 16, rvi = rV >> 16;
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
             if (idx == 0xFF) {
-              const uint8_t bi = t3dIdxClamped(rui, rvi, true);
-              bg = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+              bg = t3dOutColor(rui, rvi, pal, haze);
             } else {
               bg = pal[idx];
             }
-            color = blendF(bg, color, (uint32_t)(ed + 1) * 16);
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 11);
           }
         }
       } else if (C.hasOld && (uint32_t)(ou >> 16) < C.OW && (uint32_t)(ov >> 16) < C.OH) {
         int oui = ou >> 16, ovi = ov >> 16;
-        color = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
+        uint8_t midx = mfcSampleIdx(&mfcOld, oui, ovi);
+        color = mfcPalOld[midx];
+        isBld = bldExtra && mfcIsBld(&mfcOld, midx);
         if (C.hasBg2D) {
           int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
           int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
           int ed = ex < ey ? ex : ey;
-          if (ed < 16) {
+          if (ed < 24) {
             const int rui = rU >> 16, rvi = rV >> 16;
             const uint8_t idx = t3dIdx(rui, rvi);
             uint16_t bg;
             if (idx == 0xFF) {
-              const uint8_t bi = t3dIdxClamped(rui, rvi, true);
-              bg = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+              bg = t3dOutColor(rui, rvi, pal, haze);
             } else {
               bg = pal[idx];
             }
-            color = blendF(bg, color, (uint32_t)(ed + 1) * 16);
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 11);
           }
         }
       } else if (C.hasBg2D) {
         const int rui = rU >> 16, rvi = rV >> 16;
         const uint8_t idx = t3dIdx(rui, rvi);
         if (idx == 0xFF) {
-          const uint8_t bi = t3dIdxClamped(rui, rvi, true);
-          color = bi == 0xFF ? haze : blendF(pal[bi], haze, 32);
+          color = t3dOutColor(rui, rvi, pal, haze);
         } else {
           color = pal[idx];
         }
       } else {
         color = haze;
       }
-      if (fog) color = (fog >= 256) ? haze : blendF(color, haze, fog);
+      {   // 建筑像素吃额外雾量：远端先溶入地面雾色，地面/道路只吃原雾（不硬切）
+        uint32_t fogEff = fog + (isBld ? bldExtra : 0);
+        if (fogEff >= 6) color = (fogEff >= 256) ? haze : blendF(color, haze, fogEff);  // musicA.225 fps: 近景雾<6/256肉眼不可见，省逐像素blend
+      }
       row[x] = color;
     }
   }
 }
 
 uint32_t rasMsAcc = 0;                     // v5.7 统计：底图用时
-void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
+// rasOK：MapFrame 算好的栅格合格标志（帧号对齐或 sticky 覆盖/年龄合格）。
+// 融合与样式18 回退只认 rasOK，不再只看 rasterValid，避免拿过期/错坐标系栅格作底。
+// 默认 false：其它调用方没传时按无合格栅格降级（填底色+M04），不误用旧栅格。
+void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK = false) {
   unsigned long t0 = millis();
   RM.fb = gfx->getFramebuffer();
   if (rasHasPal) {                                     // v6.1 卫星图：用照片自带的颜色（夜间压暗）
     for (int i = 0; i < 16; i++) RM.pal[i] = (isGlassStyle() && nightOn) ? blendF(rasPal[i], C_BLACK, 210) : ((themeIdx != 0 && nightOn) ? blendF(rasPal[i], C_BLACK, 110) : rasPal[i]);
+    if (themeIdx == ST_DAYNIGHT_GLASS) {               // musicA.221 防御：样式16 海外 2D 块若带 pal，饱和蓝不得盖主题色，地/路/绿/水强制主题表
+      RM.pal[0] = C_BLOCK; RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = nightOn ? C_WATER : blendF(C_WATER, C_BLOCK, 128);  // musicA.225 海外地面误分水类去饱和，与M04地面同档消接缝
+      RM.pal[13]=0xFECD; RM.pal[14]=0x324B; RM.pal[15]=0x94B3;  // musicA.225 pal13-15全覆盖堵手机原色泄漏
+      if (!nightOn) { RM.pal[4]=RM.pal[6]=RM.pal[11]=0xFFFF; RM.pal[5]=RM.pal[7]=RM.pal[12]=0x324B; RM.pal[8]=0x5370; RM.pal[9]=0xF7BF; RM.pal[10]=0x5370; }  // musicA.223 手机pal建筑索引不得盖主题白顶/深描边（续作描边/背光墙再压暗）
+    }
   } else {
     for (int i = 0; i < 16; i++) RM.pal[i] = C_BLOCK;
     RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
@@ -344,33 +359,37 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn) {
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isGlassStyle() && t3dActive && rasterValid && rasMpp > 0.0f && mfcPrepareCtx(RM.fb, RM.cx, RM.cy, true)) {
+  if (isGlassStyle() && t3dActive && rasOK && rasterValid && rasMpp > 0.0f && mfcPrepareCtx(RM.fb, RM.cx, RM.cy, true)) {
     // musicA.198：样式16/17 单遍融合渲染（M04 3D 建筑 + 全屏 1200m 鸟瞰底图 + 16px 羽化，一趟写完）
     t3dPrepare(cx, cy, sc, cs, sn, false);
     mfcCtx.sc = sc;
     mfcCtx.span = t3dSpan();
     mfcCtx.py = t3dPy();
     mfcCtx.D = t3dD();
-    parallelRows(mfcRows3DFused, 0, LCD_HEIGHT);
+    parallelRowsSteal(mfcRows3DFused, 0, LCD_HEIGHT, 16);
   } else if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
     // musicA.195：样式18 晨昏双景前台有可用 M04 3D 语义帧时已双核画完
   } else if (themeIdx == ST_MAPFC) {
-    // 样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片
-    if (rasterValid) parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
+    // 样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片；栅格须 rasOK（帧号/年龄合格），
+    // 不合格宁可留 MapFrame 已填的底色，也不画上一趟导航的旧瓦片。
+    if (rasOK && rasterValid) parallelRowsSteal(rasterRows, (int)(CX - 213), (int)(CX + 213), 16);
   } else if (p3dModeOn()) {                            // musicA.168：原生 3D 底图开着，只画 P3D（无帧时铺底色）
     p3dDrawScreen(RM.fb);
-  } else if (t3dActive) {                              // musicA.195：样式16/17 退后台自动落回这里，100% 保留原有 3D 斜俯视效果！
+  } else if (t3dActive && isPrismStyle()) {            // musicA.226/231：样式19「立体城市3D」动态抢活双核地面 + SRAM行缓冲
     t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
-    // musicA.138：3D 行渲染现在自己写圆外背景（替代 fillScreen），必须覆盖整屏所有行。
-    parallelRowsAt(rasterRows3D, 0, LCD_HEIGHT, t3dMid);   // musicA.143：按开销 + 实测用时分核
+    parallelRowsSteal(prismRows3D, 0, LCD_HEIGHT, 16);
+  } else if (t3dActive) {                              // musicA.195/231：样式15/16/17 动态抢活双核 3D 地面
+    t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
+    // musicA.138：3D 行渲染现在自己写圆外背景（替代 fillScreen），必须覆盖整屏所有行；bandH=16 为偶数保证两行成组对齐。
+    parallelRowsSteal(rasterRows3D, 0, LCD_HEIGHT, 16);
   } else if (isViceLikeStyle() && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);
     // 按方形像素的面积覆盖率过渡，斜边的支撑范围自然扩展到约 1.414 像素。
     RM.viceGain = (int32_t)(sc * rasMpp * (65536.0f / (127.0f * 1.5f)));
     RM.viceRotation = (int)lroundf(atan2f(sn, cs) * (32.0f / PI));
-    parallelRows(rasterViceRows, (int)(CX - 213), (int)(CX + 213));
+    parallelRowsSteal(rasterViceRows, (int)(CX - 213), (int)(CX + 213), 16);
   } else {
-    parallelRows(rasterRows, (int)(CX - 213), (int)(CX + 213));
+    parallelRowsSteal(rasterRows, (int)(CX - 213), (int)(CX + 213), 16);
   }
   rasMsAcc += millis() - t0;
 }

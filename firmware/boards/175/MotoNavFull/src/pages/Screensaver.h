@@ -26,6 +26,8 @@
 //       lastBrightness / screenOff（PowerKey.h）、imuOK / imuSample / imuAX..（Imu.h）。
 //       须在 PowerKey.h 之后、IncomingCall.h 之前包含。
 
+extern bool wifi3dMode;             // 定义在 Wifi3DStream.h（后包含）；Wi-Fi 模式禁用屏保，见 saverEnter
+
 #define SAVER_IDLE_MS    60000UL    // 待机页静置多久进入屏保（DEBUG 时临时改小）
 #define SAVER_DIM_PCT    45         // 屏保亮度 = 待机亮度 × 45%
 #define SAVER_DIM_MIN    40         // 下限（再暗白眼睛也看得见）
@@ -795,7 +797,7 @@ void screensaverTick() {
 }
 
 void saverEnter() {
-  if (saverActive) return;
+  if (saverActive || wifi3dMode) return;   // Wi-Fi 模式屏保会挡住 wifi3dLoopTick 的超时回退/退出，禁用
   saverActive = true;
   unsigned long now = millis();
   svActAt = now;

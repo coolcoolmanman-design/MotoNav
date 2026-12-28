@@ -97,6 +97,9 @@ void touchPoll() {
       dragAbort();
     } else if (callOn || pairOn || touchEat || fxOn) dragAbort();
     else {
+      if (page == 0 && cycActive() && !dragSwallow && abs(touchX1 - touchX0) < 30 && abs(touchY1 - touchY0) < 30) {
+        cycHandleTap(now);
+      } else if (page == 0 && !cycActive() && !mapZoomGesture && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) mapTouchZoomTap(touchX0, touchY0, now);
       if (page == 2 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) musicTap(touchX0, touchY0);
       if (page == 1 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) weatherTap();
       if (page == 3 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) gTap(touchX0, touchY0);   // v7.12.9-ui.6
@@ -108,6 +111,7 @@ void touchPoll() {
   }
   // 来电：按住不动才算（滑动不算）
   bool still = abs(touchX1 - touchX0) < 60 && abs(touchY1 - touchY0) < 60;
+  cycPollHold(now, still);                                // musicA.232 骑行主屏长按暂停/继续
   touchHold = (callOn && touchDown && still) ? min(1.0f, (now - touchHoldAt) / (float)HOLD_MS) : 0;
   if (touchHold >= 1 && !callAnswerSent) {
     callAnswerSent = true;

@@ -273,6 +273,7 @@ static void drawMusicMetaCentered(int titleY, int artistY) {
 // 左 = 上一首真图（coverPrev）或冷青偏色占位；中 = 当前封；右 = 暖洋红偏色/几何占位。
 // 三张绝不能是同一 bitmap 原样拷贝。
 static void drawMusicThemeCarousel() {
+  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
   drawMusicAmbient();
   const int half = 78, rad = 18;
   const int cy = 130;
@@ -327,6 +328,7 @@ static void drawMusicThemeCarousel() {
 // ---- 主题 2：柔光立体 ----
 // musicA.39：歌词仍在封面下方中部；歌名+作者挪到底栏 prev/next 中间空隙。
 static void drawMusicThemeSoftNeon() {
+  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
   drawMusicAmbient();
   const int half = 100, rad = 22, cy = 128;
   drawMusicRoundedSquare(CX, cy, half, rad, 32, 0);
@@ -348,6 +350,7 @@ static void drawMusicThemeSoftNeon() {
 
 // ---- 主题 3：歌词主导 ----
 static void drawMusicThemeLyrics() {
+  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
   drawMusicAmbient();
   drawMusicSmallDisc(78, 78, 36);
   bool linked = mediaLinked();
@@ -375,6 +378,7 @@ static void drawMusicThemeLyrics() {
 
 // ---- 主题 4：极简仪表 ----
 static void drawMusicThemeGauge() {
+  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
   // ui.6：不再硬编码 0x1082 深底，与其余 4 种样式统一吃封面风格化背景。
   drawMusicAmbient();
   double dur = 0, el = musicElapsedNow(&dur);
@@ -494,6 +498,7 @@ static void drawMusicFullscreenProgress() {
 
 // 脏帧：封面 → scrim → 快照底 → 文案/胶囊捕获 chrome → 进度（对标原版·冷雾银）。
 static void drawMusicThemeFullscreenSpin() {
+  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
   gfx->fillScreen(0x0000);
   if (coverValid && coverImg) drawMusicFullscreenCover(coverAngle);
   else drawMusicAmbient();
@@ -760,6 +765,7 @@ static void ms6CaptureStatic() {
 }
 
 static void drawMusicThemeVinyl() {
+  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
   ms6Base();
   ms6CaptureStatic();      // 必须在 label/arm/text 之前：存的是纯静态底
   ms6Label(coverAngle);
@@ -833,8 +839,9 @@ static void cfGeom(float pos, CFGeom &g) {
 }
 
 // 老 App（无 type 12）兜底：3 张不同色调的渐变占位，仍是 3 张不同卡，不崩不闪。
+static uint16_t *cfPlaceholderBuf[CFQ_SLOTS] = {nullptr, nullptr, nullptr};
 static const uint16_t *cfPlaceholder(int slot) {
-  static uint16_t *buf[CFQ_SLOTS] = {nullptr, nullptr, nullptr};
+  uint16_t **buf = cfPlaceholderBuf;
   if (!buf[slot]) {
     buf[slot] = (uint16_t *)ps_malloc(CFQ_RAW);
     if (!buf[slot]) return nullptr;
@@ -876,6 +883,23 @@ static void cfBuildFallback() {
     }
   }
   cfFallbackAt = coverSpinAt;
+}
+
+// 离开封面流（musicStyle != 7）释放只进不出的常驻缓冲：cfBandBg 约 139.9KB +
+// cfFallback 3×8KB + 占位图 3×8KB ≈ 188KB，全部懒分配可重建（下次进样式7 自动再申请）。
+// cfCovers/cfPending 的 slot 0/2 由 RasterDecoder releaseCoverQueueExtras 释放，slot 1
+// 保留给音乐背景，不在这里动。调用点：各非 7 主题绘制入口 + cfSnapTick 门控（懒释放，
+// 切样式后下一次画音乐页即回收）；CommandReceiver 切样式处也可直接调（前向声明在 DeviceContext）。
+void cfReleaseResident() {
+  bool freed = false;
+  if (cfBandBg) { free(cfBandBg); cfBandBg = nullptr; freed = true; }
+  for (int s = 0; s < CFQ_SLOTS; s++) {
+    if (cfFallback[s]) { free(cfFallback[s]); cfFallback[s] = nullptr; freed = true; }
+    if (cfPlaceholderBuf[s]) { free(cfPlaceholderBuf[s]); cfPlaceholderBuf[s] = nullptr; freed = true; }
+  }
+  cfFallbackAt = 0;
+  if (freed) Serial.printf("[CFQ] release resident psram=%u\n",
+                           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 
 static const uint16_t *cfSrcFor(int slot, int &sw, int &sh) {
@@ -1155,6 +1179,7 @@ static void cfSendButton(int button) {
 // 之前点按钮只走 cfSendButton 发命令、卡组完全不滚；HID/AMS 第三方播放器往往不重发
 // 队列，于是封面流像卡死。这里让它和拖动一样先本地滚动一格作为即时反馈。
 static void cfStartSnap(int dir) {
+  if (musicStyle != 7) return;   // 非封面流样式不许起吸附（防切样式后残留状态误发切歌）
   if (cfSnap || cfGesture) return;
   if (dir != 1 && dir != -1) return;
   cfSnapFrom = cfPhase;                 // 静止时为 0
@@ -1167,6 +1192,18 @@ static void cfStartSnap(int dir) {
 
 // 松手吸附：7 帧 ease-out ≈315ms，不做惯性甩动；最后一帧滚动队列并真的发切歌。
 static void cfSnapTick() {
+  if (musicStyle != 7) {
+    // 吸附进行中切走样式：整套取消——不提交 pending、不发切歌命令、相位归零，
+    // 并顺手释放封面流常驻缓冲。pending 缓冲内容作废（标志清零，缓冲留待复用/释放）。
+    cfSnap = false;
+    cfGesture = false;
+    cfAdvanceAuto = false;
+    cfPendingReady = false;
+    cfPendingSlotOk[0] = cfPendingSlotOk[1] = cfPendingSlotOk[2] = false;
+    cfPhase = 0.0f;
+    cfReleaseResident();
+    return;
+  }
   unsigned long now = millis();
   if (now - cfFrameAt < 36) return;                 // musicA.103：≈28fps，与封面旋帧对齐
   cfFrameAt = now;

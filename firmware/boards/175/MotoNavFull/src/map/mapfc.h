@@ -89,6 +89,10 @@ static inline size_t mapfc_bytes(const mapfc_head_t *h)
 // 解出来的字节数正好对、流正常结束、下标都小于 ncol 才返回 true
 bool mapfc_inflate(const mapfc_head_t *h, uint8_t *dst);
 
+// musicA.210：改用外部共享的 tinfl（固件是开机常驻的 motonavSharedInflater）。
+// 原来每帧申请 ~11 KB PSRAM，余量不足就直接 [MFC] store fail；传 NULL 退回旧的按次申请（主机测试）。
+void mapfc_set_inflater(void *p);
+
 // 存着的一帧（ride_state.c 加锁存一份，预览不加锁存一份）
 // px 按 16×16 分块存（A3）：表盘按朝向转着取样，车头不朝北时一行屏幕像素在图里是斜着走的，按行存每个像素都可能
 // 落在新的缓存行（PSRAM 的数据缓存行 64 字节），分块后一块 256 字节，斜着走也多半还在同几行缓存里。

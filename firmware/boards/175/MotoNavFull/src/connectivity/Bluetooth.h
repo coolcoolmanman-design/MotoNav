@@ -9,6 +9,19 @@ int bondCount() {
 }
 bool pairingAllowed() { return millis() < PAIR_WINDOW_MS || bondCount() == 0; }
 
+// 审核 #1：接收队列丢弃 bulk 分片时在此标记（type -> 被丢分片的 id，-1 = 无），
+// BulkReceiver 见到同 type/id 即判定该代数据不完整、回 NACK 且不解析，防残缺帧被 ACK。
+// 断连同样置 bulkResetPending，下一片 bulk 到达时先清全部代次状态，防新旧混合。
+volatile int bulkDropId[15] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+volatile bool bulkResetPending = false;
+// 审核 #19：生产者先在临界区内认领队尾槽位（只交换索引），memcpy 在临界区外做，
+// 最后临界区内推进 rxHead 发布。认领期间另一生产者直接丢弃并标记（见 RxCB）。
+// 注意：Wifi3DStream 的 w3dEnqueueCmd 须同样先查/置 rxClaimed，否则两生产者仍可能撞槽。
+volatile bool rxClaimed = false;
+static inline void bulkMarkDropped(const uint8_t *d, size_t n) {
+  if (n >= 15 && d[0] == 'M' && d[1] >= 1 && d[1] <= 14) bulkDropId[d[1]] = d[2];
+}
+
 class SecCB : public BLESecurityCallbacks {
   uint32_t onPassKeyRequest() { return 0; }
   // 圆屏要显示配对码（每次配对随机生成）：只在允许配对的时间里真的显示出来
@@ -148,6 +161,7 @@ class ServerCB : public BLEServerCallbacks {
     // 但 #OFF 先把 appBye 置真、conn 已变 false，之后链路才真正断开时不再有状态变化沿，
     // 这期间写入的 #v 就会残留成旧车速。这里直接清零，覆盖这段时序。
     speedKmh = -1;
+    bulkResetPending = true;   // 审核 #1：断连后旧代 bulk 分片不得与重连后的新数据混合
     if (!powerOffPending) BLEDevice::startAdvertising();
   }
 };
@@ -180,12 +194,28 @@ class RxCB : public BLECharacteristicCallbacks {
     }
     if (n > RXQ_MAX) n = RXQ_MAX;
     if (!rxq) return;                       // musicA.117：PSRAM 队列未分配（不应发生）
+    const uint8_t *src = c->getData();
+    // 审核 #19：临界区只认领槽位/推进索引，512B memcpy 移到临界区外；
+    // 槽位在 rxHead 推进前对消费者不可见，不会读到半成品。
     portENTER_CRITICAL(&mux);
+    if (rxClaimed) {                        // 另一生产者正在填槽：丢弃本条，bulk 则标记失效
+      portEXIT_CRITICAL(&mux);
+      bulkMarkDropped(src, n);
+      return;
+    }
+    rxClaimed = true;
+    int slot = rxHead;
     int next = (rxHead + 1) % RXQ_SLOTS;
-    if (next == rxTail) rxTail = (rxTail + 1) % RXQ_SLOTS;   // 队列满：丢掉最旧的一条
-    rxq[rxHead].len = n;
-    memcpy(rxq[rxHead].data, c->getData(), n);
-    rxHead = next;
+    if (next == rxTail) {                   // 队列满：丢掉最旧的一条，并标记其 bulk 代失效
+      bulkMarkDropped(rxq[rxTail].data, rxq[rxTail].len);
+      rxTail = (rxTail + 1) % RXQ_SLOTS;
+    }
+    portEXIT_CRITICAL(&mux);
+    memcpy(rxq[slot].data, src, n);
+    rxq[slot].len = n;
+    portENTER_CRITICAL(&mux);
+    rxHead = next;                          // 发布：消费者此后才看得到这一槽
+    rxClaimed = false;
     portEXIT_CRITICAL(&mux);
   }
 };

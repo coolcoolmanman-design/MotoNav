@@ -473,6 +473,7 @@ void renderPage(int p) {
   else if (p == 1) drawBadgePage();                 // 右滑：电子吧唧（原天气页槽位）
   else if (p == 3) drawGForce();                    // v7.12.9-ui.6 上划 G 值速度页
   else if (p == 4) drawTpms();                      // v7.12.9-ui.6 下划胎压页
+  else if (cycActive()) drawCycCurrentPage();       // musicA.233：骑行健身三页
   else if (inNav) drawNavFrame();
   else drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
   page = keep; sliding = ks;
@@ -741,8 +742,29 @@ void dragMove(int dx, int dy, unsigned long now) {
   touchVectorToCanvas(vx, vy);
   dx = (int)lroundf(vx); dy = (int)lroundf(vy);
   if (dragSwallow) return;                             // musicA.183：本次按住已换过页
+  // musicA.233：骑行健身三页模式独占主屏手势，彻底消除与 DRAG_START(16px) 摩托副页滑动的抢占冲突！
+  // 左右滑超过 32px 立即丝滑切页（主码表 ↔ 心率海拔曲线 ↔ 骑行小地图），垂直滑在地图页仍允许缩放。
+  if (page == 0 && cycActive()) {
+    if (mapZoomGesture) {
+      mapTouchZoomMove(dy, now);
+      return;
+    }
+    if (abs(dx) >= 32 && abs(dx) >= abs(dy)) {
+      if (cycHandleSwipe(dx)) {
+        dragSwallow = true;
+        dragSwallowAt = now;
+      }
+    } else if (abs(dy) >= 24 && abs(dy) > abs(dx) && cycPage == 2 && mapTouchZoomEligible(touchX0, touchY0)) {
+      mapTouchZoomMove(dy, now);
+    }
+    return;
+  }
   if (nbSliding) {                                     // musicA.184：无缓冲跟手滑动
     nbPreview((nbHoriz ? dx : dy) * nbSign);
+    return;
+  }
+  if (mapZoomGesture) {                                // musicA.226：样式19 单指竖滑跟手缩放
+    mapTouchZoomMove(dy, now);
     return;
   }
 
@@ -779,6 +801,10 @@ void dragMove(int dx, int dy, unsigned long now) {
     int threshold = page == 2 ? 36 : DRAG_START;
     if (abs(dx) < threshold && abs(dy) < threshold) return;
     dragHoriz = abs(dx) >= abs(dy);
+    if (!dragHoriz && mapTouchZoomEligible(touchX0, touchY0)) {
+      mapTouchZoomMove(dy, now);
+      return;
+    }
     int d = dragHoriz ? dx : dy;
     dragSign = d > 0 ? 1 : -1;
     // v7.12.9-ui.7 所有副页（音乐/天气/G值/胎压）任意方向滑动都回主页——
@@ -803,6 +829,10 @@ void dragMove(int dx, int dy, unsigned long now) {
 
 // 松手：拖过 30% 或者往前甩出去 → 顺势滑完；否则弹回
 void dragEnd() {
+  if (mapZoomGesture) {                                // musicA.226：单指缩放松手，保留视野并延时收起胶囊
+    mapTouchZoomEnd(millis());
+    return;
+  }
   if (nbSliding) {                                     // musicA.184：无缓冲滑动松手
     nbFinish(nbP > nbMax * 3 / 10);
     return;
@@ -833,6 +863,7 @@ void dragEnd() {
 
 // 来电等情况：直接放弃拖动
 void dragAbort() {
+  if (mapZoomGesture) mapTouchZoomAbort();
   if (nbSliding) {                                     // musicA.184：被打断时把搬走的画面画回来
     nbSliding = false; sliding = false;
     renderPage(page);
@@ -916,7 +947,7 @@ void musicTick() {
   // FO-225b：跟手拖动期间只有 cfDrawFrame 推局部帧，别让 500ms 进度刷新 / 播控高亮
   // 触发整页重绘而把卡组弹回 phase=0；吸附动画同理独占音乐页。
   if (cfGesture) return;
-  if (cfSnap && page == 2 && !callOn && !pairOn && !sliding) { cfSnapTick(); return; }
+  if (cfSnap && musicStyle == 7 && page == 2 && !callOn && !pairOn && !sliding) { cfSnapTick(); return; }   // musicA.211：吸附仅封面流样式
   if (page != 2 || callOn || pairOn || sliding) return;
   if (inNav && !cruiseOn && navDir != "S" && navDir.length() && navDist > 0 && navDist < 200 && millis() - pageAt > 3000) {
     showPageAnimated(0, -1, 0);
