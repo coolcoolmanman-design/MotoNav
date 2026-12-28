@@ -688,8 +688,10 @@ static void dnGlassBattery(uint16_t ink) {
   drawGlyphText(GA_F, t, CX, y0 + 3, numc, GA_CENTER);
 }
 
-// 样式16 车道（参考稿）：推荐车道 = 深色圆角方块 (11,50,68) + 白色方向箭头；
-// 非推荐车道不画底、箭头浅灰。格宽 41、高 42、y 168。与 drawLanesAt 同一套抗锯齿字形缓存，但去掉车道间的虚线。
+// musicA.236 方案 A（样式16/17 昼夜通透与 GTA 通透）：
+// 整条车道栏垫高对比深色毛玻璃大胶囊（84%~89% 不透明 + 1px 冰白/浅蓝描边），
+// 非推荐车道在深底上用浅银白箭头 + 相邻非推荐格间细竖虚线，白路与亮底图上依然清晰可读；
+// 推荐车道叠青绿渐变高亮块（节日/GTA 保留主题色）+ 纯白推荐箭头，组合车道未推荐分支自动降为柔和薄荷绿。
 static void dnGlassLanes(float cx, float y0, float cell, float h) {
   if (laneN <= 0) return;
   if (!laneCol) {
@@ -699,25 +701,41 @@ static void dnGlassLanes(float cx, float y0, float cell, float h) {
     if (!laneA) laneA = (uint8_t *)malloc(LANE_BUF_W * LANE_BUF_H);
     if (!laneCol || !laneA) return;
   }
-  float lw = fminf(cell, 200.0f / laneN);
-  float x0 = cx - lw * laneN / 2;
+  float lw = fminf(cell, 212.0f / laneN);
+  float totalW = lw * laneN;
+  float x0 = cx - totalW / 2;
+  const bool vg = styleIdx() == ST_VICE_GLASS;
+
+  // 1. 整体深海蓝黑毛玻璃大胶囊底座（压住白路、绿地与 3D 建筑）
+  laneGlassCapsule(rnd(x0 - 7), (int)y0 - 5, rnd(totalW + 14), (int)h + 10, 13,
+                   nightOn ? 0x0883 : 0x08A4, nightOn ? 228 : 216,
+                   nightOn ? 0xA6BF : 0xFFFF, nightOn ? 85 : 105);
+
+  // 2. 相邻非推荐车道之间加柔和半透明竖虚线分隔
+  for (int i = 1; i < laneN; i++) {
+    if (laneFr[i - 1] != 0xF || laneFr[i] != 0xF) continue;
+    laneDashedDivider(rnd(x0 + lw * i), (int)y0 + 5, (int)(y0 + h) - 5, 0xCEFE, 72);
+  }
+
+  // 3. 推荐车道逐格高亮底板（标准模式：青绿渐变 + 亮薄荷细边；节日/GTA 保留主题联动）
   for (int i = 0; i < laneN; i++)
     if (laneFr[i] != 0xF) {
       const int px = rnd(x0 + lw * i + 2), py = (int)y0, pw = rnd(lw - 4), ph = (int)h;
-      const bool vg = styleIdx() == ST_VICE_GLASS;
-      if (festActive()) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, festPal().accent, 255);  // musicA.215 车道底板联动
-      else if (vg) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, 0xFDED, 200);          // GTA: 橙金描边
-      else if (nightOn) dnGlassPill(px - 1, py - 1, pw + 2, ph + 2, 10, 0xADF8, 210); // 夜景：浅灰蓝描边
-      // musicA.217 借鉴实拍：推荐车道逐格青绿底板（昼 #0E9F7A→#0B7A5E / 夜 #0B8566→#09664E）；
-      // 节日 plate 与 GTA 紫底保持原联动/主题语言，非推荐车道仍无底板灰箭头。
-      dnGradPill(px, py, pw, ph, 9, festActive() ? festPal().plate : (vg ? 0xE8EC : (nightOn ? 0x0C2C : 0x0CEF)),
-                                   festActive() ? festPal().plate2 : (vg ? 0x8A2B : (nightOn ? 0x0B29 : 0x0BCB)), 255);
+      const uint16_t topC  = festActive() ? festPal().plate  : (vg ? 0xE8EC : (nightOn ? 0x0CEE : 0x15B0));
+      const uint16_t botC  = festActive() ? festPal().plate2 : (vg ? 0x8A2B : (nightOn ? 0x0B6A : 0x0BEB));
+      const uint16_t edgeC = festActive() ? festPal().accent : (vg ? 0xFDED : 0xA79A);
+      const int edgeA      = festActive() ? 220 : (vg ? 190 : 145);
+      laneGradPlate(px, py, pw, ph, 9, topC, botC, 255, edgeC, edgeA);
     }
+
+  // 4. 抗锯齿方向箭头：非推荐浅银白 #DAE6F4；推荐格组合底用柔和薄荷绿 #78D8B6，推荐方向纯白压顶
   primN = 0; recIcon = true;
+  const uint16_t comboDim = (festActive() || vg) ? 0xDEFB : 0x7ED6;
   for (int i = 0; i < laneN; i++) {
     float lx = x0 + lw * (i + 0.5f);
     bool rec = laneFr[i] != 0xF;
-    drawLaneGlyph(lx, y0 + 7, 28, laneFlags(laneBg[i]), rec ? 0xFFFF : 0xEF9E);   // 参考稿：非推荐车道是浅灰白细箭头
+    if (!rec || laneBg[i] != laneFr[i])
+      drawLaneGlyph(lx, y0 + 7, 28, laneFlags(laneBg[i]), rec ? comboDim : 0xDF3E);
     if (rec) drawLaneGlyph(lx, y0 + 7, 28, laneFlags(laneFr[i]), 0xFFFF);
   }
   recIcon = false;

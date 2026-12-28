@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.235-TLGlass-M04)
+name: Build OptionB Dual-Mode Firmware (musicA.236-TLGlass-M04)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.235-TLGlass-M04)
+      - name: Compile MotoNavFull OptionB (musicA.236-TLGlass-M04)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,29 +49,31 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.235.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.235.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.236.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.236.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA235
+          name: optionb-firmware-musicA236
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.235)
+      - name: Publish Draft Release (musicA.236)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.235"
-          TITLE="MotoNav 双模圆屏固件 musicA.235 (Draft — 海外样式16防M04残留抢底图 + 高清2m/px卫星图适配)"
+          TAG="fw-dualmode-musicA.236"
+          TITLE="MotoNav 双模圆屏固件 musicA.236 (Draft — 方案 A 高对比毛玻璃胶囊车道条 + 组合车道高亮区分)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.235 (Draft)
-          - 基于 `musicA.234`（完整保留骑行第3页顶部转向导航栏与全指标联通）。
-          - 新增 `#mfc,2` 强制清空 M04 缓存指令，彻底防止国内残留 M04 帧在海外样式 16/17 昼夜通透下抢占或遮挡 2D+B3D1 底图。
-          - 适配 iOS `0.16.2.248` 高清 2.0m/px 卫星图（800×800），放宽城区缩放上限至 `0.72` 呈现更清晰道路与建筑细节。
+          ## MotoNav 双模圆屏固件 musicA.236 (Draft)
+          - 基于 `musicA.235`（完整保留 `#mfc,2` 防海外 M04 残留、高清 2m/px 卫星图适配、骑行第 3 页顶部转向栏）。
+          - **圆屏车道条全面升级为方案 A（覆盖样式 16/17 昼夜通透、2D 小地图及路口放大图浮窗）**：
+            - 整条车道栏增加高对比深海蓝黑毛玻璃大胶囊（84%~89% 不透明 + 1px 冰白/浅蓝描边），彻底解决非推荐白色箭头在白路/亮底图上看不清的问题；
+            - 非推荐车道采用柔和浅银白箭头 + 相邻非推荐格间半透明细竖虚线分隔；
+            - 推荐车道采用青绿渐变高亮圆角块（带亮薄荷细边）+ 纯白加粗推荐方向箭头，组合车道（如直行+左转）未推荐分支自动降为柔和薄荷绿，一眼分清推荐方向。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true
