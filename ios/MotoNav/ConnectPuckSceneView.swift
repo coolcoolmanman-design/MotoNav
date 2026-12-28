@@ -1,14 +1,19 @@
 import SwiftUI
 import SceneKit
 
-/// 连接圆盘：微雪 1.75 寸 C 型一体式 CNC 阳极氧化哑光铝合金鹅卵石外壳 + 2.5D 微弧暗夜高对比屏 + 黑夜模式同步棚拍光。
+/// 连接圆盘：微雪 1.75 寸 C 型一体式 CNC 阳极氧化铝合金鹅卵石外壳 + 2.5D 微弧暗夜高对比屏 + Pro 抗锯齿与质感强化。
 ///
-/// 0.16.2.250 视觉修复与升级：
-/// - 修复 2.5D 正面圆盘三角面绕序反向导致的 SceneKit 背面剔除（彻底解决 249 正面屏幕空白）；
-/// - 机身拆分为「无缝侧面弧环」+「平面 XY 投影 UV 背盖」，彻底消除极坐标收拢导致的背面放射状条纹；
-/// - 喷砂法线强度由 0.58 精调至细腻阳极氧化 0.14 + 中性银铝棚拍暗带对比光，还原微雪实物丝光银壳；
-/// - 正面采用「暗夜高对比屏」（复用 ConnectPuckScreen / 同首页圆屏 Hero 卡片风格：深空暗图 + 发光蓝线 + 200 m + 白底速度圆，无具体路名）；
-/// - 初始视角左偏 -0.34 rad，右侧双 CNC 实体键（微细浅灰机加工缝）与 5 颗声学沉孔自然朝向用户。
+/// 0.16.2.250 Pro 强化版（融合 4 项抗锯齿 + 4 项阳极氧化质感升级）：
+/// - 抗锯齿 4 项：
+///   1) 4× MSAA + 外层 ~1.7× 超采样（SSAA）+ 显式锁定原生 `contentScaleFactor`，压制透明底外轮廓 1px 阶梯；
+///   2) 所有法线 / 粗糙度 / 屏幕贴图统一开启 `mipFilter = .linear` + `maxAnisotropy = 8`，旋转无闪点无锯齿；
+///   3) 黑玻璃边框与屏幕合二为一为单张 2048² 羽化抗锯齿贴图 + 单片 2.5D 弧面网格，彻底消除屏框交界深度毛边；
+///   4) 几何加密：机身 180 分段（每 2° 一段）、侧键与开孔 32×16 分段，轮廓圆润无折角。
+/// - CNC 阳极氧化质感 4 项：
+///   1) 三段式中性棚拍高反差环境光（顶棚柔光 → 赤道深炭灰暗反射带 → 底部柔反光）+ 随黑夜模式自动同步；
+///   2) 背盖平面 XY 投影 UV（彻底消除极点放射纹）+ 缓存 512² 细腻喷砂法线（intensity 0.14）与同源微粗糙度双贴图（0.38~0.45）；
+///   3) SceneKit 原生 PBR `clearCoat`（0.22 / 粗糙度 0.32）模拟阳极氧化微米透明膜层丝绒光泽；
+///   4) 压实侧键倒角细缝 / 5 声学沉孔 / 底部硅胶塞阴影贴合感 + 柔和 2.5D 玻璃菲涅尔掠射反光。
 struct ConnectPuckSceneView: UIViewRepresentable {
     var spinning: Bool
     var spinSeconds: TimeInterval
@@ -17,6 +22,7 @@ struct ConnectPuckSceneView: UIViewRepresentable {
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
         view.backgroundColor = .clear
+        view.contentScaleFactor = UIScreen.main.scale
         view.antialiasingMode = .multisampling4X
         view.autoenablesDefaultLighting = false
         view.allowsCameraControl = false
@@ -27,6 +33,7 @@ struct ConnectPuckSceneView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
+        uiView.contentScaleFactor = UIScreen.main.scale
         context.coordinator.setDarkMode(isDark)
         context.coordinator.setSpinning(spinning, duration: spinSeconds)
     }
@@ -40,6 +47,12 @@ struct ConnectPuckSceneView: UIViewRepresentable {
         private var spinning = false
         private var appliedDark: Bool?
 
+        // 静态缓存：512² 喷砂法线 + 同源微粗糙度双贴图 + 2048² 屏框合一贴图，零重复生成开销
+        private static let cachedBeadMaps: (normal: UIImage?, roughness: UIImage?) = makeBeadBlastMaps(size: 512)
+        private static let cachedUnifiedFace: UIImage = makeUnifiedFaceTexture()
+        private static let cachedEnvLight: UIImage = studioEnvironment(isDark: false)
+        private static let cachedEnvDark: UIImage = studioEnvironment(isDark: true)
+
         func buildScene(isDark: Bool) -> SCNScene {
             let scene = SCNScene()
             scene.background.contents = UIColor.clear
@@ -52,7 +65,7 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             cam.camera?.fieldOfView = 32
             cam.camera?.wantsHDR = true
             cam.camera?.wantsExposureAdaptation = false
-            cam.camera?.bloomIntensity = 0.04
+            cam.camera?.bloomIntensity = 0.035
             cam.camera?.bloomThreshold = 0.96
             cam.position = SCNVector3(0.08, 0.22, 4.15)
             cam.look(at: SCNVector3(0, -0.02, 0))
@@ -61,23 +74,23 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             let ambient = SCNNode()
             ambient.light = SCNLight()
             ambient.light?.type = .ambient
-            ambient.light?.intensity = 85
+            ambient.light?.intensity = 82
             ambient.light?.color = UIColor(red: 0.80, green: 0.81, blue: 0.83, alpha: 1)
             scene.rootNode.addChildNode(ambient)
 
             let key = SCNNode()
             key.light = SCNLight()
             key.light?.type = .directional
-            key.light?.intensity = 460
+            key.light?.intensity = 470
             key.light?.castsShadow = false
-            key.light?.color = UIColor(red: 0.98, green: 0.98, blue: 0.99, alpha: 1)
+            key.light?.color = UIColor(red: 0.98, green: 0.985, blue: 0.995, alpha: 1)
             key.eulerAngles = SCNVector3(-0.88, -0.52, 0)
             scene.rootNode.addChildNode(key)
 
             let fill = SCNNode()
             fill.light = SCNLight()
             fill.light?.type = .directional
-            fill.light?.intensity = 180
+            fill.light?.intensity = 175
             fill.light?.color = UIColor(red: 0.80, green: 0.82, blue: 0.85, alpha: 1)
             fill.eulerAngles = SCNVector3(-0.20, 1.08, 0)
             scene.rootNode.addChildNode(fill)
@@ -85,8 +98,8 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             let rim = SCNNode()
             rim.light = SCNLight()
             rim.light?.type = .directional
-            rim.light?.intensity = 240
-            rim.light?.color = UIColor(red: 0.88, green: 0.90, blue: 0.94, alpha: 1)
+            rim.light?.intensity = 250
+            rim.light?.color = UIColor(red: 0.89, green: 0.91, blue: 0.95, alpha: 1)
             rim.eulerAngles = SCNVector3(-0.28, 2.65, 0)
             scene.rootNode.addChildNode(rim)
 
@@ -110,24 +123,49 @@ struct ConnectPuckSceneView: UIViewRepresentable {
         }
 
         private func applyLighting(to scene: SCNScene, isDark: Bool) {
-            scene.lightingEnvironment.contents = Self.studioEnvironment(isDark: isDark)
+            scene.lightingEnvironment.contents = isDark ? Self.cachedEnvDark : Self.cachedEnvLight
             scene.lightingEnvironment.intensity = isDark ? 1.12 : 1.18
         }
 
-        /// 细腻阳极氧化喷砂原色铝（中性银灰 + 极细各向同性颗粒，无粗糙条纹）
+        private static func configureFiltering(_ prop: SCNMaterialProperty, repeatUV: Bool, uvScale: Float = 1.0) {
+            prop.minificationFilter = .linear
+            prop.magnificationFilter = .linear
+            prop.mipFilter = .linear
+            prop.maxAnisotropy = 8
+            if repeatUV {
+                prop.wrapS = .repeat
+                prop.wrapT = .repeat
+                if uvScale != 1.0 {
+                    prop.contentsTransform = SCNMatrix4MakeScale(uvScale, uvScale, 1)
+                }
+            } else {
+                prop.wrapS = .clamp
+                prop.wrapT = .clamp
+            }
+        }
+
+        /// Pro 细腻阳极氧化喷砂原色铝（512² 法线 + 同源微粗糙度双贴图 + clearCoat 氧化膜 + 8× 各向异性 Mipmap）
         private func beadBlastedAluminum(uvScale: Float) -> SCNMaterial {
             let alum = SCNMaterial()
             alum.lightingModel = .physicallyBased
-            alum.diffuse.contents = UIColor(red: 0.78, green: 0.795, blue: 0.815, alpha: 1)
-            alum.metalness.contents = NSNumber(value: 0.78)
-            alum.roughness.contents = NSNumber(value: 0.42)
+            alum.diffuse.contents = UIColor(red: 0.785, green: 0.80, blue: 0.82, alpha: 1)
+            alum.metalness.contents = NSNumber(value: 0.80)
             alum.fresnelExponent = 2.0
-            if let grain = Self.beadBlastNormal() {
-                alum.normal.contents = grain
+
+            // 阳极氧化微米透明膜层：低强度 + 磨砂粗糙度，弧面边缘呈现丝绒金属光泽
+            alum.clearCoat.contents = NSNumber(value: 0.22)
+            alum.clearCoatRoughness.contents = NSNumber(value: 0.32)
+
+            if let normalImg = Self.cachedBeadMaps.normal {
+                alum.normal.contents = normalImg
                 alum.normal.intensity = 0.14
-                alum.normal.wrapS = .repeat
-                alum.normal.wrapT = .repeat
-                alum.normal.contentsTransform = SCNMatrix4MakeScale(uvScale, uvScale, 1)
+                Self.configureFiltering(alum.normal, repeatUV: true, uvScale: uvScale)
+            }
+            if let roughImg = Self.cachedBeadMaps.roughness {
+                alum.roughness.contents = roughImg
+                Self.configureFiltering(alum.roughness, repeatUV: true, uvScale: uvScale)
+            } else {
+                alum.roughness.contents = NSNumber(value: 0.42)
             }
             return alum
         }
@@ -142,25 +180,25 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             }
         }
 
-        /// 无缝侧面鹅卵石弧环（止于背面肩部 r=0.72，不向圆心塌缩，杜绝极点放射纹）
+        /// 无缝侧面鹅卵石弧环（180 分段每 2° 一段，止于背面肩部 r=0.72，不向圆心塌缩）
         private func makeAluminumRimGeometry(material: SCNMaterial) -> SCNGeometry {
             var profile: [(Float, Float)] = []
             profile.append((0.892, 0.195))
-            for i in 0...14 {
-                let t = Float(i) / 14.0
+            for i in 0...16 {
+                let t = Float(i) / 16.0
                 let ang = Float.pi * 0.5 * (1.0 - t)
                 let r = 0.90 + 0.10 * cosf(ang)
                 let z = 0.03 + 0.165 * sinf(ang)
                 profile.append((r, z))
             }
-            for i in 1...24 {
-                let t = Float(i) / 24.0
+            for i in 1...28 {
+                let t = Float(i) / 28.0
                 let z = 0.03 - t * 0.235
                 let r = 0.72 + 0.28 * powf(max(0, 1 - t * t), 0.62)
                 profile.append((r, z))
             }
 
-            let segs = 120
+            let segs = 180
             let nP = profile.count
             var pNorm: [(Float, Float)] = []
             for i in 0..<nP {
@@ -218,13 +256,13 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             return geo
         }
 
-        /// 平滑微弧背盖：采用平面 XY 投影 UV，彻底消除极点拉伸放射纹
+        /// 平滑微弧背盖（180 分段 + 平面 XY 投影 UV，彻底消除极点拉伸放射纹）
         private func makeBackCapGeometry(material: SCNMaterial) -> SCNGeometry {
             let radius: Float = 0.725
             let zEdge: Float = -0.205
             let domeDepth: Float = 0.014
-            let rings = 14
-            let segs = 120
+            let rings = 16
+            let segs = 180
             var verts: [SCNVector3] = []
             var norms: [SCNVector3] = []
             var uvs: [CGPoint] = []
@@ -277,12 +315,15 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             return geo
         }
 
-        /// 正面 2.5D 微弧圆形玻璃/屏幕网格（修正 CCW 正面绕序朝 +Z，杜绝背面剔除导致屏幕空白）
+        /// 正面 2.5D 微弧圆盘（180 分段 + 正确 CCW 正面绕序朝 +Z，彻底杜绝背面剔除空白）
         private func makeDomedDiscGeometry(radius: Float, zBase: Float, domeHeight: Float,
                                            rings: Int, segs: Int, material: SCNMaterial) -> SCNGeometry {
             var verts: [SCNVector3] = []
             var norms: [SCNVector3] = []
             var uvs: [CGPoint] = []
+            verts.reserveCapacity((rings + 1) * (segs + 1))
+            norms.reserveCapacity((rings + 1) * (segs + 1))
+            uvs.reserveCapacity((rings + 1) * (segs + 1))
             for j in 0...rings {
                 let t = Float(j) / Float(rings)
                 let r = t * radius
@@ -324,13 +365,16 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             return geo
         }
 
-        /// 贴合鹅卵石曲面侧壁的弧形胶囊（按键 / 细缝 / 底部硅胶塞）
+        /// 贴合鹅卵石曲面侧壁的高精度弧形胶囊（32×16 分段，边缘顺滑无折线）
         private func makeRimPillGeometry(alphaCenter: Float, angularHalf: Float, zCenter: Float,
                                          zHalf: Float, proud: Float, material: SCNMaterial) -> SCNGeometry {
-            let uSegs = 20, vSegs = 10
+            let uSegs = 32, vSegs = 16
             var verts: [SCNVector3] = []
             var norms: [SCNVector3] = []
             var uvs: [CGPoint] = []
+            verts.reserveCapacity((vSegs + 1) * (uSegs + 1))
+            norms.reserveCapacity((vSegs + 1) * (uSegs + 1))
+            uvs.reserveCapacity((vSegs + 1) * (uSegs + 1))
             for j in 0...vSegs {
                 let v = Float(j) / Float(vSegs) * 2.0 - 1.0
                 for i in 0...uSegs {
@@ -348,6 +392,7 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             }
             let stride = uSegs + 1
             var indices: [UInt32] = []
+            indices.reserveCapacity(vSegs * uSegs * 6)
             for j in 0..<vSegs {
                 for i in 0..<uSegs {
                     let k0 = UInt32(j * stride + i)
@@ -371,51 +416,46 @@ struct ConnectPuckSceneView: UIViewRepresentable {
 
         private func makePuck() -> SCNNode {
             let g = SCNNode()
-            let rimAlum = beadBlastedAluminum(uvScale: 4.5)
-            let capAlum = beadBlastedAluminum(uvScale: 3.5)
+            let rimAlum = beadBlastedAluminum(uvScale: 3.6)
+            let capAlum = beadBlastedAluminum(uvScale: 2.8)
 
-            // 1. 一体式 CNC 铝合金鹅卵石侧壁 + 平面 UV 无纹光滑微弧背盖
+            // 1. 一体式 CNC 铝合金鹅卵石侧壁（180 分段）+ 平面 XY UV 无放射纹微弧背盖（180 分段）
             g.addChildNode(SCNNode(geometry: makeAluminumRimGeometry(material: rimAlum)))
             g.addChildNode(SCNNode(geometry: makeBackCapGeometry(material: capAlum)))
 
-            // 2. 2.5D 高光黑玻璃边框
-            let bezelMat = SCNMaterial()
-            bezelMat.lightingModel = .physicallyBased
-            bezelMat.diffuse.contents = UIColor(red: 0.025, green: 0.028, blue: 0.035, alpha: 1)
-            bezelMat.metalness.contents = NSNumber(value: 0.06)
-            bezelMat.roughness.contents = NSNumber(value: 0.14)
-            g.addChildNode(SCNNode(geometry: makeDomedDiscGeometry(
-                radius: 0.916, zBase: 0.191, domeHeight: 0.020, rings: 14, segs: 96, material: bezelMat
-            )))
-
-            // 3. 2.5D 微弧 AMOLED 暗夜高对比屏（复用 ConnectPuckScreen，与圆屏首页卡片 1:1 统一）
+            // 2. 屏框合一单片 2.5D 微弧圆盘（2048² 羽化抗锯齿贴图 + 8× 各向异性 Mipmap，彻底消除屏框交界毛边）
             let face = SCNMaterial()
             face.lightingModel = .constant
-            let hud = UIImage(named: "ConnectPuckScreen") ?? Self.darkHeroScreenTexture()
-            face.diffuse.contents = hud
-            face.emission.contents = hud
-            face.emission.intensity = 0.22
+            let unifiedTex = Self.cachedUnifiedFace
+            face.diffuse.contents = unifiedTex
+            Self.configureFiltering(face.diffuse, repeatUV: false)
+            face.emission.contents = unifiedTex
+            face.emission.intensity = 0.16
+            Self.configureFiltering(face.emission, repeatUV: false)
             g.addChildNode(SCNNode(geometry: makeDomedDiscGeometry(
-                radius: 0.858, zBase: 0.197, domeHeight: 0.024, rings: 18, segs: 96, material: face
+                radius: 0.916, zBase: 0.191, domeHeight: 0.025, rings: 22, segs: 180, material: face
             )))
 
-            // 4. 柔和低眩光 2.5D 玻璃反射层
+            // 3. 2.5D 玻璃表层柔和掠射菲涅尔反光罩（覆盖完整 0.916 半径，无双盘台阶毛边）
             let coverMat = SCNMaterial()
             coverMat.lightingModel = .physicallyBased
-            coverMat.diffuse.contents = UIColor(white: 1.0, alpha: 0.02)
+            coverMat.diffuse.contents = UIColor(white: 1.0, alpha: 0.015)
             coverMat.metalness.contents = NSNumber(value: 0.04)
-            coverMat.roughness.contents = NSNumber(value: 0.12)
+            coverMat.roughness.contents = NSNumber(value: 0.08)
+            coverMat.clearCoat.contents = NSNumber(value: 0.65)
+            coverMat.clearCoatRoughness.contents = NSNumber(value: 0.06)
+            coverMat.fresnelExponent = 3.5
             coverMat.transparency = 0.88
             coverMat.transparencyMode = .aOne
             coverMat.blendMode = .alpha
             coverMat.writesToDepthBuffer = false
             let coverNode = SCNNode(geometry: makeDomedDiscGeometry(
-                radius: 0.861, zBase: 0.199, domeHeight: 0.024, rings: 14, segs: 72, material: coverMat
+                radius: 0.916, zBase: 0.193, domeHeight: 0.025, rings: 18, segs: 144, material: coverMat
             ))
-            coverNode.opacity = 0.24
+            coverNode.opacity = 0.22
             g.addChildNode(coverNode)
 
-            // 5. 右侧 CNC 银色双侧键（仅微细机加工浅灰缝，无黑圈）+ 5 麦克沉孔 + 底部硅胶塞/挂绳孔
+            // 4. 右侧 CNC 银色双侧键（微阴影倒角缝，无粗黑圈）+ 5 麦克沉孔 + 底部硅胶塞/挂绳孔
             addSideControls(to: g, aluminum: capAlum)
 
             g.scale = SCNVector3(0.80, 0.80, 0.80)
@@ -423,40 +463,42 @@ struct ConnectPuckSceneView: UIViewRepresentable {
         }
 
         private func addSideControls(to g: SCNNode, aluminum: SCNMaterial) {
+            // 加深微阴影倒角缝，增强 CNC 贴合立体感但绝不成粗黑圈
             let seamMat = SCNMaterial()
             seamMat.lightingModel = .physicallyBased
-            seamMat.diffuse.contents = UIColor(red: 0.36, green: 0.38, blue: 0.41, alpha: 1)
-            seamMat.metalness.contents = NSNumber(value: 0.52)
-            seamMat.roughness.contents = NSNumber(value: 0.58)
+            seamMat.diffuse.contents = UIColor(red: 0.22, green: 0.235, blue: 0.26, alpha: 1)
+            seamMat.metalness.contents = NSNumber(value: 0.45)
+            seamMat.roughness.contents = NSNumber(value: 0.64)
 
             let holeMat = SCNMaterial()
             holeMat.lightingModel = .physicallyBased
-            holeMat.diffuse.contents = UIColor(red: 0.05, green: 0.055, blue: 0.065, alpha: 1)
-            holeMat.metalness.contents = NSNumber(value: 0.10)
-            holeMat.roughness.contents = NSNumber(value: 0.88)
+            holeMat.diffuse.contents = UIColor(red: 0.032, green: 0.036, blue: 0.044, alpha: 1)
+            holeMat.metalness.contents = NSNumber(value: 0.08)
+            holeMat.roughness.contents = NSNumber(value: 0.92)
 
             let siliconeMat = SCNMaterial()
             siliconeMat.lightingModel = .physicallyBased
-            siliconeMat.diffuse.contents = UIColor(red: 0.46, green: 0.48, blue: 0.51, alpha: 1)
+            siliconeMat.diffuse.contents = UIColor(red: 0.44, green: 0.46, blue: 0.49, alpha: 1)
             siliconeMat.metalness.contents = NSNumber(value: 0.04)
-            siliconeMat.roughness.contents = NSNumber(value: 0.84)
+            siliconeMat.roughness.contents = NSNumber(value: 0.86)
 
             let zBtn: Float = 0.005
             // 右上长键（+41°）
-            g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: 0.72, angularHalf: 0.150, zCenter: zBtn, zHalf: 0.040, proud: 0.006, material: seamMat)))
+            g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: 0.72, angularHalf: 0.151, zCenter: zBtn, zHalf: 0.041, proud: 0.006, material: seamMat)))
             g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: 0.72, angularHalf: 0.143, zCenter: zBtn, zHalf: 0.035, proud: 0.022, material: aluminum)))
             // 右下短键（-40°）
-            g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: -0.70, angularHalf: 0.084, zCenter: zBtn, zHalf: 0.038, proud: 0.006, material: seamMat)))
+            g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: -0.70, angularHalf: 0.085, zCenter: zBtn, zHalf: 0.039, proud: 0.006, material: seamMat)))
             g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: -0.70, angularHalf: 0.077, zCenter: zBtn, zHalf: 0.033, proud: 0.020, material: aluminum)))
 
-            // 右侧 5 孔扬声器/麦克开孔
+            // 右侧 5 孔扬声器/麦克沉孔
             for k in -2...2 {
                 let a = 0.01 + Float(k) * 0.080
                 g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: a, angularHalf: 0.016, zCenter: zBtn, zHalf: 0.016, proud: 0.004, material: holeMat)))
             }
 
             // 底部硅胶 USB-C 防尘塞 + 左下挂绳孔
-            g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: -Float.pi * 0.5, angularHalf: 0.21, zCenter: -0.055, zHalf: 0.048, proud: 0.007, material: siliconeMat)))
+            g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: -Float.pi * 0.5, angularHalf: 0.215, zCenter: -0.055, zHalf: 0.050, proud: 0.005, material: seamMat)))
+            g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: -Float.pi * 0.5, angularHalf: 0.208, zCenter: -0.055, zHalf: 0.045, proud: 0.008, material: siliconeMat)))
             g.addChildNode(SCNNode(geometry: makeRimPillGeometry(alphaCenter: -Float.pi * 0.5 - 0.36, angularHalf: 0.020, zCenter: -0.035, zHalf: 0.020, proud: 0.004, material: holeMat)))
         }
 
@@ -479,61 +521,83 @@ struct ConnectPuckSceneView: UIViewRepresentable {
             }
         }
 
-        // MARK: - Helpers
+        // MARK: - Procedural Textures (Cached Once)
 
-        private static func beadBlastNormal(size: Int = 256) -> UIImage? {
-            var heights = [Float](repeating: 0, count: size * size)
+        /// 512² 细腻喷砂法线 + 同源微粗糙度双贴图（0.38~0.45 细微颗粒波动）
+        private static func makeBeadBlastMaps(size: Int = 512) -> (UIImage?, UIImage?) {
+            let count = size * size
+            var heights = [Float](repeating: 0, count: count)
             var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
-            for i in 0..<(size * size) {
+            for i in 0..<count {
                 seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
                 heights[i] = Float((seed >> 33) & 0xFF_FFFF) / Float(0xFF_FFFF)
             }
-            var tmp = heights
-            for _ in 0..<2 {
-                for y in 0..<size {
-                    for x in 0..<size {
-                        var sum: Float = 0
-                        for dy in -1...1 {
-                            let yy = (y + dy + size) % size
-                            for dx in -1...1 {
-                                let xx = (x + dx + size) % size
-                                sum += tmp[yy * size + xx]
-                            }
-                        }
-                        heights[y * size + x] = sum / 9
-                    }
-                }
-                tmp = heights
-            }
-            var pixels = [UInt8](repeating: 255, count: size * size * 4)
-            let strength: Float = 1.6
+            // 1 次 3×3 环形平滑，保持极细阳极氧化微粒质感而不结块
+            var smooth = [Float](repeating: 0, count: count)
             for y in 0..<size {
+                let ym = (y - 1 + size) % size
+                let yp = (y + 1) % size
                 for x in 0..<size {
                     let xm = (x - 1 + size) % size
                     let xp = (x + 1) % size
-                    let ym = (y - 1 + size) % size
-                    let yp = (y + 1) % size
-                    let dx = (heights[y * size + xp] - heights[y * size + xm]) * strength
-                    let dy = (heights[yp * size + x] - heights[ym * size + x]) * strength
-                    let len = sqrt(dx * dx + dy * dy + 1)
-                    let i = (y * size + x) * 4
-                    pixels[i + 0] = UInt8(clamping: Int(((-dx / len) * 0.5 + 0.5) * 255))
-                    pixels[i + 1] = UInt8(clamping: Int(((-dy / len) * 0.5 + 0.5) * 255))
-                    pixels[i + 2] = UInt8(clamping: Int(((1 / len) * 0.5 + 0.5) * 255))
-                    pixels[i + 3] = 255
+                    let sum =
+                        heights[ym * size + xm] + heights[ym * size + x] + heights[ym * size + xp] +
+                        heights[y  * size + xm] + heights[y  * size + x] * 2.0 + heights[y  * size + xp] +
+                        heights[yp * size + xm] + heights[yp * size + x] + heights[yp * size + xp]
+                    smooth[y * size + x] = sum / 10.0
                 }
             }
-            guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-                  let cgImage = CGImage(
-                    width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
-                    space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                    provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
-                  ) else { return nil }
-            return UIImage(cgImage: cgImage)
+
+            var normPixels = [UInt8](repeating: 255, count: count * 4)
+            var roughPixels = [UInt8](repeating: 106, count: count)
+            let strength: Float = 1.5
+            for y in 0..<size {
+                let ym = (y - 1 + size) % size
+                let yp = (y + 1) % size
+                for x in 0..<size {
+                    let xm = (x - 1 + size) % size
+                    let xp = (x + 1) % size
+                    let idx = y * size + x
+                    let dx = (smooth[y * size + xp] - smooth[y * size + xm]) * strength
+                    let dy = (smooth[yp * size + x] - smooth[ym * size + x]) * strength
+                    let len = sqrt(dx * dx + dy * dy + 1.0)
+                    let i = idx * 4
+                    normPixels[i + 0] = UInt8(clamping: Int(((-dx / len) * 0.5 + 0.5) * 255))
+                    normPixels[i + 1] = UInt8(clamping: Int(((-dy / len) * 0.5 + 0.5) * 255))
+                    normPixels[i + 2] = UInt8(clamping: Int(((1.0 / len) * 0.5 + 0.5) * 255))
+                    normPixels[i + 3] = 255
+                    // 同源微粗糙度：0.38..0.45（对应 97..115）
+                    let rVal = 0.38 + smooth[idx] * 0.07
+                    roughPixels[idx] = UInt8(clamping: Int(rVal * 255.0))
+                }
+            }
+
+            var normalImg: UIImage?
+            if let provider = CGDataProvider(data: Data(normPixels) as CFData),
+               let cg = CGImage(
+                width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+               ) {
+                normalImg = UIImage(cgImage: cg)
+            }
+
+            var roughImg: UIImage?
+            if let provider = CGDataProvider(data: Data(roughPixels) as CFData),
+               let cg = CGImage(
+                width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: size,
+                space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+               ) {
+                roughImg = UIImage(cgImage: cg)
+            }
+
+            return (normalImg, roughImg)
         }
 
-        /// 中性金属棚拍环境：顶棚柔光 + 赤道深灰暗带（塑造阳极氧化铝的真实金属反差）+ 底部柔和补光
+        /// 三段式中性金属棚拍环境：亮银顶棚柔光 → 赤道深炭灰反射带 → 柔和底反光
         private static func studioEnvironment(isDark: Bool) -> UIImage {
             let width: CGFloat = 1024, height: CGFloat = 512
             let format = UIGraphicsImageRendererFormat.default()
@@ -544,20 +608,20 @@ struct ConnectPuckSceneView: UIViewRepresentable {
                 let space = CGColorSpaceCreateDeviceRGB()
                 let background: [CGColor] = isDark
                     ? [
-                        UIColor(red: 0.72, green: 0.75, blue: 0.80, alpha: 1).cgColor,
-                        UIColor(red: 0.44, green: 0.46, blue: 0.50, alpha: 1).cgColor,
-                        UIColor(red: 0.14, green: 0.15, blue: 0.18, alpha: 1).cgColor,
-                        UIColor(red: 0.28, green: 0.30, blue: 0.34, alpha: 1).cgColor,
-                        UIColor(red: 0.18, green: 0.19, blue: 0.22, alpha: 1).cgColor
+                        UIColor(red: 0.78, green: 0.80, blue: 0.84, alpha: 1).cgColor,
+                        UIColor(red: 0.46, green: 0.48, blue: 0.52, alpha: 1).cgColor,
+                        UIColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 1).cgColor,
+                        UIColor(red: 0.30, green: 0.32, blue: 0.36, alpha: 1).cgColor,
+                        UIColor(red: 0.17, green: 0.18, blue: 0.21, alpha: 1).cgColor
                     ]
                     : [
-                        UIColor(red: 0.92, green: 0.93, blue: 0.95, alpha: 1).cgColor,
-                        UIColor(red: 0.64, green: 0.66, blue: 0.69, alpha: 1).cgColor,
-                        UIColor(red: 0.22, green: 0.24, blue: 0.27, alpha: 1).cgColor,
-                        UIColor(red: 0.54, green: 0.56, blue: 0.59, alpha: 1).cgColor,
+                        UIColor(red: 0.95, green: 0.96, blue: 0.97, alpha: 1).cgColor,
+                        UIColor(red: 0.66, green: 0.68, blue: 0.70, alpha: 1).cgColor,
+                        UIColor(red: 0.18, green: 0.195, blue: 0.22, alpha: 1).cgColor,
+                        UIColor(red: 0.56, green: 0.58, blue: 0.61, alpha: 1).cgColor,
                         UIColor(red: 0.34, green: 0.36, blue: 0.39, alpha: 1).cgColor
                     ]
-                if let grad = CGGradient(colorsSpace: space, colors: background as CFArray, locations: [0, 0.32, 0.52, 0.76, 1]) {
+                if let grad = CGGradient(colorsSpace: space, colors: background as CFArray, locations: [0, 0.30, 0.51, 0.75, 1]) {
                     cg.drawLinearGradient(grad, start: .zero, end: CGPoint(x: 0, y: height), options: [])
                 }
                 func softbox(_ center: CGPoint, rx: CGFloat, ry: CGFloat, alpha: CGFloat) {
@@ -569,10 +633,48 @@ struct ConnectPuckSceneView: UIViewRepresentable {
                     cg.drawRadialGradient(grad, startCenter: .zero, startRadius: 0, endCenter: .zero, endRadius: rx, options: [])
                     cg.restoreGState()
                 }
-                let boost: CGFloat = isDark ? 0.72 : 0.82
-                softbox(CGPoint(x: width * 0.34, y: height * 0.16), rx: width * 0.38, ry: height * 0.16, alpha: 0.85 * boost)
-                softbox(CGPoint(x: width * 0.82, y: height * 0.34), rx: width * 0.22, ry: height * 0.28, alpha: 0.44 * boost)
-                softbox(CGPoint(x: width * 0.50, y: height * 0.84), rx: width * 0.40, ry: height * 0.12, alpha: 0.22 * boost)
+                let boost: CGFloat = isDark ? 0.76 : 0.86
+                softbox(CGPoint(x: width * 0.34, y: height * 0.15), rx: width * 0.38, ry: height * 0.15, alpha: 0.88 * boost)
+                softbox(CGPoint(x: width * 0.82, y: height * 0.34), rx: width * 0.22, ry: height * 0.28, alpha: 0.46 * boost)
+                softbox(CGPoint(x: width * 0.50, y: height * 0.84), rx: width * 0.40, ry: height * 0.12, alpha: 0.24 * boost)
+            }
+        }
+
+        /// 屏框合一 2048² 抗锯齿贴图：外圈深黑玻璃边框 + 2px 软羽化内沿 + 暗夜高对比屏（ConnectPuckScreen）
+        private static func makeUnifiedFaceTexture() -> UIImage {
+            let side: CGFloat = 2048
+            let format = UIGraphicsImageRendererFormat.default()
+            format.scale = 1
+            format.opaque = true
+            let screenImg = UIImage(named: "ConnectPuckScreen") ?? darkHeroScreenTexture()
+            return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { ctx in
+                let cg = ctx.cgContext
+                // 1. 纯黑高光玻璃外边框底
+                UIColor(red: 0.022, green: 0.025, blue: 0.032, alpha: 1).setFill()
+                cg.fill(CGRect(x: 0, y: 0, width: side, height: side))
+
+                // 2. 屏幕有效显示区（r = 0.858 / 0.916 ≈ 93.67%）
+                let screenRatio: CGFloat = 0.858 / 0.916
+                let inset = side * (1.0 - screenRatio) * 0.5
+                let screenRect = CGRect(x: inset, y: inset, width: side - inset * 2, height: side - inset * 2)
+
+                cg.saveGState()
+                UIBezierPath(ovalIn: screenRect).addClip()
+                screenImg.draw(in: screenRect)
+                cg.restoreGState()
+
+                // 3. 屏框交界处极细腻 4px 软羽化暗角过渡，彻底消除屏框接缝锯齿
+                let center = CGPoint(x: side * 0.5, y: side * 0.5)
+                let rOuter = screenRect.width * 0.5 + 3.0
+                let rInner = screenRect.width * 0.5 - 6.0
+                let colors = [
+                    UIColor(red: 0.022, green: 0.025, blue: 0.032, alpha: 0.0).cgColor,
+                    UIColor(red: 0.022, green: 0.025, blue: 0.032, alpha: 0.85).cgColor,
+                    UIColor(red: 0.022, green: 0.025, blue: 0.032, alpha: 1.0).cgColor
+                ] as CFArray
+                if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 0.72, 1.0]) {
+                    cg.drawRadialGradient(grad, startCenter: center, startRadius: rInner, endCenter: center, endRadius: rOuter, options: [.drawsAfterEndLocation])
+                }
             }
         }
 
@@ -622,7 +724,6 @@ struct ConnectPuckSceneView: UIViewRepresentable {
                     str.draw(at: CGPoint(x: (side - b.width) / 2, y: y - size * 0.78))
                 }
 
-                // 顶部左转圆徽
                 let badge = UIBezierPath(ovalIn: CGRect(x: 428, y: 96, width: 168, height: 168))
                 UIColor(red: 0.09, green: 0.13, blue: 0.19, alpha: 0.9).setFill(); badge.fill()
                 UIColor(red: 0.71, green: 0.80, blue: 0.92, alpha: 0.35).setStroke(); badge.lineWidth = 4; badge.stroke()
@@ -635,7 +736,6 @@ struct ConnectPuckSceneView: UIViewRepresentable {
                 drawCentered("200 m", y: 396, size: 124, weight: .bold, color: .white)
                 drawCentered("即将左转", y: 456, size: 44, weight: .medium, color: UIColor(red: 0.75, green: 0.82, blue: 0.90, alpha: 0.82))
 
-                // 底部纯白速度圆
                 UIColor.white.setFill()
                 UIBezierPath(ovalIn: CGRect(x: 380, y: 664, width: 264, height: 264)).fill()
                 drawCentered("28", y: 810, size: 108, weight: .bold, color: UIColor(red: 0.09, green: 0.11, blue: 0.14, alpha: 1))

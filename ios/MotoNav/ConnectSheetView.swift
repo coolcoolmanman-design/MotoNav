@@ -35,12 +35,16 @@ struct ConnectSheetView: View {
                 .padding(.horizontal, 22)
                 .padding(.top, 18)
 
+                // 0.16.2.250 Pro 抗锯齿：内部以 440×440（~1.7× SSAA）+ 4× MSAA 渲染后再平滑缩回 260×260，压制透明底圆盘外轮廓锯齿
                 ConnectPuckSceneView(
                     spinning: coord.phase == .spinning,
                     spinSeconds: coord.spinSeconds,
                     isDark: isDark
                 )
+                .frame(width: 440, height: 440)
+                .scaleEffect(260.0 / 440.0)
                 .frame(width: 260, height: 260)
+                .clipped()
                 .padding(.top, 4)
 
                 if coord.showBattery {
