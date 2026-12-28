@@ -181,12 +181,16 @@ final class WebMotorSession: ObservableObject {
     @Published var position: MotorPoint?
     @Published var arrived = false
     @Published var overview = false
+    @Published var fitnessCyclingActive = false
+    @Published var dismissRequested = false
+    static var viewPresented = false
     private var cum: [Double] = [], progress = 0.0, timer: Timer?, token = UUID(), announced = ""
     private var stepIndex = 0, rerouting = false
     private var reroutePolicy = MotorReroutePolicy(), rerouteTask: Task<Void, Never>?
     private var routeTolerance = 25.0
     private var roadSent = "", footerSent = ""
     private var lastBleSpeed = "", lastBleTurn = "", lastBleTrip = "", lastBleWeak = "", lastBleTraffic = ""
+    private var weakSentAt = 0.0   // 0.16.2.220（M10）：#x,1 去重，弱信号时不再每秒发
     private var lastMapFeedAt: TimeInterval = 0
     private var startedAt = Date(), tripMeters = 0.0, tripMax = 0, previousFix: CLLocation?
     private var viaProgress: [Double] = [], nextVia = 0, lastFix: Date?
@@ -206,30 +210,37 @@ final class WebMotorSession: ObservableObject {
     /// 地图车头向上用的航向（度，正北为 0，顺时针）
     @Published private(set) var headingDegrees: Double = 0
     private var watchdog: Timer?
-    func start(_ route: MotorRoute, simulate: Bool) {
+    func start(_ route: MotorRoute, simulate: Bool, fitnessCycling: Bool = false) {
         guard route.points.count>=2,!route.steps.isEmpty,!NaviBridge.shared.navigating,
               (route.cum.last ?? 0)>=3,(route.cum.last ?? 0)<=5_000_000,
               route.steps.allSatisfy({route.points.indices.contains($0.end)}) else { return }
         stop(); NaviBridge.shared.stop(); NaviBridge.shared.stopCruise()
         self.route = route; cum = route.cum; progress = 0; stepIndex = 0; simulation = simulate; paused = false; arrived = false; running = true
+        fitnessCyclingActive = fitnessCycling; dismissRequested = false
         tracker=MotorRouteTracker(route.points);confirmedArrival=false;metadataSuspended=false;simulationTick=nil;realHeading=nil
-        speed = 60; reroutePolicy.reset(); routeTolerance = 25; nextVia = 0; lastFix = nil; viaProgress = route.request.vias.map { v in nearestAlong(v) }
+        speed = fitnessCycling ? 25 : 60; reroutePolicy.reset(); routeTolerance = 25; nextVia = 0; lastFix = nil; viaProgress = route.request.vias.map { v in nearestAlong(v) }
         roadSent = ""; footerSent = ""
         lastBleSpeed = ""; lastBleTurn = ""; lastBleTrip = ""; lastBleWeak = ""; lastBleTraffic = ""
         lastMapFeedAt = 0
         startedAt = Date(); tripMeters = 0; tripMax = 0; previousFix = nil
-        announced = ""; status = simulate ? "模拟导航" : "定位导航"; token = UUID()
+        announced = ""; status = simulate ? (fitnessCycling ? "模拟路线骑行" : "模拟导航") : (fitnessCycling ? "路线骑行中" : "定位导航"); token = UUID()
         UIApplication.shared.isIdleTimerDisabled = true
         BadgeBridge.shared.forceExitOnNavigation()
         MapFeeder.shared.onNaviStart(); BleLink.shared.send("C")
         MapFeeder.shared.prepareRoute(key: route.id.uuidString, coords: route.coords)
+        // 0.16.2.243：「选路线骑行」在 "C" 清屏之后立即启动 CyclingSession(.route)，
+        // 确保圆屏稳定进入三页健身骑行模式且不与导航页互相覆盖。
+        if fitnessCycling {
+            CyclingSession.shared.start(mode: .route, simulated: simulate, presentLiveScreen: false)
+        }
         if Settings.shared.overseasNav {
             OverseasOsmMetadata.shared.load(route)
         } else {
             WebRouteMetadata.shared.load(route)
         }
         let sessionToken=token
-        watchdog=Timer.scheduledTimer(withTimeInterval:1,repeats:true) { [weak self] _ in
+        // 0.16.2.220（L4）：.common mode，滚动/拖动地图时 watchdog 不暂停
+        watchdog=Timer(timeInterval:1,repeats:true) { [weak self] _ in
             guard let self=self,self.running,self.token==sessionToken,!self.simulation else { return }
             if let id=self.reroutePolicy.expired(now:ProcessInfo.processInfo.systemUptime) {
                 self.rerouteTask?.cancel()
@@ -243,28 +254,62 @@ final class WebMotorSession: ObservableObject {
                     WebRouteMetadata.shared.push(route:route,progress:self.progress,fresh:false,speed:0)
                 }
                 if Date().timeIntervalSince(self.lastFix ?? self.startedAt)>10 {
-                    self.status="GPS 信号弱，等待新定位";BleLink.shared.send("#x,1")
+                    self.status="GPS 信号弱，等待新定位"
+                    // 0.16.2.220（M10）：#x,1 只在状态变化/每 10s 补发一次，
+                    // 不再每秒与地图 bulk 抢带宽
+                    let nowU = ProcessInfo.processInfo.systemUptime
+                    if self.lastBleWeak != "#x,1" || nowU - self.weakSentAt >= 10 {
+                        self.lastBleWeak = "#x,1"; self.weakSentAt = nowU
+                        BleLink.shared.send("#x,1")
+                    }
+                    // 0.16.2.220（M3 同类）：弱定位持续时车速归零，不冻结在最后值
+                    if self.speed != 0 {
+                        self.speed = 0
+                        if self.lastBleSpeed != "#v,0" { self.lastBleSpeed = "#v,0"; BleLink.shared.send("#v,0") }
+                    }
                 }
             }
         }
-        // 轨迹 Tab：模拟导航不写入行程（含网页非机动车/摩托车模拟）
-        RideRecorder.shared.setRecordingEnabled(!simulate)
+        if let watchdog { RunLoop.main.add(watchdog, forMode: .common) }
+        // 轨迹 Tab：模拟导航与健身路线骑行均不写入普通导航记录（健身骑行由 CyclingSession 完整记录含心率/海拔并手动确认）
+        RideRecorder.shared.setRecordingEnabled(!simulate && !fitnessCycling)
         if simulate {
+            // 0.16.2.224：模拟导航也开后台定位保活，切后台 Timer/onLocation 继续跑、
+            // M04 缓存回放不断（旧版模拟切后台进程挂起、建筑约 25s 后消失）；stop 已有 setPrecise(false) 对应。
+            LocationService.shared.setPrecise(true)
             let generation = token
-            timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 guard let self = self, self.running, self.token == generation else { return }
                 let now=ProcessInfo.processInfo.systemUptime
                 let dt=min(2,max(0,self.simulationTick.map{now-$0} ?? 0.25));self.simulationTick=now
-                if self.paused{return}
+                if self.paused{
+                    if self.fitnessCyclingActive {
+                        let p = self.at(self.progress)
+                        CyclingSession.shared.ingestRouteTelemetry(speedKmh: 0, progressM: self.progress, paused: true, simulated: true, lat: p.lat, lng: p.lng, heading: self.headingDegrees)
+                    }
+                    return
+                }
                 self.progress = min(self.cum.last ?? 0, self.progress + Double(self.speed)/3.6*dt)
                 let p=self.at(self.progress)
                 if let match=self.tracker?.update(p,accuracy:3,now:ProcessInfo.processInfo.systemUptime) {self.confirmedArrival=match.arrived}
                 self.render(p, off: 0)
             }
-        } else { RideRecorder.shared.start("网页路线导航"); LocationService.shared.setPrecise(true) }
+            if let timer { RunLoop.main.add(timer, forMode: .common) }
+        } else {
+            if !fitnessCycling { RideRecorder.shared.start("网页路线导航") }
+            LocationService.shared.setPrecise(true)
+        }
         render(route.points[0], off: 0)
+        Weather.shared.requestSilent()   // 0.16.2.226：按模拟/导航起点城市查天气（跨城缓存失效）
     }
-    func stop(sendCancel:Bool=true) {
+    func stop(sendCancel:Bool=true, triggerCyclingFinish:Bool=true) {
+        // 0.16.2.220（审核 M10）：没在跑就直接返回。旧版无条件清屏蔽/熄屏：
+        // start 内部先 stop、高德导航中误调 stop 会清掉其他会话状态、
+        // 让正在导航的手机熄屏（isIdleTimerDisabled=false）。
+        guard running else { return }
+        let wasFitness = fitnessCyclingActive
+        let wasSim = simulation
+        fitnessCyclingActive = false
         // ui.5：会话结束丢弃导航瞬时帧，避免重连/队列尾帧把圆屏拉回「剩余 0」导航页。
         // 到达分支在 stop() 之后才发 #O 与 A,0，顺序正确。
         BleLink.shared.dropNavigationTransient()
@@ -274,6 +319,18 @@ final class WebMotorSession: ObservableObject {
         if rerouting { BleLink.shared.send("#y,0") }
         if running { Speech.shared.stopNow(); RideRecorder.shared.finish(); RideRecorder.shared.setRecordingEnabled(true); MapFeeder.shared.onNaviEnd(); if sendCancel {BleLink.shared.send("C")}; LocationService.shared.setPrecise(false) }
         running = false; rerouting = false; UIApplication.shared.isIdleTimerDisabled = false
+        if wasFitness && CyclingSession.shared.isActive {
+            if wasSim {
+                CyclingSession.shared.discardRide()
+            } else if triggerCyclingFinish {
+                CyclingSession.shared.freezeForFinish()
+                if Self.viewPresented {
+                    dismissRequested = true
+                } else {
+                    CyclingSession.shared.presentFinishScreen()
+                }
+            }
+        }
     }
     private func at(_ distance: Double) -> MotorPoint {
         guard let route = route else { return MotorPoint(lat: 0,lng: 0) }
@@ -284,19 +341,38 @@ final class WebMotorSession: ObservableObject {
         return MotorPoint(lat: a.lat+(b.lat-a.lat)*ratio,lng: a.lng+(b.lng-a.lng)*ratio)
     }
     func onFix(_ l: CLLocation) {
-        guard running, !simulation, l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 60, abs(l.timestamp.timeIntervalSinceNow) < 15,
-              lastFix == nil || l.timestamp > lastFix! else { return }
+        guard running, !simulation else { return }
+        // 0.16.2.220（审核 H5）：精度超门槛/过期帧不再整帧静默吞掉——
+        // 至少让 watchdog 知道「有帧但弱」，状态文案说清，不误报无 GPS。
+        guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 60, abs(l.timestamp.timeIntervalSinceNow) < 15,
+              lastFix == nil || l.timestamp > lastFix! else {
+            if !rerouting { status = "GPS 信号弱（精度 \(Int(max(0, l.horizontalAccuracy))) 米），等待更好定位" }
+            return
+        }
         let g = MapGeo.wgsToGcj(l.coordinate.latitude,l.coordinate.longitude),point=MotorPoint(lat:g.lat,lng:g.lng)
         guard let match=tracker?.update(point,accuracy:l.horizontalAccuracy,now:ProcessInfo.processInfo.systemUptime) else{return}
         lastFix = l.timestamp;confirmedArrival=match.arrived
         if let previous = previousFix { let d = l.distance(from: previous); if d < 300 { tripMeters += d } }
-        let measuredSpeed=l.speed.isFinite ? min(250,max(0,l.speed*3.6)) : 0
+        // 0.16.2.220（审核 H5）：多普勒无效（l.speed=-1，真机常见）时用
+        // LocationService 位移推速兜底，海外车速不再恒 0（.219 在高德链路
+        // 修掉的问题，海外链路原样存在）。推速也无样本时才归零。
+        let measuredSpeed: Double
+        if LocationService.hasValidDopplerSpeed(l) {
+            measuredSpeed = min(250, max(0, l.speed * 3.6))
+        } else if LocationService.shared.derivedSpeedKmh >= 0,
+                  Date().timeIntervalSince(LocationService.shared.derivedSpeedAt) < 6 {
+            measuredSpeed = Double(min(200, LocationService.shared.derivedSpeedKmh))
+        } else {
+            measuredSpeed = 0
+        }
         previousFix = l; tripMax = max(tripMax,Int(measuredSpeed))
         speed = Int(measuredSpeed)
         if l.course>=0,l.speed>0.3 {realHeading=l.course}
         let now = ProcessInfo.processInfo.systemUptime
         routeTolerance = MotorReroutePolicy.threshold(accuracy: l.horizontalAccuracy)
-        if match.offset <= routeTolerance { progress = max(progress, match.progress) }
+        // 0.16.2.220（M8）：tracker 已做小幅回退确认，这里直接采信其 progress，
+        // 不再 max() 只进不退（GPS 前跳后剩余距离永久偏小）。
+        if match.offset <= routeTolerance { progress = match.progress }
         let shouldReplan = reroutePolicy.observe(offset: match.offset, accuracy: l.horizontalAccuracy, now: now)
         if !rerouting {
             status=match.offset>routeTolerance ? "已偏离路线 · 距路线 \(Int(match.offset)) 米" : "\(route?.request.bicycle == true ? "非机动车" : "摩托车")导航 · 定位精度 \(Int(l.horizontalAccuracy)) 米"
@@ -311,7 +387,10 @@ final class WebMotorSession: ObservableObject {
         if shouldReplan, !rerouting { replan(point) }
     }
     private func replan(_ point: MotorPoint) {
-        guard running, !simulation, let route = route,
+        // 0.16.2.220（H4）：旧重算请求未结束禁止新一轮并发（watchdog 超时后
+        // rerouting 已复位但底层请求可能还在收尾，靠 rerouteTask 是否存在把关；
+        // finishReroute/超时路径都会清掉它）。
+        guard running, !simulation, let route = route, rerouteTask == nil,
               let requestID = reroutePolicy.begin(now: ProcessInfo.processInfo.systemUptime) else { return }
         let generation = token
         replanStartedAt = ProcessInfo.processInfo.systemUptime
@@ -320,6 +399,7 @@ final class WebMotorSession: ObservableObject {
         WebRouteMetadata.shared.stop(); OverseasOsmMetadata.shared.stop(); metadataSuspended = true; BleLink.shared.send("#y,1")
         var request = route.request; request.start = point; request.vias = Array(request.vias.dropFirst(nextVia))
         rerouteTask = Task { @MainActor [weak self] in
+            defer { if self?.token == generation { self?.rerouteTask = nil } }
             guard let self = self, self.running, self.token == generation, self.reroutePolicy.pending == requestID, !Task.isCancelled else { return }
             do {
                 let routes = try await MotorRoutes.load(request)
@@ -339,7 +419,10 @@ final class WebMotorSession: ObservableObject {
                 self.finishReroute(requestID, success: true)
             } catch {
                 if self.token == generation, self.reroutePolicy.pending == requestID {
-                    self.status = "重算失败，保留原路线：\(error.localizedDescription)"
+                    // 取消（watchdog 超时/会话结束）不报「重算失败」吓用户
+                    if !(error is CancellationError) {
+                        self.status = "重算失败，保留原路线：\(error.localizedDescription)"
+                    }
                     self.finishReroute(requestID, success: false)
                 }
             }
@@ -348,7 +431,9 @@ final class WebMotorSession: ObservableObject {
     private func finishReroute(_ id: UUID, success: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         guard reroutePolicy.finish(id, now: now, success: success) else { return }
-        rerouting = false; rerouteTask = nil; BleLink.shared.send("#y,0")
+        rerouting = false; BleLink.shared.send("#y,0")
+        // 0.16.2.220（H4）：不在这里清 rerouteTask——watchdog 超时取消后底层
+        // 请求可能还在收尾，Task 自己结束时才清，期间 replan 不并发新请求。
     }
     private func nearestAlong(_ p: MotorPoint) -> Double {
         guard let route = route else { return 0 }
@@ -359,6 +444,7 @@ final class WebMotorSession: ObservableObject {
         guard running, let route = route else { return }
         position = p
         while stepIndex < route.steps.count-1 && progress+2 >= cum[route.steps[stepIndex].end] { stepIndex += 1 }
+        while stepIndex > 0 && progress+2 < cum[route.steps[stepIndex-1].end] { stepIndex -= 1 }   // 0.16.2.220（M8）：progress 回退时 step 同步退
         let step = route.steps[stepIndex]
         let fraction=min(1,max(0,(cum[step.end]-progress)/max(0.001,cum[step.end]-cum[min(step.start,step.end)])))
         let distance=step.distance>0 ? Int((Double(step.distance)*fraction).rounded()) : max(0,Int(cum[step.end]-progress))
@@ -378,6 +464,9 @@ final class WebMotorSession: ObservableObject {
         let geometryHeading = atan2((ahead.lng-p.lng)*cos(p.lat * .pi/180),ahead.lat-p.lat)*180 / .pi
         let heading = simulation ? geometryHeading : (realHeading ?? geometryHeading)
         headingDegrees = heading
+        if fitnessCyclingActive {
+            CyclingSession.shared.ingestRouteTelemetry(speedKmh: Double(speed), progressM: progress, paused: paused, simulated: simulation, lat: p.lat, lng: p.lng, heading: heading)
+        }
         // 0.16.2.199：海外/模拟 4Hz 渲染节流 BLE 下发（去重 + 位置 2Hz），防止高并发大包传输期间撑爆圆屏内部堆导致重启
         let nowUptime = ProcessInfo.processInfo.systemUptime
         if !simulation || (nowUptime - lastMapFeedAt) >= 0.50 {
@@ -392,9 +481,12 @@ final class WebMotorSession: ObservableObject {
         // 0.16.2.214：Google Routes v2 实时路况分段 → 圆屏 #u 绿/黄/红拥堵彩线
         if overseas {
             var tm = "#u"
+            // 0.16.2.220（M2）：按 BLE 实际可写长度截断（优先保留前方路段，
+            // trafficSegments 本就按沿程升序），不再写死 480 字符超 MTU 被截断丢弃
+            let uCap = max(60, min(480, BleLink.shared.maxWrite - 8))
             for sg in route.trafficSegments {
                 let part = ",\(sg.startM),\(sg.endM),\(sg.status)"
-                if tm.count + part.count > 480 { break }
+                if tm.utf8.count + part.utf8.count > uCap { break }
                 tm += part
             }
             if tm != lastBleTraffic { lastBleTraffic = tm; BleLink.shared.send(tm) }
@@ -668,6 +760,7 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     private var gRoute: GMSPolyline?
     private var gStart: GMSMarker?
     private var gEnd: GMSMarker?
+    private var gVias: [GMSMarker] = []
     private var gCurrent: GMSMarker?
 
     // MARK: - 安装
@@ -675,7 +768,7 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
     func switchProvider(toGoogle: Bool, in container: UIView) {
         mkMap?.removeFromSuperview(); mkMap = nil
         gmsMap?.removeFromSuperview(); gmsMap = nil
-        gRoute = nil; gStart = nil; gEnd = nil; gCurrent = nil
+        gRoute = nil; gStart = nil; gEnd = nil; gVias.removeAll(); gCurrent = nil
         routeKey = nil; didFitOverview = false
         if toGoogle { installGoogle(in: container) } else { installApple(in: container) }
     }
@@ -771,6 +864,12 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
             if let first = coords.first {
                 let a = MKPointAnnotation(); a.coordinate = first; a.title = "起"; map.addAnnotation(a)
             }
+            for (idx, via) in st.route.request.vias.enumerated() where MotorRequest.valid(via.lat, via.lng) {
+                let a = MKPointAnnotation()
+                a.coordinate = CLLocationCoordinate2D(latitude: via.lat, longitude: via.lng)
+                a.title = "经\(idx + 1)"
+                map.addAnnotation(a)
+            }
             if let last = coords.last {
                 let a = MKPointAnnotation(); a.coordinate = last; a.title = "终"; map.addAnnotation(a)
             }
@@ -836,6 +935,13 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
                 m.map = map
                 gStart = m
             }
+            for (idx, via) in st.route.request.vias.enumerated() where MotorRequest.valid(via.lat, via.lng) {
+                let m = GMSMarker(position: CLLocationCoordinate2D(latitude: via.lat, longitude: via.lng))
+                m.icon = OverseasMotorMap.viaDot(index: idx + 1)
+                m.groundAnchor = CGPoint(x: 0.5, y: 0.5)
+                m.map = map
+                gVias.append(m)
+            }
             if let last = st.route.points.last, MotorRequest.valid(last.lat, last.lng) {
                 let m = GMSMarker(position: CLLocationCoordinate2D(latitude: last.lat, longitude: last.lng))
                 m.icon = OverseasMotorMap.dot(color: .systemRed, size: 10)
@@ -881,6 +987,8 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
         gRoute?.map = nil; gRoute = nil
         gStart?.map = nil; gStart = nil
         gEnd?.map = nil; gEnd = nil
+        for m in gVias { m.map = nil }
+        gVias.removeAll()
         gCurrent?.map = nil; gCurrent = nil
     }
 
@@ -939,13 +1047,26 @@ final class OverseasMotorMapCoordinator: NSObject, MKMapViewDelegate, UIGestureR
 
     func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
         if annotation is MKUserLocation { return nil }
-        let current = annotation.title == "当前位置"
-        let id = current ? "ov-current" : (annotation.title == "起" ? "ov-start" : "ov-end")
+        let title = (annotation.title ?? nil) ?? ""
+        let current = title == "当前位置"
+        if title.hasPrefix("经") {
+            let idx = Int(title.dropFirst()) ?? 1
+            let id = "ov-via-\(idx)"
+            let v = mapView.dequeueReusableAnnotationView(withIdentifier: id)
+                ?? MKAnnotationView(annotation: annotation, reuseIdentifier: id)
+            v.annotation = annotation
+            v.image = OverseasMotorMap.viaDot(index: idx)
+            v.centerOffset = .zero
+            v.canShowCallout = false
+            v.displayPriority = .required
+            return v
+        }
+        let id = current ? "ov-current" : (title == "起" ? "ov-start" : "ov-end")
         let v = mapView.dequeueReusableAnnotationView(withIdentifier: id)
             ?? MKAnnotationView(annotation: annotation, reuseIdentifier: id)
         v.annotation = annotation
         let color: UIColor = current ? UIColor(red: 0.12, green: 0.55, blue: 1, alpha: 1)
-            : (annotation.title == "起" ? .systemGreen : .systemRed)
+            : (title == "起" ? .systemGreen : .systemRed)
         v.image = OverseasMotorMap.dot(color: color, size: current ? 16 : 10)
         v.centerOffset = .zero
         v.canShowCallout = false
@@ -967,15 +1088,46 @@ private extension OverseasMotorMap {
             c.strokeEllipse(in: CGRect(x: 2, y: 2, width: d, height: d))
         }
     }
+
+    static func viaDot(index: Int) -> UIImage {
+        let d: CGFloat = 22
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: d + 4, height: d + 4))
+        return renderer.image { ctx in
+            let c = ctx.cgContext
+            let rect = CGRect(x: 2, y: 2, width: d, height: d)
+            c.setFillColor(UIColor(red: 0.08, green: 0.72, blue: 0.88, alpha: 1).cgColor)
+            c.fillEllipse(in: rect)
+            c.setStrokeColor(UIColor.white.cgColor)
+            c.setLineWidth(2)
+            c.strokeEllipse(in: rect)
+            let label = "经\(index)" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 9.5, weight: .bold),
+                .foregroundColor: UIColor.white
+            ]
+            let sz = label.size(withAttributes: attrs)
+            label.draw(at: CGPoint(x: rect.midX - sz.width / 2, y: rect.midY - sz.height / 2), withAttributes: attrs)
+        }
+    }
 }
 
 struct WebMotorView: View {
     @ObservedObject var guide=WebMotorSession.shared
     var mode: IndependentMode = .motorcycle
+    var forFitnessCycling: Bool = false
     var body: some View {
         Group {
             if guide.running || guide.arrived { IndependentNavigationView() }
-            else { IndependentPlannerView(mode:mode) }
+            else { IndependentPlannerView(mode: mode, forFitnessCycling: forFitnessCycling) }
+        }
+        .onAppear { WebMotorSession.viewPresented = true }
+        .onDisappear {
+            WebMotorSession.viewPresented = false
+            if CyclingSession.shared.pendingFinishRide != nil && !CyclingSession.shared.showLiveScreen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    CyclingSession.shared.presentFinishScreen()
+                }
+            }
         }
     }
 }

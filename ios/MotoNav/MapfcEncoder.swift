@@ -29,7 +29,7 @@ enum MapfcEncoder {
     static let srcEdge   = 0x0000FF
     static let srcPassed = 0xFF0000
 
-    static let sideLitMax = 160
+    static let sideLitMax = 110  // .235 墙面少落最浅sideLit，多sideMid加深轮廓
     static let sideMidMax = 224
 
     struct Meta {
@@ -53,6 +53,13 @@ enum MapfcEncoder {
         let dark: [UInt8]
         let count: Int
         let pixels: Int
+        /// 0.16.2.224：上三分之一带（远景）的楼像素数，覆盖率验收用。
+        var topPixels: Int {
+            let rows = h / 3
+            var c = 0
+            for i in 0..<(rows * w) where alpha[i] == 255 { c += 1 }
+            return c
+        }
     }
 
     static let bldHard = 6
@@ -60,9 +67,35 @@ enum MapfcEncoder {
     private static let bldMinPx = 12
     private static let bldMinSide = 3
     private static let bldMinFill = 6
-    private static let bldRoofTol: Float = 0.04
-    private static let bldSideFull: Float = 0.15
     private static let bldMaxShare: Double = 0.6
+
+    /// 楼面明暗分类参数集（0.16.2.223 海外 3D 优化 B1/B2/B3）：
+    /// - roofTol：r = 1 − lum/roof 小于此值判屋顶；sideFull：r 达到此值算全暗墙；
+    /// - bevel：底边/右侧 2~3px 倒角补墙（保证每栋楼有前侧暗墙 + 右侧亮墙）；
+    /// - directional：按像素相对楼块质心的世界方位调 dark（南/东亮、北/西暗，随 bearing 旋转）。
+    /// 高德源侧墙反差大，保持 S3-Gate 原标定且不补墙/不做方向光照，避免国内观感回退；
+    /// Google 原生 3D 墙面反差小于高德，阈值介于高德与 Apple 之间；Apple 反差最柔，阈值最低。
+    struct Shading {
+        let roofTol: Float
+        let sideFull: Float
+        let bevel: Bool
+        let directional: Bool
+        // 0.16.2.224：掩膜准入按源分开。海外屋顶与地面色差小、远景单栋像素少，
+        // 高德标定（差≥6、块≥12px、边≥3px）会把远景小楼整栋丢弃（上半屏无楼主因之一）；
+        // Google 放宽到 4/6/2，Apple 浅灰屋顶更柔用 3/6/2（与预检统一，修终检整片过滤）。
+        let hard: Int
+        let minPx: Int
+        let minSide: Int
+        let bevelPx: Int   // 0.16.2.226：倒角补墙深度（px），按源 m/px 折算同一物理墙高
+        var bevelUpgrade: Bool = false  // .227 Apple：补墙可升级已捕获的浅墙
+        static let amap = Shading(roofTol: 0.04, sideFull: 0.15, bevel: false, directional: false, hard: 6, minPx: 12, minSide: 3, bevelPx: 0)
+        static let google = Shading(roofTol: 0.012, sideFull: 0.055, bevel: true, directional: true, hard: 3, minPx: 4, minSide: 2, bevelPx: 4, bevelUpgrade: true)  // .235 墙面加深
+        // 0.16.2.226 Apple 白楼根因：realistic 屋顶/墙面同为近白、亮度差极小，
+        // 绝大多数楼像素落 roof 类（浅青屋顶色）+ 倒角仅 2~3px（Apple 0.70m/px
+        // 只折 1.4~2.1m 墙），整栋读成一片白。阈值再压（0.008/0.045）让微弱
+        // 墙面明暗进 side 类，倒角加深到 6px（≈4.2m）保证前/右侧墙三阶齐全。
+        static let apple = Shading(roofTol: 0.008, sideFull: 0.030, bevel: true, directional: true, hard: 3, minPx: 6, minSide: 2, bevelPx: 6, bevelUpgrade: true)  // .227 离线变体C：side42.7% lit23.8/mid13.8/dark5.1
+    }
 
     private static func lum(_ c: UInt32) -> Int {
         Int((c >> 16) & 0xFF) * 299 + Int((c >> 8) & 0xFF) * 587 + Int(c & 0xFF) * 114
@@ -79,14 +112,16 @@ enum MapfcEncoder {
         Int((c >> 16) & 0xFF) > Int(c & 0xFF) + 4
     }
 
+    /// bearing 为截图相机朝向（度，画面上方 = 前进方向），仅 directional 参数集（海外两源）使用。
     static func buildingMask(plain: [UInt32], with: [UInt32], w: Int, h: Int,
-                             hardThreshold: Int = bldHard,
-                             appleShading: Bool = false) -> BuildingMask? {
+                             hardThreshold: Int? = nil,
+                             shading: Shading = .amap,
+                             bearing: Double = 0) -> BuildingMask? {
         let n = w * h
         guard plain.count == n, with.count == n else { return nil }
-        let hardTh = max(2, hardThreshold)
-        let roofTol: Float = appleShading ? 0.015 : bldRoofTol
-        let sideFull: Float = appleShading ? 0.065 : bldSideFull
+        let hardTh = max(2, hardThreshold ?? shading.hard)
+        let roofTol = shading.roofTol
+        let sideFull = shading.sideFull
         var d = [Int](repeating: 0, count: n)
         var hard = [Bool](repeating: false, count: n)
         var hardCount = 0
@@ -95,10 +130,23 @@ enum MapfcEncoder {
             d[i] = v
             if v >= hardTh { hard[i] = true; hardCount += 1 }
         }
-        if Double(hardCount) > Double(n) * bldMaxShare { return nil }
+        if Double(hardCount) > Double(n) * bldMaxShare {
+            // 0.16.2.224：差分超载（Apple realistic vs flat 的地形/标签全图差异等）不再直接判 nil
+            // （nil 会让建筑与地面同色、整帧无楼），自适应抬高阈值重算，上限 12。
+            if hardTh < 12 {
+                return buildingMask(plain: plain, with: with, w: w, h: h,
+                                    hardThreshold: hardTh + 3, shading: shading, bearing: bearing)
+            }
+            return nil
+        }
 
         var alpha = [UInt8](repeating: 0, count: n)
         var dark = [UInt8](repeating: 0, count: n)
+        // B3 方向光照因子（仅海外两源分配）：逐像素相对所属楼块质心的方位权重，
+        // 在倒角补墙之后统一乘到 dark 上，实测墙与合成倒角墙同享一套朝向明暗。
+        var dirFactor: [Float]? = shading.directional ? [Float](repeating: 1, count: n) : nil
+        let brgRad = bearing * Double.pi / 180.0
+        let sinB = Float(sin(brgRad)), cosB = Float(cos(brgRad))
         var seen = [Bool](repeating: false, count: n)
         var q = [Int](repeating: 0, count: n)
         var count = 0, pixels = 0
@@ -108,9 +156,11 @@ enum MapfcEncoder {
             var head = 0, tail = 0
             q[tail] = s; tail += 1; seen[s] = true
             var x0 = s % w, x1 = x0, y0 = s / w, y1 = y0
+            var sumX = 0, sumY = 0
             while head < tail {
                 let p = q[head]; head += 1
                 let x = p % w, y = p / w
+                sumX += x; sumY += y
                 if x < x0 { x0 = x }; if x > x1 { x1 = x }
                 if y < y0 { y0 = y }; if y > y1 { y1 = y }
                 if x > 0 && hard[p - 1] && !seen[p - 1] { seen[p - 1] = true; q[tail] = p - 1; tail += 1 }
@@ -119,11 +169,14 @@ enum MapfcEncoder {
                 if y + 1 < h && hard[p + w] && !seen[p + w] { seen[p + w] = true; q[tail] = p + w; tail += 1 }
             }
             let bw = x1 - x0 + 1, bh = y1 - y0 + 1
-            if tail < bldMinPx || bw < bldMinSide || bh < bldMinSide || tail * bldMinFill < bw * bh { continue }
+            if tail < shading.minPx || bw < shading.minSide || bh < shading.minSide || tail * bldMinFill < bw * bh { continue }
             var ls = [Int](repeating: 0, count: tail)
             for k in 0..<tail { ls[k] = lum(with[q[k]]) }
             ls.sort()
             let roof = max(1, ls[min(tail - 1, tail * 9 / 10)])
+            // B3：质心 + 归一化半径（包围盒半长边，下限 4px 防小楼权重爆表）
+            let cxF = Float(sumX) / Float(tail), cyF = Float(sumY) / Float(tail)
+            let radius = max(4.0, Float(max(bw, bh)) * 0.5)
             for k in 0..<tail {
                 let p = q[k]
                 let r = 1.0 - Float(lum(with[p])) / Float(roof)
@@ -134,33 +187,60 @@ enum MapfcEncoder {
                     let frac = max(0.35, min(1.0, r / sideFull))
                     dark[p] = UInt8((frac * 255.0).rounded())
                 }
+                if dirFactor != nil {
+                    // 屏幕偏移 (dx 右, dy 下) → 世界 (东, 北)：画面上方 = bearing 前进方向。
+                    // 右向量 = (cosB, −sinB)，前向量 = (sinB, cosB)，dy 向下即 −前向。
+                    let dx = Float(p % w) - cxF, dy = Float(p / w) - cyF
+                    let east = dx * cosB - dy * sinB
+                    let north = -dx * sinB - dy * cosB
+                    // 东南亮、西北暗：s = (东 − 北)/(√2·radius) ∈ [−1, 1]，
+                    // dark 乘 (1 − 0.30·s)：东南侧最亮 ×0.70、西北侧最暗 ×1.30。
+                    let s = max(-1.0, min(1.0, (east - north) / (1.4142 * radius)))
+                    dirFactor?[p] = 1.0 - 0.30 * s
+                }
             }
             count += 1; pixels += tail
         }
 
-        // Apple Maps 浅色 3D 建筑本身侧墙反差较柔：对楼块底边/右侧边缘补齐立体倒角，
-        // 让每栋海外楼在样式 16/17/18 下都呈现与国内高德 M04 一致的「冰蓝屋顶 + 深海蓝立体侧墙」层次。
-        if appleShading && count > 0 {
+        // B2：海外两源（Google/Apple）原生 3D 侧墙反差都比高德柔，低层密集区单栋像素少、
+        // 侧墙容易被分类吞掉：对楼块底边/右侧边缘补齐 2~3px 立体倒角，
+        // 让每栋海外楼在样式 16/17/18 下都呈现与国内高德 M04 一致的屋顶 + 立体侧墙层次。
+        if shading.bevel && count > 0 {
+            let bp = max(2, shading.bevelPx)
             for y in 0..<h {
                 let row = y * w
                 for x in 0..<w {
                     let p = row + x
-                    guard alpha[p] == 255, dark[p] == 0 else { continue }
-                    let below1 = (y + 1 < h) ? alpha[p + w] : 0
-                    let below2 = (y + 2 < h) ? alpha[p + 2 * w] : 0
-                    let below3 = (y + 3 < h) ? alpha[p + 3 * w] : 0
-                    if below1 == 0 || below2 == 0 {
-                        dark[p] = 220   // 前侧阴影墙（sideDark）
-                    } else if below3 == 0 {
-                        dark[p] = 155   // 过渡侧墙（sideMid）
+                    guard alpha[p] == 255, dark[p] == 0 || shading.bevelUpgrade else { continue }
+                    // 到楼块底边的距离（向下 bp+1 内找非楼像素）
+                    var belowDist = bp + 1
+                    for d in 1...(bp + 1) {
+                        if y + d >= h || alpha[p + d * w] == 0 { belowDist = d; break }
+                    }
+                    if belowDist <= 2 {
+                        dark[p] = max(dark[p], shading.bevelUpgrade ? 240 : 220)   // 前侧阴影墙（sideDark）
+                    } else if belowDist <= bp {
+                        dark[p] = max(dark[p], shading.bevelUpgrade ? 180 : 155)   // 过渡侧墙（sideMid）
                     } else {
-                        let right1 = (x + 1 < w) ? alpha[p + 1] : 0
-                        let right2 = (x + 2 < w) ? alpha[p + 2] : 0
-                        if right1 == 0 || right2 == 0 {
-                            dark[p] = 105 // 右侧受光墙（sideLit）
+                        var rightDist = bp + 1
+                        for d in 1...(bp + 1) {
+                            if x + d >= w || alpha[p + d] == 0 { rightDist = d; break }
+                        }
+                        if rightDist <= max(2, bp - 2) {
+                            dark[p] = max(dark[p], 105) // 右侧受光墙（sideLit）
                         }
                     }
                 }
+            }
+        }
+
+        // B3 落地：方向因子统一乘到所有墙面像素（实测墙 + 倒角补墙），屋顶 dark=0 不受影响；
+        // 下限 40 保证最亮侧墙仍是 sideLit 而不塌回屋顶，上限 255 截断。
+        // 性能：530² 一趟线性扫描，与既有倒角/软边缘同级；国内路径 dirFactor 为 nil 直接跳过。
+        if let dirFactor, count > 0 {
+            for p in 0..<n where dark[p] > 0 {
+                let v = Float(dark[p]) * dirFactor[p]
+                dark[p] = UInt8(max(40.0, min(255.0, v.rounded())))
             }
         }
 
@@ -309,15 +389,28 @@ enum MapfcEncoder {
     }
 
     static func encodeM04(plain: [UInt32], withBuildings: [UInt32], w: Int, h: Int, meta: Meta,
-                          hardThreshold: Int = bldHard,
-                          baseKind: BaseKind = .amap) -> (data: Data, bldCount: Int, ncol: Int)? {
+                          hardThreshold: Int? = nil,
+                          baseKind: BaseKind = .amap) -> (data: Data, bldCount: Int, ncol: Int, bldPixels: Int, topPixels: Int, diffPixels: Int, maskNil: Bool)? {
         guard w > 0, h > 0, w <= 640, h <= 640, w * h <= 640 * 512 else { return nil }
         let n = w * h
         guard plain.count == n, withBuildings.count == n else { return nil }
 
-        // 1) S3-Gate A7 双截图楼块掩膜（纯亮度差分；Google 原生 3D 与高德同构，仅 Apple 需柔和侧墙增强）
+        // 1) S3-Gate A7 双截图楼块掩膜（纯亮度差分；0.16.2.223 起按源选 Shading 参数集：
+        //    高德原标定 / Google 0.02·0.08+倒角+方向光照 / Apple 0.015·0.065+倒角+方向光照）
+        let shading: Shading
+        switch baseKind {
+        case .amap: shading = .amap
+        case .googleSemantic: shading = .google
+        case .apple: shading = .apple
+        }
+        // 0.16.2.229 原因码差分统计：diffPixels = 逐像素色差 ≥ hard 阈值的像素数，
+        // 区分 NO_BLD（差分=0，plain/with 无楼差）与 MASK_NIL（差分>0 但掩膜 nil）。
+        let hardTh = max(2, hardThreshold ?? shading.hard)
+        var diffPixels = 0
+        for i in 0..<n where chDiff(plain[i], withBuildings[i]) >= hardTh { diffPixels += 1 }
         let mask = buildingMask(plain: plain, with: withBuildings, w: w, h: h,
-                                hardThreshold: hardThreshold, appleShading: baseKind == .apple)
+                                hardThreshold: hardThreshold, shading: shading,
+                                bearing: meta.bearing)
         let basePixels = mask != nil ? plain : withBuildings
 
         // 2) 底图语义分类
@@ -406,7 +499,8 @@ enum MapfcEncoder {
         u16(mt.table.count); u16(0)
         for entry in mt.table { u16(Int(entry)) }
         out.append(z)
-        return (out, mask?.count ?? 0, mt.table.count)
+        return (out, mask?.count ?? 0, mt.table.count, mask?.pixels ?? 0, mask?.topPixels ?? 0,
+                diffPixels, mask == nil)
     }
 
     /// 16×16 分块 8bit 布局（同 S3-Gate FullColor.pack8 / 固件 mapfc_tile_off）

@@ -36,7 +36,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.example.motonav.NWW8R88N2N</string>
+			<string>com.example.motonav</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>motonav</string>
@@ -61,6 +61,12 @@
 	<string>在圆屏显示系统音乐 App 的歌曲并控制播放、暂停及切歌</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>连接车把上的圆屏，把导航信息发过去</string>
+	<key>NSMotionUsageDescription</key>
+	<string>骑行码表需要使用气压计实时测量海拔、坡度与累计爬升</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>读取 Apple Watch 骑行心率与动态热量并同步到圆屏码表</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>在您手动勾选后将自行车骑行记录与轨迹写入 Apple 健身</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>导航、搜索附近地点、查当地天气需要用到位置</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

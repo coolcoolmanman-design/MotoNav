@@ -1,13 +1,16 @@
 import SwiftUI
 
-/// AirPods 风格连接底栏：3D 圆盘 + 状态 + 可选电量。
+/// AirPods 风格连接底栏：微雪 1.75 寸 C 型鹅卵石 3D 圆盘 + 黑夜/白天自适应 + 状态 + 电量。
 struct ConnectSheetView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var coord = ConnectAnimationCoordinator.shared
     @ObservedObject var ble = BleLink.shared
 
+    private var isDark: Bool { colorScheme == .dark }
+
     var body: some View {
         ZStack(alignment: .bottom) {
-            Color.black.opacity(0.45)
+            Color.black.opacity(isDark ? 0.58 : 0.42)
                 .ignoresSafeArea()
                 .onTapGesture { /* 连接中不点空白关闭 */ }
 
@@ -16,16 +19,16 @@ struct ConnectSheetView: View {
                     Spacer(minLength: 36)
                     Text(coord.deviceTitle)
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(Color(white: 0.1))
+                        .foregroundColor(isDark ? Color(red: 0.96, green: 0.97, blue: 0.99) : Color(white: 0.1))
                     Spacer(minLength: 0)
                     Button {
                         coord.dismiss()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundColor(Color(white: 0.35))
+                            .foregroundColor(isDark ? Color.white.opacity(0.75) : Color(white: 0.35))
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(Color(white: 0.92)))
+                            .background(Circle().fill(isDark ? Color.white.opacity(0.12) : Color(white: 0.92)))
                     }
                     .buttonStyle(.plain)
                 }
@@ -34,7 +37,8 @@ struct ConnectSheetView: View {
 
                 ConnectPuckSceneView(
                     spinning: coord.phase == .spinning,
-                    spinSeconds: coord.spinSeconds
+                    spinSeconds: coord.spinSeconds,
+                    isDark: isDark
                 )
                 .frame(width: 260, height: 260)
                 .padding(.top, 4)
@@ -45,11 +49,11 @@ struct ConnectSheetView: View {
                             batteryGlyph
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(Color(white: 0.15))
+                                .foregroundColor(isDark ? Color.white.opacity(0.85) : Color(white: 0.15))
                         }
                         Text(batteryLabel)
                             .font(.system(size: 28, weight: .semibold))
-                            .foregroundColor(Color(white: 0.1))
+                            .foregroundColor(isDark ? Color(red: 0.96, green: 0.97, blue: 0.99) : Color(white: 0.1))
                     }
                     .padding(.top, 4)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -57,9 +61,11 @@ struct ConnectSheetView: View {
 
                 Text(connectStatusLabel)
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(coord.phase == .connected
-                                     ? Color(red: 0.2, green: 0.55, blue: 0.3)
-                                     : Color(white: 0.28))
+                    .foregroundColor(
+                        coord.phase == .connected
+                            ? (isDark ? Color(red: 0.20, green: 0.83, blue: 0.60) : Color(red: 0.12, green: 0.54, blue: 0.30))
+                            : (isDark ? Color.white.opacity(0.72) : Color(white: 0.28))
+                    )
                     .padding(.top, 8)
 
                 HStack(spacing: 6) {
@@ -68,20 +74,34 @@ struct ConnectSheetView: View {
                     Text(coord.footerHint)
                         .font(.system(size: 12, weight: .medium))
                 }
-                .foregroundColor(Color(white: 0.55))
+                .foregroundColor(isDark ? Color.white.opacity(0.50) : Color(white: 0.55))
+                .padding(.top, 4)
                 .padding(.bottom, 22)
             }
             .frame(maxWidth: 390)
             .background(
                 RoundedRectangle(cornerRadius: 38, style: .continuous)
-                    .fill(Color.white)
-                    .shadow(color: .black.opacity(0.28), radius: 24, y: 12)
+                    .fill(
+                        LinearGradient(
+                            colors: isDark
+                                ? [Color(red: 0.13, green: 0.14, blue: 0.17), Color(red: 0.09, green: 0.10, blue: 0.13)]
+                                : [Color.white, Color(red: 0.965, green: 0.97, blue: 0.98)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 38, style: .continuous)
+                            .stroke(isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(isDark ? 0.58 : 0.24), radius: 26, y: 12)
             )
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
         }
-        .animation(.easeOut(duration: 0.35), value: coord.showBattery)
-        .animation(.easeOut(duration: 0.35), value: coord.phase)
+        .animation(.easeOut(duration: 0.32), value: coord.showBattery)
+        .animation(.easeOut(duration: 0.32), value: coord.phase)
+        .animation(.easeInOut(duration: 0.25), value: isDark)
     }
 
     private var connectStatusLabel: String {
@@ -98,17 +118,18 @@ struct ConnectSheetView: View {
 
     private var batteryGlyph: some View {
         let pct = CGFloat(ble.batteryPercent ?? 100) / 100
+        let strokeCol = isDark ? Color.white.opacity(0.82) : Color(white: 0.12)
         return ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .stroke(Color(white: 0.12), lineWidth: 1.5)
+                .stroke(strokeCol, lineWidth: 1.5)
                 .frame(width: 28, height: 12)
             RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                .fill(Color(red: 0.2, green: 0.78, blue: 0.35))
+                .fill(Color(red: 0.19, green: 0.82, blue: 0.35))
                 .frame(width: max(2, 22 * pct), height: 6)
                 .padding(.leading, 3)
         }
         .overlay(alignment: .trailing) {
-            Capsule().fill(Color(white: 0.12)).frame(width: 2, height: 5)
+            Capsule().fill(strokeCol).frame(width: 2, height: 5)
                 .offset(x: 4)
         }
     }

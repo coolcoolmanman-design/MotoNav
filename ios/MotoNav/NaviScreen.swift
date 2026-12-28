@@ -171,7 +171,7 @@ struct NaviScreen: View {
     @ObservedObject var navi = NaviBridge.shared
     @ObservedObject var settings = Settings.shared
     @ObservedObject var location = LocationService.shared
-    @ObservedObject var tlight = TencentLightBridge.shared
+    @ObservedObject var tlight = ExternalLightStore.shared
     @StateObject private var drive = DriveViewController()
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClose = false
@@ -276,8 +276,7 @@ struct NaviScreen: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.orange.opacity(0.55)))
     }
 
-    /// 腾讯红绿灯读秒圆标（高德原版风格：钉在地图路口原位，圆底随灯色，内嵌读秒）
-    /// 数据来自 TencentLightBridge（骑行静默会话回调自带灯坐标）；无数据 / 过期 / 无权限 / 出屏时不显示
+    /// 外部红绿灯读秒圆标（UDP 19876 / HTTP JSON）
     /// TimelineView 每 0.25s 重算一次屏幕位置（灯回调只有 1Hz，重算让圆标跟住地图平移）
     private var lightOverlay: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in

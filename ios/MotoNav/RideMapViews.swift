@@ -28,9 +28,7 @@ struct RideTrackMapView: UIViewRepresentable {
         m.pointOfInterestFilter = .excludingAll
         // 把法律标注推到可视区域外；缩略再裁切一层
         m.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: compactMarkers ? -28 : -16, right: compactMarkers ? -28 : -12)
-        if #available(iOS 13.0, *) {
-            m.overrideUserInterfaceStyle = .light
-        }
+        // 0.16.2.243：不再写死 .light，自动跟随系统与 App 深浅色模式
         m.delegate = context.coordinator
         context.coordinator.lineWidth = lineWidth
         context.coordinator.compactMarkers = compactMarkers
@@ -47,13 +45,18 @@ struct RideTrackMapView: UIViewRepresentable {
         context.coordinator.stripLegalLabels(from: map)
         guard fixes.count >= 2 else {
             if let first = fixes.first {
+                let g = MapGeo.wgsToGcj(first.lat, first.lng)
                 map.setRegion(MKCoordinateRegion(
-                    center: CLLocationCoordinate2D(latitude: first.lat, longitude: first.lng),
+                    center: CLLocationCoordinate2D(latitude: g.lat, longitude: g.lng),
                     span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)), animated: false)
             }
             return
         }
-        var coords = fixes.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
+        // RideRecorder.Fix 存标准 WGS-84，国内 Apple MKMapView（高德底图）叠线自动转 GCJ-02 贴路，海外自动原样透传
+        var coords = fixes.map { f -> CLLocationCoordinate2D in
+            let g = MapGeo.wgsToGcj(f.lat, f.lng)
+            return CLLocationCoordinate2D(latitude: g.lat, longitude: g.lng)
+        }
         let poly = MKPolyline(coordinates: &coords, count: coords.count)
         map.addOverlay(poly)
         if let s = coords.first {
@@ -148,6 +151,18 @@ struct RideTrackMapView: UIViewRepresentable {
     }
 }
 
+/// 统一行程详情路由：健身骑行进入 CyclingDetailView（心率/海拔/区间/分圈），导航记录进入 RideDetailView
+struct RideDestinationView: View {
+    let ride: RideRecorder.Ride
+    var body: some View {
+        if ride.isFitnessCycling {
+            CyclingDetailView(ride: ride)
+        } else {
+            RideDetailView(ride: ride)
+        }
+    }
+}
+
 struct RideListRow: View {
     let ride: RideRecorder.Ride
     var body: some View {
@@ -156,16 +171,26 @@ struct RideListRow: View {
                 .frame(width: 64, height: 64)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
-                Text(rideTitle(ride))
-                    .font(.body.weight(.semibold))
-                    .foregroundColor(AppTheme.text)
+                HStack(spacing: 6) {
+                    Text(rideTitle(ride))
+                        .font(.body.weight(.semibold))
+                        .foregroundColor(AppTheme.text)
+                        .lineLimit(1)
+                    if ride.isFitnessCycling {
+                        Text("骑行")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(AppTheme.green)
+                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                            .background(AppTheme.green.opacity(0.15), in: Capsule())
+                    }
+                }
+                Text(timeLabel(ride.started))
+                    .font(.caption)
+                    .foregroundColor(AppTheme.sub)
+                Text(rideMetaLine(ride))
+                    .font(.caption)
+                    .foregroundColor(AppTheme.sub)
                     .lineLimit(1)
-                Text(ride.started, style: .date)
-                    .font(.caption)
-                    .foregroundColor(AppTheme.sub)
-                Text("\(NaviBridge.distText(Int(ride.meters))) · \(durationText(ride))")
-                    .font(.caption)
-                    .foregroundColor(AppTheme.sub)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
@@ -183,24 +208,43 @@ struct RideFeatureCard: View {
             RideTrackMapView(fixes: ride.fixes, interactive: false, lineWidth: 3.5, compactMarkers: true)
                 .frame(height: 160)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            HStack {
-                Text("导航记录").font(.body.weight(.semibold)).foregroundColor(AppTheme.text)
+            HStack(spacing: 8) {
+                Text(rideTitle(ride)).font(.body.weight(.semibold)).foregroundColor(AppTheme.text)
+                if ride.isFitnessCycling {
+                    Text("健身骑行")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(AppTheme.green)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(AppTheme.green.opacity(0.15), in: Capsule())
+                }
                 Spacer()
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(AppTheme.sub)
             }
-            Text("\(timeLabel(ride.started)) 出发 · \(NaviBridge.distText(Int(ride.meters))) · \(durationText(ride))")
+            Text("\(timeLabel(ride.started)) 出发 · \(rideMetaLine(ride))")
                 .font(.caption)
                 .foregroundColor(AppTheme.sub)
+                .lineLimit(1)
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 18).fill(AppTheme.card))
     }
 }
 
+private func rideMetaLine(_ ride: RideRecorder.Ride) -> String {
+    var parts = [NaviBridge.distText(Int(ride.meters)), durationText(ride)]
+    if ride.isFitnessCycling {
+        if let hr = ride.avgHr, hr > 0 { parts.append("♥ \(hr)") }
+        if let asc = ride.ascentM, asc >= 1 { parts.append("+\(Int(asc.rounded()))m") }
+    }
+    return parts.joined(separator: " · ")
+}
+
 struct RideDetailView: View {
     let ride: RideRecorder.Ride
     @ObservedObject var recorder = RideRecorder.shared
+    @Environment(\.dismiss) private var dismiss
     @State private var exportURL: URL?
+    @State private var confirmDelete = false
 
     var body: some View {
         ScrollView {
@@ -218,7 +262,7 @@ struct RideDetailView: View {
                     }
                     Divider().opacity(0.35)
                     row("出发", timeLabel(ride.started))
-                    row("模式", ride.mode)
+                    row("模式", rideTitle(ride))
                     row("轨迹点", "\(ride.fixes.count)")
                 }
 
@@ -228,7 +272,7 @@ struct RideDetailView: View {
                         catch { recorder.error = error.localizedDescription }
                     }
                     GlassButton(title: "删除", icon: "trash", style: .clear, tint: AppTheme.red) {
-                        recorder.remove(ride)
+                        confirmDelete = true
                     }
                 }
                 if !recorder.error.isEmpty {
@@ -242,6 +286,15 @@ struct RideDetailView: View {
         .navigationTitle("导航详情")
         .navigationBarTitleDisplayMode(.inline)
         .background(InteractivePopEnabler())
+        .alert("删除这条行程记录？", isPresented: $confirmDelete) {
+            Button("删除", role: .destructive) {
+                recorder.remove(ride)
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后本地轨迹与统计数据无法恢复。")
+        }
         .sheet(isPresented: Binding(get: { exportURL != nil }, set: { if !$0 { exportURL = nil } })) {
             if let url = exportURL { ExportSheet(url: url) }
         }

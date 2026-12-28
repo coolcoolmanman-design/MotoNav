@@ -41,10 +41,10 @@ enum AmapSdkRaster {
                 throw error
             }
         }
-        let half = satellite ? 700.0 : 1200.0
-        let n = satellite ? 400 : 1200, x = Int((cx - half).rounded()), y = Int((cy + half).rounded())
+        let half = satellite ? 800.0 : 1200.0
+        let n = satellite ? 800 : 1200, x = Int((cx - half).rounded()), y = Int((cy + half).rounded())
         let roads:[UInt8],base:Data
-        if includeBuildings,!satellite,(style==1||style==14||style==15||style==16||style==17),let cached=preparedBase,
+        if includeBuildings,!satellite,(style==1||style==14||style==15||style==16||style==17||style==19),let cached=preparedBase,
            RasterPacket.valid(cached,frame:f.id,x:x,y:y),!RasterPacket.isBuilding(cached),
            MapStyleTransfer.matches(cached,style:style),let decoded=RasterPacket.decode(cached) {
             roads=decoded;base=cached
@@ -53,11 +53,10 @@ enum AmapSdkRaster {
         guard stride(from: 0, to: raw.count, by: 7).contains(where: { raw[$0] != raw[0] }) else { throw MapProcessingError.invalid("高德返回纯色底图") }
         if satellite { return try SatelliteRaster.encode(f,cx: cx,cy: cy,half: half,raw: raw,shouldCancel: shouldCancel) }
         if style == 0 {
-            let q = MapStyles.original(raw)
-            let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000, idx: q.indices, pal: q.palette)
-            MapSampleReport.shared.capture(raw:raw,indices:q.indices,palette:q.palette,packet:packet,w:n,h:n,style:style)
-            guard packet.count <= 480000, RasterPacket.valid(packet) else { throw MapProcessingError.invalid("高德原版底图过大") }
-            onBaseReady?(packet); return RasterResult(bytes: packet, tiles: 1, fromCache: 0)
+            let adaptive = MapStyles.encodeOriginalAdaptive(raw: raw, frameId: f.id, x0: x, y0: y, n: n)
+            MapSampleReport.shared.capture(raw:raw,indices:adaptive.indices,palette:adaptive.palette,packet:adaptive.packet,w:n,h:n,style:style)
+            guard adaptive.packet.count <= 480000, RasterPacket.valid(adaptive.packet) else { throw MapProcessingError.invalid("高德原版底图过大") }
+            onBaseReady?(adaptive.packet); return RasterResult(bytes: adaptive.packet, tiles: 1, fromCache: 0)
         }
         if style == 5 {
             let minimal=MapStyles.minimal(raw,size:n)
@@ -90,14 +89,16 @@ enum AmapSdkRaster {
                 } }
             } }
             let isDayNightGlass = (style == 16 || style == 17)
-            let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isDayNightGlass)
+            let isPrism = (style == 19)
+            let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isDayNightGlass || isPrism)
             MapPipelineTrace.event("buildings-ready", ["job": job, "components": buildings.buildings, "pixels": buildings.roofPixels])
             guard AmapCapturePolicy.completed(buildings) else {
                 onBuildingStatus?("未取得建筑轮廓，保留普通底图并稍后重试")
                 return RasterResult(bytes: base, tiles: 5, fromCache: 0)
             }
             onBuildingStatus?("高德建筑：\(buildings.buildings) 片轮廓，\(buildings.roofPixels) 个建筑像素")
-            let finalPixels = isDayNightGlass ? AmapBuildings.enhanceDayNightGlass(buildings.pixels, w: n, h: n) : buildings.pixels
+            let finalPixels = isPrism ? AmapBuildings.enhancePrism3D(buildings.pixels, w: n, h: n)
+                                      : (isDayNightGlass ? AmapBuildings.enhanceDayNightGlass(buildings.pixels, w: n, h: n) : buildings.pixels)
             let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000 | RasterPacket.flag, idx: finalPixels)
             guard RasterPacket.valid(packet) else { onBuildingStatus?("建筑地图数据超出限制，保留普通底图"); return RasterResult(bytes: base, tiles: 1, fromCache: 0) }
             return RasterResult(bytes: packet, tiles: 5, fromCache: 0)
@@ -161,14 +162,16 @@ enum AmapSdkRaster {
                 } }
             } }
             let isDayNightGlass = (style == 16 || style == 17)
-            let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isDayNightGlass)
+            let isPrism = (style == 19)
+            let buildings = try AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isDayNightGlass || isPrism)
             MapPipelineTrace.event("hybrid-buildings-ready", ["job": job, "components": buildings.buildings, "pixels": buildings.roofPixels])
             guard AmapCapturePolicy.completed(buildings) else {
                 onBuildingStatus?("未取得建筑轮廓，保留天地图底图并稍后重试")
                 return RasterResult(bytes: preparedBase, tiles: 5, fromCache: 0)
             }
             onBuildingStatus?("高德建筑：\(buildings.buildings) 片轮廓，\(buildings.roofPixels) 个建筑像素（叠天地图）")
-            let finalPixels = isDayNightGlass ? AmapBuildings.enhanceDayNightGlass(buildings.pixels, w: n, h: n) : buildings.pixels
+            let finalPixels = isPrism ? AmapBuildings.enhancePrism3D(buildings.pixels, w: n, h: n)
+                                      : (isDayNightGlass ? AmapBuildings.enhanceDayNightGlass(buildings.pixels, w: n, h: n) : buildings.pixels)
             let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000 | RasterPacket.flag, idx: finalPixels)
             guard RasterPacket.valid(packet) else {
                 onBuildingStatus?("建筑地图数据超出限制，保留天地图底图")

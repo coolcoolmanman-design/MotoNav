@@ -14,7 +14,7 @@ import UIKit
 enum TdtRaster {
     static let Z = 16                       // 瓦片级别：16 级约 2 米/像素
     static let MPP = 2.0                    // 输出每像素多少米
-    static let SAT_MPP = 5.0                // 卫星图每像素 5 米：仍是 400×400，发给圆屏的数据量不变，覆盖范围 1400m→2000m
+    static let SAT_MPP = 2.0                // 0.16.2.248：高清卫星图每像素 2.0 米（800×800 @ 2m/px，清晰度较旧版 5m/px 提升 6 倍）
 
     struct Result { let bytes: Data; let tiles: Int; let fromCache: Int }
 
@@ -269,75 +269,15 @@ enum TdtRaster {
             let iy = min(255, max(0, Int(gy - Double(ty + g.ty0) * 256.0)))
             return tiles[min(g.th - 1, max(0, ty)) * g.tw + min(g.tw - 1, max(0, tx))][iy * 256 + ix]
         }
-        // 取样（每个输出像素取对应位置周围 2×2 的平均，比只取一个点平滑）
-        var R = [Int](repeating: 0, count: n * n), G = R, B = R
-        let stepX = n > 1 ? (g.col[n - 1] - g.col[0]) / Double(n - 1) / 2 : 0
-        let stepY = n > 1 ? (g.row[n - 1] - g.row[0]) / Double(n - 1) / 2 : 0
+        // 0.16.2.248：直接 1:1 采样原图交给 SatelliteRaster.encodeAdaptive（去除 2×2 平均与 3×3 预模糊，保留道路/建筑锐度）
+        var raw = [UInt32](repeating: 0xFF00_0000, count: n * n)
         for j in 0..<n {
+            let row = j * n
             for i in 0..<n {
-                var r = 0, gg = 0, b = 0
-                for k in 0..<4 {
-                    let c = px(g.col[i] + ((k & 1) == 0 ? -stepX : stepX) / 2, g.row[j] + (k < 2 ? -stepY : stepY) / 2)
-                    r += Int((c >> 16) & 255); gg += Int((c >> 8) & 255); b += Int(c & 255)
-                }
-                R[j * n + i] = r / 4; G[j * n + i] = gg / 4; B[j * n + i] = b / 4
+                raw[row + i] = 0xFF00_0000 | px(g.col[i], g.row[j])
             }
         }
-        // 3×3 模糊
-        func blur(_ a: [Int]) -> [Int] {
-            var o = [Int](repeating: 0, count: n * n)
-            for j in 0..<n {
-                for i in 0..<n {
-                    var sum = 0, cnt = 0
-                    for dj in -1...1 {
-                        let jj = j + dj
-                        if jj < 0 || jj >= n { continue }
-                        for di in -1...1 {
-                            let ii = i + di
-                            if ii < 0 || ii >= n { continue }
-                            sum += a[jj * n + ii]; cnt += 1
-                        }
-                    }
-                    o[j * n + i] = sum / cnt
-                }
-            }
-            return o
-        }
-        let r1 = blur(R), g1 = blur(G), b1 = blur(B)
-        // k 均值找 16 种颜色：先按亮度排序均匀取 16 个起点，迭代 10 轮
-        var rng = SeededRandom(seed: 7)
-        let S = min(6000, n * n)
-        let sIdx = (0..<S).map { _ in rng.next(n * n) }
-        let sorted = sIdx.sorted { r1[$0] * 3 + g1[$0] * 6 + b1[$0] < r1[$1] * 3 + g1[$1] * 6 + b1[$1] }
-        let K = 16
-        var cr = (0..<K).map { Double(r1[sorted[($0 * 2 + 1) * S / (2 * K)]]) }
-        var cg = (0..<K).map { Double(g1[sorted[($0 * 2 + 1) * S / (2 * K)]]) }
-        var cb = (0..<K).map { Double(b1[sorted[($0 * 2 + 1) * S / (2 * K)]]) }
-        func nearest(_ r: Int, _ g: Int, _ b: Int) -> Int {
-            var best = 0, bd = Double.greatestFiniteMagnitude
-            for k in 0..<K {
-                let dr = Double(r) - cr[k], dg = Double(g) - cg[k], db = Double(b) - cb[k]
-                let d = dr * dr * 2 + dg * dg * 4 + db * db * 3
-                if d < bd { bd = d; best = k }
-            }
-            return best
-        }
-        for _ in 0..<10 {
-            var sr = [Double](repeating: 0, count: K), sg = sr, sb = sr
-            var sc = [Int](repeating: 0, count: K)
-            for p in sIdx {
-                let k = nearest(r1[p], g1[p], b1[p])
-                sr[k] += Double(r1[p]); sg[k] += Double(g1[p]); sb[k] += Double(b1[p]); sc[k] += 1
-            }
-            for k in 0..<K where sc[k] > 0 { cr[k] = sr[k] / Double(sc[k]); cg[k] = sg[k] / Double(sc[k]); cb[k] = sb[k] / Double(sc[k]) }
-        }
-        let idx = (0..<(n * n)).map { p in UInt8(nearest(r1[p], g1[p], b1[p])) }
-        let pal = (0..<K).map { k -> Int in
-            let r = min(255, max(0, Int(cr[k].rounded()))), g = min(255, max(0, Int(cg[k].rounded()))), b = min(255, max(0, Int(cb[k].rounded())))
-            return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
-        }
-        let bytes = MapGeo.encodeRaster(frameId: f.id, x0: g.x0, y0: g.y0, w: n, h: n, mmPerPx: Int(SAT_MPP * 1000), idx: idx, pal: pal)
-        if bytes.count > 480_000 { throw Fail("卫星图压缩后 \(bytes.count / 1024) KB，超过圆屏缓冲") }
+        let bytes = try SatelliteRaster.encodeAdaptive(raw: raw, srcW: n, srcH: n, frameId: f.id, x0: g.x0, y0: g.y0, half: half, shouldCancel: { false })
         return Result(bytes: bytes, tiles: g.tw * g.th, fromCache: hits)
     }
 }

@@ -122,20 +122,26 @@ struct RouteMapPlan {
     }
 }
 
-/// Atomic, size-limited persistent packets. Invalid/truncated/wrong-coordinate packets are ignored.
+/// Atomic, size-limited persistent packets with automatic LRU eviction.
+/// Invalid/truncated/wrong-coordinate packets are ignored.
 final class RouteMapCache {
     private let root: URL
+    private let maxBytes: Int64
+    private let evictTargetBytes: Int64
     private let lock = NSLock()
     private struct Center:Hashable {let x:Int,y:Int}
     private var known:[String:Set<Center>]=[:]
     struct Hit {let bytes:Data,node:RouteMapPlan.Node}
     static let shared = RouteMapCache()
-    init(root: URL? = nil) {
+    init(root: URL? = nil, maxBytes: Int64 = 512 * 1024 * 1024, evictTargetBytes: Int64? = nil) {
         self.root = root ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("route_maps")
+        self.maxBytes = max(1024, maxBytes)
+        self.evictTargetBytes = min(self.maxBytes, max(0, evictTargetBytes ?? (self.maxBytes * 420 / 512)))
     }
     private func file(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int) -> URL {
-        // 0.16.2.200：样式 16/17 升级 generation=4，自动失效 .199 之前按旧色相(60°)缓存的泛绿地块瓦片
-        let generation = (style == 16 || style == 17) ? 4 : ((style == 1 || style == 14) ? 3 : (style == 0 ? 2 : 1))
+        // 0.16.2.200：样式 16/17 升级 generation=4；0.16.2.239：样式 19 升级 generation=4；
+        // 0.16.2.240：样式 16/17 升级 generation=5（清理旧 Apple 海外街区反转缓存）
+        let generation = (style == 16 || style == 17) ? 5 : (style == 19 ? 4 : ((style == 1 || style == 14) ? 3 : (style == 0 ? 2 : 1)))
         return root.appendingPathComponent("styles-v\(generation)-\(style)/\(buildings && source == 3 ? "v2" : "v1")-\(source)-\(buildings ? "buildings" : "base")/\(frame.refLat)_\(frame.refLng)/\(Int(node.x))_\(Int(node.y)).bin")
     }
     func read(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int = 1) -> Data? {
@@ -156,6 +162,9 @@ final class RouteMapCache {
               RasterPacket.valid(data, frame: frame.id, x: Int(node.x - 1200), y: Int(node.y + 1200)),
               MapStyleTransfer.matches(data,style:style),
               style != 1 || RasterPacket.hasMapContent(data) else { return nil }
+        if let mtime = attrs[.modificationDate] as? Date, Date().timeIntervalSince(mtime) > 3600 {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        }
         remember(node,frame:frame,source:source,style:style)
         return data
     }
@@ -183,8 +192,10 @@ final class RouteMapCache {
         lock.lock(); defer { lock.unlock() }
         // Earlier classified maps include pale-land mesh artifacts. Reclaim them
         // before enforcing the quota, so a full old cache cannot block its replacement.
-        if style == 0 || style == 1 || style == 14 {
-            for generation in ((style == 1 || style == 14) ? [1, 2] : [1]) {
+        if style == 0 || style == 1 || style == 14 || style == 16 || style == 17 || style == 19 {
+            let oldGens: [Int] = (style == 16 || style == 17) ? [1, 2, 3, 4]
+                : (style == 19 ? [1, 2, 3] : ((style == 1 || style == 14) ? [1, 2] : [1]))
+            for generation in oldGens {
                 let obsolete=root.appendingPathComponent("styles-v\(generation)-\(style)",isDirectory:true)
                 if FileManager.default.fileExists(atPath:obsolete.path) {try FileManager.default.removeItem(at:obsolete)}
             }
@@ -197,12 +208,63 @@ final class RouteMapCache {
         if let capacity = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity,
            capacity < 32 * 1024 * 1024 { throw MapProcessingError.invalid("手机存储空间不足") }
         let existingSize = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        if totalBytesLocked() - Int64(existingSize) + Int64(data.count) > 512 * 1024 * 1024 { throw MapProcessingError.invalid("沿线离线缓存已达 512 MB") }
+        let projected = totalBytesLocked() - Int64(existingSize) + Int64(data.count)
+        if projected > maxBytes {
+            // 0.16.2.240：满 512 MB 自动按 LRU 淘汰最久未用旧块至 420 MB 水位，绝不阻断新路线预缓存
+            let target = min(evictTargetBytes, max(0, maxBytes - Int64(data.count)))
+            evictOldestLocked(targetBytes: target, excluding: file)
+            if totalBytesLocked() - Int64(existingSize) + Int64(data.count) > maxBytes {
+                throw MapProcessingError.invalid("沿线离线缓存空间不足")
+            }
+        }
         try data.write(to: file, options: .atomic)
         #if os(iOS)
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: file.path)
         #endif
         remember(node,frame:frame,source:source,style:style)
+    }
+    private func evictOldestLocked(targetBytes: Int64, excluding: URL) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys) else { return }
+        var entries: [(url: URL, size: Int64, mtime: Date)] = []
+        var total: Int64 = 0
+        while let url = enumerator.nextObject() as? URL {
+            guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { continue }
+            let sz = Int64(v.fileSize ?? 0)
+            total += sz
+            if url.standardizedFileURL == excluding.standardizedFileURL { continue }
+            entries.append((url, sz, v.contentModificationDate ?? .distantPast))
+        }
+        guard total > targetBytes else { return }
+        entries.sort { $0.mtime < $1.mtime }
+        var removedAny = false
+        for e in entries {
+            if total <= targetBytes { break }
+            if (try? fm.removeItem(at: e.url)) != nil {
+                total -= e.size
+                removedAny = true
+            }
+        }
+        if removedAny {
+            known.removeAll()
+            pruneEmptyDirsLocked()
+        }
+    }
+    private func pruneEmptyDirsLocked() {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        var dirs: [URL] = []
+        while let url = enumerator.nextObject() as? URL {
+            if let v = try? url.resourceValues(forKeys: [.isDirectoryKey]), v.isDirectory == true {
+                dirs.append(url)
+            }
+        }
+        for dir in dirs.sorted(by: { $0.path.count > $1.path.count }) {
+            if let items = try? fm.contentsOfDirectory(atPath: dir.path), items.isEmpty {
+                try? fm.removeItem(at: dir)
+            }
+        }
     }
     private func totalBytesLocked() -> Int64 {
         let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
@@ -212,9 +274,29 @@ final class RouteMapCache {
         }
         return bytes
     }
-    func sizeText() -> String {
+    func totalBytes() -> Int64 {
         lock.lock(); defer { lock.unlock() }
-        return "离线缓存 \(totalBytesLocked() / 1024 / 1024) MB / 512 MB"
+        return totalBytesLocked()
+    }
+    @discardableResult
+    func clearAll() -> Int64 {
+        lock.lock(); defer { lock.unlock() }
+        let freed = totalBytesLocked()
+        let fm = FileManager.default
+        if let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            for item in items { try? fm.removeItem(at: item) }
+        }
+        known.removeAll()
+        return freed
+    }
+    func sizeText() -> String {
+        let bytes = totalBytes()
+        let mb = Double(bytes) / 1_048_576.0
+        let limitMB = Int(maxBytes / 1_048_576)
+        if mb < 10.0 && bytes > 0 {
+            return String(format: "离线缓存 %.1f MB / %d MB", mb, limitMB)
+        }
+        return "离线缓存 \(Int(mb.rounded())) MB / \(limitMB) MB"
     }
 }
 

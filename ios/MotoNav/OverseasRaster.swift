@@ -21,7 +21,8 @@ enum OverseasRaster {
     static let halfMeters = 1200.0
     private static let lease = NSLock()     // 快照串行，避免资源争用
 
-    /// 生成一块国外底图包。严格按用户所选 provider（Apple / Google）与 style 执行，绝不做跨源回退。
+    /// 生成一块国外底图包：先用户所选源，失败自动换另一家（0.16.2.216 恢复 .184 的双源兜底）。
+    /// 某一块成功后本次运行固定用这个源，避免同一条路线上半 Google 半 Apple。
     static func build(_ f: MapGeo.Frame, cx: Double, cy: Double, provider: OverseasProvider,
                       style: Int = 0, includeBuildings: Bool = false,
                       shouldCancel: @escaping () -> Bool) throws -> (packet: Data, used: OverseasProvider) {
@@ -29,37 +30,61 @@ enum OverseasRaster {
         while !lease.try() { if shouldCancel() { throw MapProcessingError.cancelled }; Thread.sleep(forTimeInterval: 0.05) }
         defer { lease.unlock() }
 
+        // 首选源失败时换另一家：Google Static 可能没启用/被墙，Apple 快照也可能超时。
+        var order: [OverseasProvider] = [provider, provider == .apple ? .google : .apple]
+        if let cached = resolvedProvider[provider.rawValue] {
+            order = [cached, cached == .apple ? .google : .apple]
+        }
+        var failures: [String] = []
+        for candidate in order {
+            if shouldCancel() { throw MapProcessingError.cancelled }
+            do {
+                let packet = try buildOnce(f, cx: cx, cy: cy, provider: candidate, style: style,
+                                           includeBuildings: includeBuildings, shouldCancel: shouldCancel)
+                resolvedProvider[provider.rawValue] = candidate
+                return (packet, candidate)
+            } catch {
+                if let e = error as? MapProcessingError, case .cancelled = e { throw error }
+                failures.append("\(candidate.label)：\(error.localizedDescription)")
+            }
+        }
+        throw Fail("国外底图失败（" + failures.joined(separator: "；") + "）")
+    }
+
+    /// 本次运行里已经确认可用的底图源；key = 用户选择的源，value = 实际出图的源。
+    private static var resolvedProvider: [Int: OverseasProvider] = [:]
+
+    private static func buildOnce(_ f: MapGeo.Frame, cx: Double, cy: Double, provider: OverseasProvider,
+                                  style: Int, includeBuildings: Bool,
+                                  shouldCancel: @escaping () -> Bool) throws -> Data {
         let centerLat = f.lat(cy), centerLng = f.lng(cx)
         let half = halfMeters
         let mmPerPx = 2000
         let x0 = Int((cx - half).rounded()), y0 = Int((cy + half).rounded())
         if shouldCancel() { throw MapProcessingError.cancelled }
 
-        // 1) 卫星图（样式 10）：与国内 TdtRaster.buildSat 同款卫星专用管线（840m 半边长 / 3.5 m/px / 480×480 / 3×3 平滑 + 16 色 K-Means），
-        //    Google 源（maptype=satellite，锁屏可取）与 Apple 源（.satellite，免 Key）双支持。
+        // 1) 卫星图（样式 10）：0.16.2.248 升级高清 2.0m/px（800×800，去除 3×3 预模糊，改为 SatelliteRaster.encodeAdaptive 自适应高清编码）
         if style == 10 {
-            let satHalf = 840.0
-            let satMmPerPx = 3500
-            let satN = 480
+            let satHalf = 800.0
             let sx0 = Int((cx - satHalf).rounded()), sy0 = Int((cy + satHalf).rounded())
             let raw: (pixels: [UInt32], w: Int, h: Int)
             switch provider {
             case .apple:
                 raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: satHalf * 2,
                                         satellite: true, showsBuildings: false, forceLight: false,
-                                        sizePx: 640, scale: 1.0, shouldCancel: shouldCancel)
+                                        sizePx: 800, scale: 1.0, shouldCancel: shouldCancel)
             case .google:
                 raw = try googleStatic(lat: centerLat, lng: centerLng, meters: satHalf * 2,
                                        mode: .satellite, shouldCancel: shouldCancel)
             }
             guard !shouldCancel() else { throw MapProcessingError.cancelled }
-            let packet = encodeSatellite(raw: raw, n: satN, frameId: f.id, x0: sx0, y0: sy0, mmPerPx: satMmPerPx)
-            // 0.16.2.210：卫星图与国内 SatelliteRaster/TdtRaster.buildSat 一致为 480×480 @ 3500mm/px，
-            // 不能走仅校验 1200×1200 @ 2000/4000mm/px 的 RasterPacket.valid（否则 Google/Apple 必误报失败）
+            let packet = try SatelliteRaster.encodeAdaptive(raw: raw.pixels, srcW: raw.w, srcH: raw.h,
+                                                            frameId: f.id, x0: sx0, y0: sy0, half: satHalf,
+                                                            shouldCancel: shouldCancel)
             guard packet.count >= 49, packet.count <= 480_000 else {
                 throw Fail("\(provider.label)卫星图体积异常（\(packet.count / 1024) KB）")
             }
-            return (packet, provider)
+            return packet
         }
 
         // 2) 原版（样式 0）：走 16 色自携带调色板通道
@@ -79,38 +104,40 @@ enum OverseasRaster {
                                                    frameId: f.id, x0: x0, y0: y0, mmPerPx: mmPerPx,
                                                    shouldCancel: shouldCancel)
             guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)底图编码失败") }
-            return (packet, provider)
+            return packet
         }
 
-        // 3) 语义样式（1 罪恶都市 / 5 极简黑白 / 14 GTA6 / 15 矢量3D鸟瞰 / 16 昼夜通透 / 17 GTA通透）：
-        //    0.16.2.208：全部走单次高速语义底图（不再因 4 块 zoom=17 建筑 HTTP 请求超时被移动取消导致地图丢失）；
-        //    样式 16/17/18 的 3D 建筑由 GmsCaptureHost M04 独立提供。
+        // 3) 语义样式（1 罪恶都市 / 5 极简黑白 / 14 GTA6 / 15 矢量3D鸟瞰 / 16 昼夜通透 / 17 GTA通透 / 19 立体城市3D）：
+        //    样式 16/17/18 的 3D 建筑由 M04 独立提供；样式 19 启用两档 3D 建筑 + 主干道/路缘/投影增强。
         let isMinimal = (style == 5)
         let isGlass = (style == 16 || style == 17)
-        let wantBuildings = false
+        let isPrism = (style == 19)
+        // 0.16.2.238：海外样式 19 的 3D 建筑改由 OverseasMvtBuildings 直接从 OpenFreeMap z14 矢量瓦片提取（Google/Apple 通用，真实楼高），
+        // 栅格层仅需 1 次纯净 2D 道路/绿地/水系底图，彻底消除 Google 无建筑与 Apple 平面楼廓问题。
+        let wantBuildings = !isPrism && (style == 15 || style == 1 || style == 14) && includeBuildings
 
         let packet: Data
         switch provider {
         case .google:
             packet = try buildGoogleSemantic(frameId: f.id, x0: x0, y0: y0, mmPerPx: mmPerPx,
                                              lat: centerLat, lng: centerLng, meters: half * 2,
-                                             minimal: isMinimal, isGlass: isGlass,
+                                             minimal: isMinimal, isGlass: isGlass, isPrism: isPrism,
                                              wantBuildings: wantBuildings, shouldCancel: shouldCancel)
         case .apple:
             packet = try buildAppleSemantic(frameId: f.id, x0: x0, y0: y0, mmPerPx: mmPerPx,
                                             lat: centerLat, lng: centerLng, meters: half * 2,
-                                            minimal: isMinimal, isGlass: isGlass,
+                                            minimal: isMinimal, isGlass: isGlass, isPrism: isPrism,
                                             wantBuildings: wantBuildings, shouldCancel: shouldCancel)
         }
         guard RasterPacket.valid(packet) else { throw Fail("\(provider.label)语义底图编码失败") }
-        return (packet, provider)
+        return packet
     }
 
     // MARK: - Google 语义底图 + 单次 HTTP 3D 建筑提取（支持锁屏后台）
 
     private static func buildGoogleSemantic(frameId: Int, x0: Int, y0: Int, mmPerPx: Int,
                                             lat: Double, lng: Double, meters: Double,
-                                            minimal: Bool, isGlass: Bool, wantBuildings: Bool,
+                                            minimal: Bool, isGlass: Bool, isPrism: Bool, wantBuildings: Bool,
                                             shouldCancel: @escaping () -> Bool) throws -> Data {
         // 1) 全域 2400m×2400m 语义底图（zoom=15，道路/绿地/水系一次取齐）
         let raw = try googleStatic(lat: lat, lng: lng, meters: meters, mode: .semantic, shouldCancel: shouldCancel)
@@ -142,13 +169,21 @@ enum OverseasRaster {
             }
         }
 
-        // 2) 0.16.2.200：仅样式 15 / 手动开楼的 1/14 走 Google zoom=17 洋红建筑；样式 16/17 由 M04 统一出立体 3D 建筑
+        // 2) 0.16.2.237：样式 19 走 Google zoom=16 全幅独立建筑（landscape.man_made.building）+ Apple 2×2 前台兜底
         if wantBuildings && !shouldCancel() {
-            let (roofs, bldMarks) = fetchGoogleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
+            var (roofs, bldMarks) = fetchGoogleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
+            if bldMarks < 40 && !shouldCancel() && isAppForeground() {
+                let appleFallback = fetchAppleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
+                if appleFallback.marks > bldMarks {
+                    roofs = appleFallback.roofs
+                    bldMarks = appleFallback.marks
+                }
+            }
             if bldMarks >= 24,
-               let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass),
+               let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass || isPrism),
                AmapCapturePolicy.completed(bld) {
-                let finalIdx = isGlass ? AmapBuildings.enhanceDayNightGlass(bld.pixels, w: n, h: n) : bld.pixels
+                let finalIdx = isPrism ? AmapBuildings.enhancePrism3D(bld.pixels, w: n, h: n)
+                                       : (isGlass ? AmapBuildings.enhanceDayNightGlass(bld.pixels, w: n, h: n) : bld.pixels)
                 let bldPkt = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n,
                                                  mmPerPx: mmPerPx | RasterPacket.flag, idx: finalIdx)
                 if RasterPacket.valid(bldPkt) { return bldPkt }
@@ -157,7 +192,7 @@ enum OverseasRaster {
         return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
     }
 
-    // MARK: - 0.16.2.201 海外 M04 3D 双快照（MKMapSnapshotter 28° 倾角 + iOS16 realistic 3D 建筑，Apple/Google 源通用，免 Key）
+    // MARK: - 0.16.2.201 海外 M04 3D 双快照（MKMapSnapshotter 24° 倾角 + iOS16 realistic 3D 建筑，Apple/Google 源通用，免 Key）
 
     /// 海外前景/沿线预缓存 M04 3D：
     /// - Apple Maps 在 camDist > ~600m 时会关闭 3D 建筑 LOD，且 iOS 16+ 需 MKStandardMapConfiguration(elevationStyle: .realistic)
@@ -165,18 +200,46 @@ enum OverseasRaster {
     static func captureM04(frame f: MapGeo.Frame, ax: Double, ay: Double, bearing: Double,
                            targetMpp: Double = AmapCaptureHost.m04GlassTargetMpp,
                            centerForward: Double = 95.0,
+                           deadline: Date? = nil,   // 0.16.2.233 移动中硬截止（与 Google 同一截止）
                            completion: @escaping (Result<AmapCaptureHost.M04Shot, Error>) -> Void) {
         let side = AmapCaptureHost.m04Side
-        // Apple Maps 3D 建筑 LOD 门限约 zoom >= 17（camDist <= ~550m），且 28° 倾角可拉出清晰立体侧墙
-        let effectiveMpp = min(targetMpp, 0.55)
-        let effectiveFwd = min(centerForward, 65.0)
-        let tilt = 28.0
+        // Apple Maps 3D 建筑 LOD 门限约 zoom >= 17（camDist <= ~550m）；0.16.2.223 pitch 28°→24° 与 Google 新倾角对齐，切换数据源视角不跳变
+        // 0.16.2.226：0.55→0.70 m/px 扩大帧覆盖（291→371m 见方）。旧窄帧 +
+        // 快照慢导致前景帧稀疏、后台缓存锚点间有洞，切后台地图消失；
+        // camDist 因子同步 1.55→1.40 保持 ~519m 在 LOD 关楼门限内。
+        let effectiveMpp = min(targetMpp, 0.85)   // 0.16.2.231：上限 0.70→0.85m/px，帧见方 371→450m，与 Google 1.10 宽幅靠拢
+        let effectiveFwd = min(centerForward, 110.0)   // 0.16.2.231：90→110m，宽幅帧前向覆盖同步外推
+        let tilt = 22.0   // 0.16.2.224：24→22°，与 Google 20° 靠拢减双重透视拉伸
         let rad = bearing * Double.pi / 180.0
         let cx = ax + sin(rad) * effectiveFwd
         let cy = ay + cos(rad) * effectiveFwd
         let centerCoord = CLLocationCoordinate2D(latitude: f.lat(cy), longitude: f.lng(cx))
         let spanM = Double(side) * effectiveMpp
-        let camDist = spanM * 1.80
+        let camDist = spanM * 1.22   // 0.16.2.231：因子 1.40→1.22 同步 0.85m/px，camDist 519→~550m 贴 LOD 门限上限换宽幅（待实测楼是否仍挤出）
+
+        // 0.16.2.223：完成回调只触发一次 + 15s 超时看门狗。MKMapSnapshotter 偶发不回调时
+        // 若无看门狗，MapFeeder.mfcBusy 会永久置位、海外 3D 帧流卡死；超时后按失败回退，
+        // 迟到的快照回调被 finished 吞掉，不会二次完成。finish 统一切回主队列串行判定。
+        var finished = false
+        var timeoutWork: DispatchWorkItem?
+        func finish(_ result: Result<AmapCaptureHost.M04Shot, Error>) {
+            DispatchQueue.main.async {
+                if finished { return }
+                finished = true
+                timeoutWork?.cancel(); timeoutWork = nil
+                completion(result)
+            }
+        }
+        let watchdog = DispatchWorkItem {
+            if finished { return }
+            finished = true
+            completion(.failure(Fail("海外 Apple M04 快照超时")))
+        }
+        timeoutWork = watchdog
+        // 0.16.2.233：看门狗收紧到硬截止（Google 回退 Apple 也受同一截止约束，
+        // 不再串行双拍最坏 15+15s）。
+        let budget = min(15.0, max(0.5, deadline?.timeIntervalSinceNow ?? 15.0))
+        DispatchQueue.main.asyncAfter(deadline: .now() + budget, execute: watchdog)
 
         func makeOpts(buildings: Bool, realistic: Bool) -> MKMapSnapshotter.Options {
             let opts = MKMapSnapshotter.Options()
@@ -206,14 +269,14 @@ enum OverseasRaster {
 
         DispatchQueue.main.async {
             guard UIApplication.shared.applicationState == .active else {
-                completion(.failure(MapProcessingError.cancelled))
+                finish(.failure(MapProcessingError.cancelled))
                 return
             }
             let snapPlain = MKMapSnapshotter(options: makeOpts(buildings: false, realistic: false))
             snapPlain.start { s1, e1 in
-                if let e1 { DispatchQueue.main.async { completion(.failure(e1)) }; return }
+                if let e1 { DispatchQueue.main.async { finish(.failure(e1)) }; return }
                 guard let s1, let cg1 = s1.image.cgImage else {
-                    DispatchQueue.main.async { completion(.failure(Fail("海外 M04 无底图快照"))) }; return
+                    DispatchQueue.main.async { finish(.failure(Fail("海外 M04 无底图快照"))) }; return
                 }
                 let carPt = s1.point(for: worldCoord(forward: 0, lateral: 0))
                 let rightPt = s1.point(for: worldCoord(forward: 0, lateral: 50))
@@ -230,47 +293,65 @@ enum OverseasRaster {
 
                 let snapBld = MKMapSnapshotter(options: makeOpts(buildings: true, realistic: true))
                 snapBld.start { s2, e2 in
-                    if let e2 { DispatchQueue.main.async { completion(.failure(e2)) }; return }
+                    if let e2 { DispatchQueue.main.async { finish(.failure(e2)) }; return }
                     guard let s2, let cg2 = s2.image.cgImage else {
-                        DispatchQueue.main.async { completion(.failure(Fail("海外 M04 无建筑快照"))) }; return
+                        DispatchQueue.main.async { finish(.failure(Fail("海外 M04 无建筑快照"))) }; return
                     }
                     DispatchQueue.global(qos: .userInitiated).async {
                         do {
                             let p1 = try decodePixelsExact(cg1, width: side, height: side)
                             let p2 = try decodePixelsExact(cg2, width: side, height: side)
-                            let m1 = MapfcEncoder.buildingMask(plain: p1, with: p2, w: side, h: side, hardThreshold: 3, appleShading: true)
-                            if let m1, m1.count >= 3 {
+                            let m1 = MapfcEncoder.buildingMask(plain: p1, with: p2, w: side, h: side, shading: .apple, bearing: bearing)
+                            // 0.16.2.224：验收按楼像素数而非块数（旧 count>=3 时 3 个标签碎块就能过关）
+                            if let m1, m1.pixels >= 600 {
                                 let shot = AmapCaptureHost.M04Shot(
                                     plain: p1, withBuildings: p2, width: side, height: side,
                                     au: au, av: av, mmX: mmX, mmY: mmY,
                                     bearing: bearing, pitch: tilt, zoom: zoomApprox
                                 )
-                                DispatchQueue.main.async { completion(.success(shot)) }
+                                DispatchQueue.main.async { finish(.success(shot)) }
                                 return
                             }
                             // 兜底：若 realistic 因地形/护城河高差导致差分超阈或出楼过少，改用 flat+showsBuildings=true 重拍一次
+                            // 0.16.2.233：硬截止剩余 ≤1.5s 不再第三拍，宁可楼少不要迟到。
+                            if let deadline, deadline.timeIntervalSinceNow <= 1.5 {
+                                DispatchQueue.main.async {
+                                    finish(.failure(Fail("Apple M04 无建筑 NO_BLD best=\(m1?.pixels ?? 0)px（截止内不第三拍）")))
+                                }
+                                return
+                            }
                             DispatchQueue.main.async {
                                 let snapLegacy = MKMapSnapshotter(options: makeOpts(buildings: true, realistic: false))
                                 snapLegacy.start { s3, _ in
                                     DispatchQueue.global(qos: .userInitiated).async {
                                         var bestP2 = p2
+                                        var bestPx = m1?.pixels ?? 0
                                         if let cg3 = s3?.image.cgImage,
                                            let p3 = try? decodePixelsExact(cg3, width: side, height: side),
-                                           let m3 = MapfcEncoder.buildingMask(plain: p1, with: p3, w: side, h: side, hardThreshold: 3, appleShading: true),
-                                           m3.count > (m1?.count ?? 0) {
+                                           let m3 = MapfcEncoder.buildingMask(plain: p1, with: p3, w: side, h: side, shading: .apple, bearing: bearing),
+                                           m3.pixels > bestPx {
                                             bestP2 = p3
+                                            bestPx = m3.pixels
+                                        }
+                                        // 0.16.2.229 零楼不算成功（断点 1b Apple 同病）：realistic+legacy
+                                        // 两拍 best <600px 返回 failure 标记，不再无条件 success 发零楼帧。
+                                        guard bestPx >= 600 else {
+                                            DispatchQueue.main.async {
+                                                finish(.failure(Fail("Apple M04 无建筑 NO_BLD best=\(bestPx)px")))
+                                            }
+                                            return
                                         }
                                         let shot = AmapCaptureHost.M04Shot(
                                             plain: p1, withBuildings: bestP2, width: side, height: side,
                                             au: au, av: av, mmX: mmX, mmY: mmY,
                                             bearing: bearing, pitch: tilt, zoom: zoomApprox
                                         )
-                                        DispatchQueue.main.async { completion(.success(shot)) }
+                                        DispatchQueue.main.async { finish(.success(shot)) }
                                     }
                                 }
                             }
                         } catch {
-                            DispatchQueue.main.async { completion(.failure(error)) }
+                            DispatchQueue.main.async { finish(.failure(error)) }
                         }
                     }
                 }
@@ -292,24 +373,33 @@ enum OverseasRaster {
         return pixels
     }
 
-    /// 0.16.2.198：以 zoom=17 并发抓取中心 2×2 块 Google Static Maps 洋红建筑图（每块 ~600m 见方，合计 ~1200m×1200m），
-    /// 映射到 1200×1200（2400m×2400m）全局 roofs 缓冲中，解决 zoom=15 无建筑轮廓导致 3D 建筑一直报错的问题。
+    private static func isAppForeground() -> Bool {
+        if Thread.isMainThread { return UIApplication.shared.applicationState == .active }
+        var active = false
+        DispatchQueue.main.sync { active = (UIApplication.shared.applicationState == .active) }
+        return active
+    }
+
+    /// 0.16.2.237：以 zoom=16（scale=2，1280×1280px/块）并发抓取覆盖完整 2400m×2400m 瓦片的 Google Static Maps 独立建筑轮廓，
+    /// 彻底修复 zoom=17 仅覆盖中心 1200m 导致圆屏上半幅截断无楼的问题；高纬度地区自动升为 3×3 网格保证 100% 满幅覆盖。
     private static func fetchGoogleBuildingsGrid(lat: Double, lng: Double, meters: Double, n: Int,
                                                  shouldCancel: @escaping () -> Bool) -> (roofs: [UInt32], marks: Int) {
         var roofs = [UInt32](repeating: 0xFFF8F9FA, count: n * n)
         let cosLat = max(0.2, cos(lat * .pi / 180.0))
-        let z = 17
-        // zoom=17 时 640pt 的地面边长（米）
+        let z = 16
         let tileMeters = (156543.03392 * cosLat / Double(1 << z)) * 640.0
         let halfTile = tileMeters * 0.5
         let mPerPxGlobal = meters / Double(n) // 2.0 m/px
-        let offsets: [(dx: Double, dy: Double)] = [
-            (-halfTile,  halfTile),
-            ( halfTile,  halfTile),
-            (-halfTile, -halfTile),
-            ( halfTile, -halfTile),
-        ]
-        var results: [(pixels: [UInt32], w: Int, h: Int)?] = [nil, nil, nil, nil]
+        let gridN = (tileMeters * 2.0 >= meters * 0.90) ? 2 : 3
+        var offsets = [(dx: Double, dy: Double)]()
+        for gy in 0..<gridN {
+            let dy = (Double(gridN - 1) * 0.5 - Double(gy)) * tileMeters
+            for gx in 0..<gridN {
+                let dx = (Double(gx) - Double(gridN - 1) * 0.5) * tileMeters
+                offsets.append((dx, dy))
+            }
+        }
+        var results = [(pixels: [UInt32], w: Int, h: Int)?](repeating: nil, count: offsets.count)
         let lock = NSLock()
         let group = DispatchGroup()
         for (i, off) in offsets.enumerated() {
@@ -331,7 +421,6 @@ enum OverseasRaster {
         for (i, shotOpt) in results.enumerated() {
             guard let shot = shotOpt, shot.w > 0, shot.h > 0 else { continue }
             let off = offsets[i]
-            // 本块中心在全局像素坐标系中的位置（全局中心为 n/2, n/2；北为 -y）
             let tileLeftM = off.dx - halfTile
             let tileTopM = off.dy + halfTile
             let gx0 = max(0, Int(floor((tileLeftM + meters * 0.5) / mPerPxGlobal)))
@@ -352,8 +441,49 @@ enum OverseasRaster {
                     let sx = min(shot.w - 1, max(0, Int(fracX * Double(shot.w))))
                     let p = shot.pixels[sy + sx]
                     let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
-                    if r >= 155 && b >= 155 && g <= 125 && (r - g) >= 40 && (b - g) >= 40 {
-                        roofs[dstRow + gx] = 0xFFFF00FF
+                    if r >= 165 && b >= 165 && g <= 115 && (r - g) >= 50 && (b - g) >= 50 {
+                        if roofs[dstRow + gx] != 0xFFFF00FF {
+                            roofs[dstRow + gx] = 0xFFFF00FF
+                            marks += 1
+                        }
+                    }
+                }
+            }
+        }
+        return (roofs, marks)
+    }
+
+    /// 0.16.2.237：Apple MapKit 2×2 近景双快照差分建筑轮廓（每象限 1200m / 600px，确保 zoom>=16.5 完整出现独立楼栋）
+    private static func fetchAppleBuildingsGrid(lat: Double, lng: Double, meters: Double, n: Int,
+                                                shouldCancel: @escaping () -> Bool) -> (roofs: [UInt32], marks: Int) {
+        var roofs = [UInt32](repeating: 0xFFF8F9FA, count: n * n)
+        let half = meters * 0.5
+        let quadM = half
+        let quadPx = n / 2
+        let cosLat = max(0.2, cos(lat * .pi / 180.0))
+        var marks = 0
+        for ty in 0...1 {
+            for tx in 0...1 {
+                if shouldCancel() { return (roofs, 0) }
+                let dx = (tx == 0 ? -0.5 : 0.5) * quadM
+                let dy = (ty == 0 ? 0.5 : -0.5) * quadM
+                let qLat = lat + dy / 111_320.0
+                let qLng = lng + dx / (111_320.0 * cosLat)
+                guard let s0 = try? appleSnapshot(lat: qLat, lng: qLng, meters: quadM,
+                                                  satellite: false, showsBuildings: false, forceLight: true,
+                                                  sizePx: quadPx, scale: 1.0, shouldCancel: shouldCancel),
+                      let s1 = try? appleSnapshot(lat: qLat, lng: qLng, meters: quadM,
+                                                  satellite: false, showsBuildings: true, forceLight: true,
+                                                  sizePx: quadPx, scale: 1.0, shouldCancel: shouldCancel),
+                      s0.w == quadPx, s0.h == quadPx, s1.w == quadPx, s1.h == quadPx,
+                      let diff = try? AmapBuildings.difference(without: s0.pixels, with: s1.pixels) else {
+                    continue
+                }
+                for j in 0..<quadPx {
+                    let dstRow = (ty * quadPx + j) * n + tx * quadPx
+                    let srcRow = j * quadPx
+                    for i in 0..<quadPx where diff[srcRow + i] == 0xFFFF00FF {
+                        roofs[dstRow + i] = 0xFFFF00FF
                         marks += 1
                     }
                 }
@@ -366,7 +496,7 @@ enum OverseasRaster {
 
     private static func buildAppleSemantic(frameId: Int, x0: Int, y0: Int, mmPerPx: Int,
                                            lat: Double, lng: Double, meters: Double,
-                                           minimal: Bool, isGlass: Bool, wantBuildings: Bool,
+                                           minimal: Bool, isGlass: Bool, isPrism: Bool, wantBuildings: Bool,
                                            shouldCancel: @escaping () -> Bool) throws -> Data {
         let n = tilePx
         // 强制浅色外观 (.light)，保证水系/绿地/道路/街区 RGB 特征稳定，不受系统深色模式干扰
@@ -379,19 +509,15 @@ enum OverseasRaster {
         let roads = classifyAppleOverseasBase(cleaned, w: plainRaw.w, h: plainRaw.h, target: n, minimal: minimal)
 
         if wantBuildings && !shouldCancel() {
-            if let withRaw = try? appleSnapshot(lat: lat, lng: lng, meters: meters,
-                                                satellite: false, showsBuildings: true, forceLight: true,
-                                                sizePx: n, scale: 1.0, shouldCancel: shouldCancel),
-               withRaw.w == plainRaw.w, withRaw.h == plainRaw.h,
-               let diff = try? AmapBuildings.difference(without: plainRaw.pixels, with: withRaw.pixels) {
-                let roofs = resampleRoofs(diff, w: plainRaw.w, h: plainRaw.h, to: n)
-                if let bld = try? AmapBuildings.apply(roofs, base: roads, w: n, h: n, twoTier: isGlass),
-                   AmapCapturePolicy.completed(bld) {
-                    let finalIdx = isGlass ? AmapBuildings.enhanceDayNightGlass(bld.pixels, w: n, h: n) : bld.pixels
-                    let bldPkt = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n,
-                                                     mmPerPx: mmPerPx | RasterPacket.flag, idx: finalIdx)
-                    if RasterPacket.valid(bldPkt) { return bldPkt }
-                }
+            let grid = fetchAppleBuildingsGrid(lat: lat, lng: lng, meters: meters, n: n, shouldCancel: shouldCancel)
+            if grid.marks >= 24,
+               let bld = try? AmapBuildings.apply(grid.roofs, base: roads, w: n, h: n, twoTier: isGlass || isPrism),
+               AmapCapturePolicy.completed(bld) {
+                let finalIdx = isPrism ? AmapBuildings.enhancePrism3D(bld.pixels, w: n, h: n)
+                                       : (isGlass ? AmapBuildings.enhanceDayNightGlass(bld.pixels, w: n, h: n) : bld.pixels)
+                let bldPkt = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n,
+                                                 mmPerPx: mmPerPx | RasterPacket.flag, idx: finalIdx)
+                if RasterPacket.valid(bldPkt) { return bldPkt }
             }
         }
         return MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: mmPerPx, idx: roads)
@@ -431,17 +557,22 @@ enum OverseasRaster {
                 let r = Int((p >> 16) & 255), g = Int((p >> 8) & 255), b = Int(p & 255)
                 let maxC = max(r, max(g, b)), minC = min(r, min(g, b)), sat = maxC - minC
 
-                // 水系：Apple 浅色水体呈明显蓝/青色（B 明显高于 R）
-                if !minimal && b >= 175 && b - r >= 22 && b >= g {
+                // 水系：Apple 浅色水体为清亮青蓝色（排除紫色地铁线 #94A4F8：g>=180 且 b-r>=24）
+                if !minimal && b >= 180 && g >= 180 && b - r >= 24 && b >= g {
                     out[row + x] = 3
                 }
-                // 绿地/公园：G 明显高于 R 和 B
-                else if !minimal && g >= 175 && g - r >= 12 && g - b >= 14 {
+                // 绿地/公园：G 明显高于 R 和 B（#C0E4A4 / #C0E89C）
+                else if !minimal && g >= 175 && g - r >= 14 && g - b >= 14 {
                     out[row + x] = 2
                 }
-                // 道路：Apple 主干道/高速为纯白或暖黄/浅橙，普通街道为高亮白（R/G/B >= 246 且低饱和）
-                else if (r >= 246 && g >= 246 && b >= 246)
-                    || (r >= 235 && g >= 185 && r - b >= 28 && sat >= 25) {
+                // 0.16.2.239 道路：实测 iOS 17-27 Apple 浅色标准底图：
+                // ① 支路纯白 (#FCFCFC-#FFFFFF，sat<=6)；
+                // ② 主干道/高速为冷灰 (#DCE0E0 / #C8CCD4 / #A8ACB4，b>=r 且 sat<=18)；
+                // ③ 欧美高饱和琥珀色高速 (b<=150 且 r-b>=85)；
+                // 彻底排除暖米黄/浅桃色商业街区 (#FCF4DC / #F8E4D8 / #FCE4D0，均为 r>b+8 且 b>200)，消除街区道路反转。
+                else if (r >= 250 && g >= 250 && b >= 250 && sat <= 6)
+                    || (b >= r && r >= 120 && r <= 228 && sat <= 18)
+                    || (r >= 235 && g >= 165 && g <= 222 && b <= 150 && r - b >= 85) {
                     out[row + x] = 1
                 } else {
                     out[row + x] = 0
@@ -807,9 +938,9 @@ enum OverseasRaster {
                 .init(name: "style", value: "feature:transit|visibility:off"),
             ])
             if mode == .semanticWithBuildings {
+                // Google Static Maps API v2 仅支持 `landscape.man_made`（不支持 `.building` 子类）
                 items.append(.init(name: "style", value: "feature:landscape.man_made|element:geometry.fill|color:0xff00ff"))
-                items.append(.init(name: "style", value: "feature:landscape.man_made.building|element:geometry.fill|color:0xff00ff"))
-                items.append(.init(name: "style", value: "feature:landscape.man_made|element:geometry.stroke|visibility:off"))
+                items.append(.init(name: "style", value: "feature:landscape.man_made|element:geometry.stroke|color:0xe8e8e8|weight:1"))
             }
         }
         items.append(.init(name: "key", value: key))

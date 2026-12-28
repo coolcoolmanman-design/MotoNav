@@ -65,6 +65,7 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published var gpsDebug = "GPS 诊断待机"
     private var lastGpsLog = ""
     private var lastLocAt = Date.distantPast
+    private var lastPosePushAt = Date.distantPast
 
     private func gpsLog(_ s: String) {
         if s != lastGpsLog {
@@ -97,6 +98,7 @@ final class NaviBridge: NSObject, ObservableObject {
     private var destLat = Double.nan, destLng = Double.nan
     private var planSeq = 0
     private var lastRouteDoneAt = Date.distantPast
+    private var lastRouteDoneSeq = -1   // 0.16.2.220（L1）routeDone 代际去重
     // iOS v0.3 巡航
     @Published var cruising = false
     @Published var cruiseRaw = "（还没收到巡航数据）"
@@ -145,7 +147,10 @@ final class NaviBridge: NSObject, ObservableObject {
     private var baseAt = Date()
     private var speedMps = 0.0
     private var speedKmhNow = 0
-    // 上游 MotoNav：同一路段剩余距离下降 / 时间差 → 车速，作为 GPS 车速不可用时的稳定兜底。
+    // 0.16.2.220：4s 沿路线滑窗速度 + 路线插值吸附位姿（弱星/网络定位时与手机 AMapNaviDriveView 1:1 同步）
+    private var routeProgKey = ""
+    private var routeProgSamples: [(progressM: Double, at: Date)] = []
+    private var lastRoutePose: (lat: Double, lng: Double, bearing: Double, at: Date)? = nil
     private var naviInfoPrevRawDist = -1
     private var naviInfoPrevStep = -1
     private var naviInfoPrevAt = Date.distantPast
@@ -284,9 +289,10 @@ final class NaviBridge: NSObject, ObservableObject {
     func plan(toLat lat: Double, lng: Double, share: AmapShare.Route? = nil) {
         guard !navigating,!WebMotorSession.shared.running else { return }
         attach()
+        let replacing = !destLat.isNaN
         destLat = lat; destLng = lng
         shareRoute = share
-        vias = []                                    // 新目的地：途经点清空
+        if share != nil || replacing { vias = [] }   // 更换目的地或导入分享路线时清空旧途经点；首次选终点保留已填途经点
         replan()
     }
 
@@ -294,13 +300,42 @@ final class NaviBridge: NSObject, ObservableObject {
     func addVia(name: String, lat: Double, lng: Double) {
         if vias.count >= 3 || shareRoute != nil { return }
         vias.append(Via(name: name, lat: lat, lng: lng))
-        replan()
+        if !destLat.isNaN { replan() }
+    }
+
+    /// 0.16.2.247：移除指定途经点并重规划
+    func removeVia(at index: Int) {
+        guard vias.indices.contains(index), shareRoute == nil else { return }
+        vias.remove(at: index)
+        if !destLat.isNaN { replan() }
     }
 
     func clearVias() {
         if vias.isEmpty { return }
         vias = []
+        if !destLat.isNaN { replan() }
+    }
+
+    /// 0.16.2.247：交换起终点（同时反转途经点顺序并重规划）
+    func swapEndpoints(destLat newStartLat: Double, destLng newStartLng: Double, destName: String) -> SearchService.Place? {
+        guard !navigating, !WebMotorSession.shared.running else { return nil }
+        let oldStart: (lat: Double, lng: Double, name: String)
+        if let m = manualStart {
+            oldStart = (m.lat, m.lng, manualStartName)
+        } else if let me = myPosition() {
+            oldStart = (me.lat, me.lng, "我的位置")
+        } else {
+            return nil
+        }
+        attach()
+        manualStart = (newStartLat, newStartLng)
+        manualStartName = destName
+        destLat = oldStart.lat
+        destLng = oldStart.lng
+        shareRoute = nil
+        vias.reverse()
         replan()
+        return SearchService.Place(name: oldStart.name, address: "", lat: oldStart.lat, lng: oldStart.lng)
     }
 
     /// 不去这个目的地了（换目的地）
@@ -338,6 +373,7 @@ final class NaviBridge: NSObject, ObservableObject {
         routeReady = false
         routeOptions = []; selectedRouteID = -1; shareMatch = ""
         let avoid = Settings.shared.avoidHighway
+        let avoidTolls = Settings.shared.avoidTolls
         let me = myPosition()
         // 0.16.2.182：手动起点优先，否则用当前定位（分享路线的途经点仍按真实位置算）
         let origin = manualStart ?? me
@@ -350,7 +386,7 @@ final class NaviBridge: NSObject, ObservableObject {
             info = "正在按高德分享的路线规划（\(wps.count) 个途经点）…"
         } else {
             wps = vias.compactMap { AMapNaviPoint.location(withLatitude: CGFloat($0.lat), longitude: CGFloat($0.lng)) }
-            strategy = ConvertDrivingPreferenceToDrivingStrategy(true, true, avoid, false, false)     // 多条路线 + 躲避拥堵
+            strategy = ConvertDrivingPreferenceToDrivingStrategy(true, true, avoid, avoidTolls, false) // 多条路线 + 躲避拥堵 + 偏好避收费
             info = vias.isEmpty ? "正在规划路线…" : "正在规划路线（途经 \(vias.count) 个地方）…"
         }
         let ok: Bool
@@ -439,29 +475,27 @@ final class NaviBridge: NSObject, ObservableObject {
         emulating = emulate; emuPaused = false
         // 轨迹 Tab：模拟导航全程禁止写入行程
         RideRecorder.shared.setRecordingEnabled(!emulate)
-        // 0.16.2.211：彻底抛弃所有自定义 GPS 接管/外部定位补丁，100% 按高德 iOS SDK 官方标准模式运行：
-        // 1) enableExternalLocation = false，完全使用 AMapNaviDriveManager 内置定位 + 惯导 + 道路吸附；
-        // 2) 真实导航期间挂起 App 自建的 LocationService（第二个 CLLocationManager），避免多实例争抢 GNSS。
+        // 0.16.2.219：真实导航期间不再挂起 App 的 LocationService（原 .211 挂起后手机 GPS 99s 不更新，
+        // 高德 mnLocation 断流/弱定位时没有任何兜底）；改为与高德同时以 BestForNavigation 运行，
+        // 仍保持 enableExternalLocation = false，不向高德灌外部点。
         manager.enableExternalLocation = false
-        if !emulate { LocationService.shared.suspendForAmapNavi(true) }
+        if !emulate { LocationService.shared.setPrecise(true) }
         if emulate { emuSpeed = 60; manager.setEmulatorNaviSpeed(Int32(emuSpeed)) }
         let ok = emulate ? manager.startEmulatorNavi() : manager.startGPSNavi()
         if ok && arrival.acceptsGuidance(token) {
             if !emulate { RideRecorder.shared.start("导航") }
             info = emulate ? "模拟导航中" : "导航中"
+            // 0.16.2.226：天气跟随模拟/导航位置；延迟 3s 等模拟定位落到路线起点再查
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { Weather.shared.requestSilent() }
             tick?.invalidate()
-            tick = Timer.scheduledTimer(withTimeInterval: NaviBridge.TICK, repeats: true) { [weak self] _ in
+            tick = Timer(timeInterval: NaviBridge.TICK, repeats: true) { [weak self] _ in
                 guard let self = self, self.arrival.acceptsGuidance(token) else { return }
                 self.onTick()
             }
-            // 腾讯红绿灯读秒：受设置页「腾讯红绿灯读秒」开关控制（关闭时可彻底隔离为 100% 纯高德单定位源）
-            if Settings.shared.tencentLightEnabled,
-               let o = routeOptions.first(where: { $0.id == selectedRouteID }) {
-                let coords = o.coords.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-                TencentLightBridge.shared.beginRoute(coords: coords, emulate: emulate)
-            }
+            if let tick { RunLoop.main.add(tick, forMode: .common) }   // 审核 L4：滚动地图时 tick 不暂停
+            // 0.16.2.221：已移除腾讯导航/静默读秒，国内导航 100% 纯高德单引擎
         } else if !ok && arrival.acceptsGuidance(token) {
-            if !emulate { LocationService.shared.suspendForAmapNavi(false) }
+            if !emulate { LocationService.shared.setPrecise(false) }
             finish("C", "导航没能开始")
         }
     }
@@ -471,7 +505,6 @@ final class NaviBridge: NSObject, ObservableObject {
         guard navigating, emulating else { return }
         emuPaused.toggle()
         if emuPaused { manager.pauseNavi(); speedMps = 0 } else { manager.resumeNavi() }   // 暂停时不再按车速往前推算距离
-        TencentLightBridge.shared.setSimulatedPaused(emuPaused)
     }
 
     /// 模拟导航车速：40 → 60 → 100 → 150 km/h 循环
@@ -480,7 +513,6 @@ final class NaviBridge: NSObject, ObservableObject {
         let all = NaviBridge.EMU_SPEEDS
         emuSpeed = all[((all.firstIndex(of: emuSpeed) ?? 0) + 1) % all.count]
         manager.setEmulatorNaviSpeed(Int32(emuSpeed))
-        TencentLightBridge.shared.setSimulatedSpeed(emuSpeed)
     }
 
     func stop() {
@@ -495,17 +527,16 @@ final class NaviBridge: NSObject, ObservableObject {
         let wasEmulating = emulating
         let arrived = msg == "A,0"
         manager.enableExternalLocation = false
-        TencentLightBridge.shared.stopRoute()      // 腾讯读秒会话随导航结束
         if arrived {
             guard let event = event, arrival.complete(token, event: event) else { return }
         } else { arrival.cancel(token) }
         RideRecorder.shared.finish()
         RideRecorder.shared.setRecordingEnabled(true)
-        LocationService.shared.suspendForAmapNavi(false)
+        LocationService.shared.setPrecise(false)
         MapFeeder.shared.onNaviEnd()
         if wasEmulating {
             // 0.16.2.164：模拟导航结束立即清除模拟坐标与圆屏模拟位姿，恢复手机真实 GPS 定位
-            myLat = .nan; myLng = .nan; lastNaviPos = nil
+            myLat = .nan; myLng = .nan; amapPosHistory.removeAll(); lastStrongFixAt = .distantPast; lastRoutePose = nil
             MapFeeder.shared.clearSimulatedState()
         }
         ShareGuide.shared.stop()
@@ -539,9 +570,14 @@ final class NaviBridge: NSObject, ObservableObject {
     }
 
     private func resetState() {
-        tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil; lastNaviPos = nil
+        tripMeters = 0; tripMaxKmh = 0; tripStarted = Date(); tripPosition = nil
+        amapPosHistory.removeAll(); lastStrongFixAt = .distantPast; lastLocAt = .distantPast; lastPosePushAt = .distantPast
+        routeProgKey = ""; routeProgSamples.removeAll(); lastRoutePose = nil
         curDir = ""; curAngle = nil; angleKey = ""; lastRouteKey = ""
         baseDist = 0; speedMps = 0
+        // 0.16.2.220（审核 M3）：清车速与定位时间戳。旧版不清：新导航开始瞬间
+        // 显示上一趟车速；lastLocAt 旧值让手机 GPS 绕过 2.5s 门槛立刻接管。
+        speedKmhNow = 0; uiSpeed = 0; lastLocAt = .distantPast; phoneTrackPos = nil
         naviInfoPrevRawDist = -1; naviInfoPrevStep = -1; naviInfoPrevAt = .distantPast
         naviInfoSpeedMps = nil; naviInfoSpeedAt = .distantPast; naviInfoSmoothedSpeedMps = 0
         shownDir = ""; shownDist = -1; lastSent = ""
@@ -592,8 +628,8 @@ final class NaviBridge: NSObject, ObservableObject {
         let etaDate = Calendar.current.date(byAdding: .second, value: uiRemainS, to: Date()) ?? Date()
         let etaHH = Calendar.current.component(.hour, from: etaDate)
         let etaMM = Calendar.current.component(.minute, from: etaDate)
-        // 腾讯读秒：有过期保护（8 秒没更新不推），state -99 表示当前无读秒
-        let lc = TencentLightBridge.shared.currentFields()
+        // 外部读秒（UDP 19876）：有过期保护（8 秒没更新不推），state -99 表示当前无读秒
+        let lc = ExternalLightStore.shared.currentFields()
         WatchNavBridge.shared.push(dir: dir, dist: d, road: uiRoad, seg: curSeg,
                                    state: dir == "A" ? "arrive" : "nav",
                                    angle: curAngle ?? 0, remainM: uiRemainM,
@@ -612,10 +648,11 @@ final class NaviBridge: NSObject, ObservableObject {
     /// 两次真实数据之间按车速推算距离；顺便检查测速提示是否过期、每分钟刷新路况
     private func onTick() {
         guard arrival.acceptsGuidance(arrival.generation) else { return }
-        // GPS 诊断：mnLocation 断流探针（正常 ~1Hz，超过 5 秒没帧就是回调链或 GPS 死了）
-        let gap = Int(Date().timeIntervalSince(lastLocAt))
-        if !cruising && gap > 5 {
-            gpsLog("❌\(gap)s 没有 mnLocation 帧 | " + LocationService.shared.debugStatus)
+        // GPS 诊断：仅当高德 mnLocation、路线同步与手机兜底均超过 5 秒无有效定位输出时才报断流
+        let latestPoseAt = max(lastLocAt, lastPosePushAt)
+        let gap = Int(Date().timeIntervalSince(latestPoseAt))
+        if !cruising && latestPoseAt != .distantPast && gap > 5 {
+            gpsLog("❌\(gap)s 没有定位帧 | " + LocationService.shared.debugStatus)
         }
         let el = Date().timeIntervalSince(baseAt)
         if speedMps > 0.5 && el < NaviBridge.MAX_PREDICT && !curDir.isEmpty {
@@ -996,7 +1033,8 @@ final class NaviBridge: NSObject, ObservableObject {
         BleLink.shared.send("#z,1")
         LocationService.shared.setPrecise(true)               // 位置用手机定位（锁屏也继续）
         cruiseTick?.invalidate()
-        cruiseTick = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.onCruiseTick() }
+        cruiseTick = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in self?.onCruiseTick() }
+        if let cruiseTick { RunLoop.main.add(cruiseTick, forMode: .common) }   // 0.16.2.220（L4）
         return nil
     }
 
@@ -1045,10 +1083,112 @@ final class NaviBridge: NSObject, ObservableObject {
         phoneRawGpsKmh() ?? phoneDerivedGpsKmh()
     }
 
-    /// .178：真实导航中手机 GPS 直通兜底（修复车速虚高/滞后，及 mnLocation 停帧时朝向回正北 0° 的问题）。
-    private var lastNaviPos: (lat: Double, lng: Double, at: Date)?
+    /// 0.16.2.220：拆出硬件多普勒与滑窗位移两档，高德/手机兜底按优先级选用。
+    private static func freshPhoneDopplerKmh(maxAge: Double) -> Int? {
+        let now = Date()
+        guard let loc = LocationService.shared.location,
+              abs(loc.timestamp.timeIntervalSince(now)) <= maxAge,
+              LocationService.hasValidDopplerSpeed(loc) else { return nil }
+        return Int((loc.speed * 3.6).rounded())
+    }
+
+    private static func freshPhoneDerivedKmh(maxAge: Double) -> Int? {
+        let now = Date()
+        guard let loc = LocationService.shared.location,
+              abs(loc.timestamp.timeIntervalSince(now)) <= maxAge,
+              now.timeIntervalSince(LocationService.shared.derivedSpeedAt) <= maxAge,
+              let d = Self.phoneDerivedGpsKmh() else { return nil }
+        return d
+    }
+
+    private static func freshPhoneSpeedKmh(maxAge: Double) -> Int? {
+        freshPhoneDopplerKmh(maxAge: maxAge) ?? freshPhoneDerivedKmh(maxAge: maxAge)
+    }
+
+    /// 0.16.2.220：高德坐标滑动时间窗（3~6.5s），替代原单锚点位移推速。
+    private var amapPosHistory: [(lat: Double, lng: Double, acc: Double, at: Date)] = []
+    /// 0.16.2.218：最近一次强卫星定位（非网络辅助且精度 ≤50m）时间
+    private var lastStrongFixAt = Date.distantPast
     private var lastGoodHeading: Double?
     private var phoneTrackPos: (lat: Double, lng: Double)?
+
+    private func recordAmapPos(lat: Double, lng: Double, acc: Double, at now: Date) {
+        let cutoff = now.addingTimeInterval(-8.5)
+        amapPosHistory.removeAll { $0.at < cutoff }
+        if amapPosHistory.isEmpty || now.timeIntervalSince(amapPosHistory.last!.at) >= 0.4 {
+            amapPosHistory.append((lat, lng, acc, now))
+            if amapPosHistory.count > 24 { amapPosHistory.removeFirst(amapPosHistory.count - 24) }
+        }
+    }
+
+    private func amapWindowSpeedKmh(now: Date) -> Int? {
+        guard let cur = amapPosHistory.last else { return nil }
+        var best: (lat: Double, lng: Double, acc: Double, at: Date)?
+        var bestErr = Double.greatestFiniteMagnitude
+        for s in amapPosHistory {
+            let dt = now.timeIntervalSince(s.at)
+            guard dt >= 2.8 && dt <= 6.5 else { continue }
+            let err = abs(dt - 4.0)
+            if err < bestErr { bestErr = err; best = s }
+        }
+        guard let a = best else { return nil }
+        let dt = now.timeIntervalSince(a.at)
+        let d = Self.distM(a.lat, a.lng, cur.lat, cur.lng)
+        let effAcc = max(cur.acc, a.acc)
+        let floorM = max(3.5, min(16.0, effAcc * 0.28))
+        if d < floorM { return dt >= 3.5 ? 0 : nil }
+        guard d < 240 else { return nil }
+        let inst = min(160.0, d / dt * 3.6)   // 审核 M4：位移推速上限 cap 160（.221 原 180）
+        return speedKmhNow > 0 ? Int((inst * 0.55 + Double(speedKmhNow) * 0.45).rounded()) : Int(inst.rounded())
+    }
+
+    /// 0.16.2.220：按高德当前路段与段内剩余距离，在规划路线折线上插值出精确坐标与切线航向，
+    /// 与手机 AMapNaviDriveView 的道路吸附 1:1 同步，弱星/高架网络定位下圆屏不再漂移或冻帧。
+    private static func routePose(route r: AMapNaviRoute, step: Int, segmentRemain: Int) -> (lat: Double, lng: Double, bearing: Double)? {
+        let segs = r.routeSegments
+        guard step >= 0, step < segs.count else { return nil }
+        let coords = segs[step].coordinates
+        guard coords.count >= 2 else { return nil }
+        let remain = Double(max(0, segmentRemain))
+        var acc = 0.0
+        for i in stride(from: coords.count - 1, through: 1, by: -1) {
+            let a = coords[i - 1], b = coords[i]
+            let aLat = Double(a.latitude), aLng = Double(a.longitude)
+            let bLat = Double(b.latitude), bLng = Double(b.longitude)
+            let segLen = distM(aLat, aLng, bLat, bLng)
+            if acc + segLen >= remain {
+                let frac = segLen > 0.01 ? max(0.0, min(1.0, (remain - acc) / segLen)) : 0.0
+                let lat = bLat + (aLat - bLat) * frac
+                let lng = bLng + (aLng - bLng) * frac
+                var fwdLat = bLat, fwdLng = bLng
+                var look = distM(lat, lng, bLat, bLng)
+                var k = i
+                while look < 15.0 && k + 1 < coords.count {
+                    let p0 = coords[k], p1 = coords[k + 1]
+                    look += distM(Double(p0.latitude), Double(p0.longitude), Double(p1.latitude), Double(p1.longitude))
+                    fwdLat = Double(p1.latitude); fwdLng = Double(p1.longitude)
+                    k += 1
+                }
+                let brg = distM(lat, lng, fwdLat, fwdLng) >= 0.5
+                    ? bearingDeg(fromLat: lat, fromLng: lng, toLat: fwdLat, toLng: fwdLng)
+                    : bearingDeg(fromLat: aLat, fromLng: aLng, toLat: bLat, toLng: bLng)
+                return (lat, lng, brg)
+            }
+            acc += segLen
+        }
+        let first = coords[0]
+        let fLat = Double(first.latitude), fLng = Double(first.longitude)
+        var fwdLat = Double(coords[1].latitude), fwdLng = Double(coords[1].longitude)
+        var look = distM(fLat, fLng, fwdLat, fwdLng)
+        var k = 1
+        while look < 15.0 && k + 1 < coords.count {
+            let p0 = coords[k], p1 = coords[k + 1]
+            look += distM(Double(p0.latitude), Double(p0.longitude), Double(p1.latitude), Double(p1.longitude))
+            fwdLat = Double(p1.latitude); fwdLng = Double(p1.longitude)
+            k += 1
+        }
+        return (fLat, fLng, bearingDeg(fromLat: fLat, fromLng: fLng, toLat: fwdLat, toLng: fwdLng))
+    }
     private static func bearingDeg(fromLat: Double, fromLng: Double, toLat: Double, toLng: Double) -> Double {
         let dN = (toLat - fromLat) * 111_320.0
         let dE = (toLng - fromLng) * 111_320.0 * cos(fromLat * .pi / 180.0)
@@ -1103,47 +1243,58 @@ final class NaviBridge: NSObject, ObservableObject {
 
     func onPhoneNavLocation(_ l: CLLocation) {
         guard navigating, !emulating, !cruising else { return }
-        guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 100 else { return }
-        // .200：车速取不到（双路全失效）时，绝不能因此跳过位置/朝向更新——
-        // 旧写法把位置更新放在「拿到速度」的 if 之后，一旦车速断流，位置也一起停更，
-        // 圆屏就跟着旧位置外推，越跑越偏。这里把位置更新提到车速之前，无条件执行。
-        if let kmh = Self.phoneRawGpsKmh() ?? Self.phoneDerivedGpsKmh() {
+        guard l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 80 else { return }
+        guard l.timestamp.timeIntervalSinceNow > -6 else { return }
+        let now = Date()
+        // 仅当高德 mnLocation 与 mnNaviInfo 路线同步都静默超过 3.0s 时，才由手机 GPS 接管。
+        guard now.timeIntervalSince(max(lastLocAt, lastPosePushAt)) > 3.0 else { return }
+        if let kmh = Self.freshPhoneSpeedKmh(maxAge: 5.0) ?? naviInfoDerivedSpeedKmh() {
             speedKmhNow = kmh
             speedMps = Double(kmh) / 3.6
             if uiSpeed != kmh { uiSpeed = kmh }
             let msg = "#v,\(kmh)"
             if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
         }
-        // 高德 mnLocation 超过 2.5s 没来帧：用手机 GPS 无缝兜底位置和朝向
-        if Date().timeIntervalSince(lastLocAt) > 2.5 {
-            let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
-            myLat = g.lat; myLng = g.lng
-            // .200：course 有效性判定不能依赖 speed —— 多普勒失效时 l.speed 恒为 0，
-            // 用它当门槛会把真实有效的 course 全部误杀，导致朝向僵死在 lastGoodHeading。
-            // 改用 courseAccuracy 单独判定（iOS 13.4+），并保留位移推算朝向作为次选。
-            var courseOk = l.course >= 0
-            if #available(iOS 13.4, *), courseOk {
-                courseOk = l.courseAccuracy >= 0 && l.courseAccuracy <= 35
-            }
-            let brg: Double
-            if courseOk {
-                brg = l.course
-                lastGoodHeading = brg
-                cruiseHeading = brg
-            } else if l.horizontalAccuracy <= 25, let prev = phoneTrackPos,
-                      Self.distM(prev.lat, prev.lng, g.lat, g.lng) >= max(8.0, l.horizontalAccuracy * 0.6) {
-                brg = Self.bearingDeg(fromLat: prev.lat, fromLng: prev.lng, toLat: g.lat, toLng: g.lng)
-                lastGoodHeading = brg
-                cruiseHeading = brg
-                phoneTrackPos = (g.lat, g.lng)
-            } else {
-                brg = lastGoodHeading ?? cruiseHeading
-            }
-            if phoneTrackPos == nil && l.horizontalAccuracy <= 35 { phoneTrackPos = (g.lat, g.lng) }
-            ShareGuide.shared.onLocation(myLat, myLng)
-            MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: brg, kmh: speedKmhNow)
-            gpsLog("📱手机GPS接管(mn停\(Int(Date().timeIntervalSince(lastLocAt)))s) spd=\(speedKmhNow) brg=\(Int(brg)) 坐标=\(String(format: "%.5f,%.5f", myLat, myLng)) | " + LocationService.shared.debugStatus)
+        let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
+        let snappedRp: (lat: Double, lng: Double, bearing: Double, at: Date)? = {
+            guard let rp = lastRoutePose, now.timeIntervalSince(rp.at) <= 6.0,
+                  Self.distM(g.lat, g.lng, rp.lat, rp.lng) <= 120 else { return nil }
+            return rp
+        }()
+        myLat = snappedRp?.lat ?? g.lat
+        myLng = snappedRp?.lng ?? g.lng
+        var courseOk = l.course >= 0
+        if #available(iOS 13.4, *), courseOk {
+            courseOk = l.courseAccuracy >= 0 && l.courseAccuracy <= 35
         }
+        let brg: Double
+        if courseOk {
+            brg = l.course
+            lastGoodHeading = brg
+            cruiseHeading = brg
+        } else if let rp = snappedRp {
+            brg = rp.bearing
+            lastGoodHeading = brg
+            cruiseHeading = brg
+        } else if LocationService.shared.derivedCourseDeg >= 0,
+                  now.timeIntervalSince(LocationService.shared.derivedCourseAt) <= 5.0 {
+            brg = LocationService.shared.derivedCourseDeg
+            lastGoodHeading = brg
+            cruiseHeading = brg
+        } else if l.horizontalAccuracy <= 30, let prev = phoneTrackPos,
+                  Self.distM(prev.lat, prev.lng, myLat, myLng) >= max(8.0, l.horizontalAccuracy * 0.5) {
+            brg = Self.bearingDeg(fromLat: prev.lat, fromLng: prev.lng, toLat: myLat, toLng: myLng)
+            lastGoodHeading = brg
+            cruiseHeading = brg
+            phoneTrackPos = (myLat, myLng)
+        } else {
+            brg = lastGoodHeading ?? cruiseHeading
+        }
+        if phoneTrackPos == nil && l.horizontalAccuracy <= 40 { phoneTrackPos = (myLat, myLng) }
+        lastPosePushAt = now
+        ShareGuide.shared.onLocation(myLat, myLng)
+        MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: brg, kmh: speedKmhNow)
+        gpsLog("📱手机GPS兜底\(snappedRp != nil ? "(路线吸附)" : "") spd=\(speedKmhNow) brg=\(Int(brg)) acc=\(Int(l.horizontalAccuracy))m")
     }
 
     /// 巡航时的手机定位（WGS-84）→ 小地图位置、车速、测速牌跟踪
@@ -1263,9 +1414,18 @@ extension NaviBridge {
     func mnRouteSuccessNew(_ m: AMapNaviDriveManager, type: Int) { routeDone() }
 
     private func routeDone() {
-        // 高德新旧两种“算路成功”回调可能都来一次：只处理第一次
-        if Date().timeIntervalSince(lastRouteDoneAt) < 0.5 { return }
-        lastRouteDoneAt = Date()
+        // 0.16.2.220（审核 L1）：去重改代际判定。旧版 0.5s 时间窗会吞掉
+        // 恰在窗内成功的偏航重算。规则：同一 planSeq 且非导航中、且已处理过
+        // 本次规划结果时才算新旧回调重复；导航中（重算）每次都处理，
+        // 但 0.15s 内的紧邻重复回调仍合并（新旧两种回调是同帧连发）。
+        let now = Date()
+        if navigating {
+            if now.timeIntervalSince(lastRouteDoneAt) < 0.15 { return }
+        } else if lastRouteDoneSeq == planSeq, !calculating, routeReady {
+            return
+        }
+        lastRouteDoneAt = now
+        lastRouteDoneSeq = planSeq
         if navigating {                              // 导航中的重新规划（偏航、拥堵、按分享路线回去）
             setRerouting(false)
             ShareGuide.shared.onCalcDone(ok: true)
@@ -1362,11 +1522,7 @@ extension NaviBridge {
                     lastRouteKey = rk
                     pushTraffic(nil)                        // 新路线：路况也重新发
                     if !wasEmpty {
-                        // 0.16.2.193：偏航重算换了新路线，同步让腾讯读秒切到新路线
-                        let cl = coords.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lng) }
-                        if Settings.shared.tencentLightEnabled {
-                            TencentLightBridge.shared.beginRoute(coords: cl, emulate: emulating)
-                        }
+                        // 0.16.2.221：已移除腾讯静默读秒，偏航重算仅更新高德路线
                     }
                 }
             }
@@ -1379,17 +1535,94 @@ extension NaviBridge {
 
         let rawSegmentDist = max(0, n.segmentRemainDistance)
         let infoAt = Date()
-        // 上游 MotoNav onNaviInfo：baseDist - raw 是已行驶距离；按 lastGap 折算速度并 0.5 平滑。
-        if naviInfoPrevStep == step, naviInfoPrevRawDist >= 0 {
-            let dt = infoAt.timeIntervalSince(naviInfoPrevAt)
-            if dt >= 0.2 && dt <= 5.0 && rawSegmentDist <= naviInfoPrevRawDist {
-                let vMps = Double(naviInfoPrevRawDist - rawSegmentDist) / dt
-                if vMps >= 0.0 && vMps <= 70.0 {
-                    naviInfoSmoothedSpeedMps = naviInfoSmoothedSpeedMps == 0.0
-                        ? vMps : naviInfoSmoothedSpeedMps * 0.5 + vMps * 0.5
-                    naviInfoSpeedMps = naviInfoSmoothedSpeedMps
-                    naviInfoSpeedAt = infoAt
+        // 0.16.2.220：1) 按高德路线段 + 剩余距离插值出与手机 AMapNaviDriveView 同步的道路吸附位姿；
+        // 2) 用同一条路线上的 4s 滑动进度窗口算稳态车速（免疫横向 GPS 抖动，换路/偏航自动重置不跳变）。
+        if let r = manager.naviRoute {
+            let rk = "\(manager.naviRouteID):\(r.routeUID):\(r.routeLength)"
+            if let rp = Self.routePose(route: r, step: step, segmentRemain: rawSegmentDist) {
+                lastRoutePose = (rp.lat, rp.lng, rp.bearing, infoAt)
+            }
+            if rk != routeProgKey {
+                routeProgKey = rk
+                routeProgSamples.removeAll()
+                naviInfoSpeedMps = nil
+                naviInfoSmoothedSpeedMps = 0
+            }
+            let progM = Double(max(0, r.routeLength - max(0, n.routeRemainDistance)))
+            if let last = routeProgSamples.last, progM < last.progressM - 25 {
+                routeProgSamples.removeAll()
+                naviInfoSmoothedSpeedMps = 0
+            }
+            let cutoff = infoAt.addingTimeInterval(-8.5)
+            routeProgSamples.removeAll { $0.at < cutoff }
+            if routeProgSamples.isEmpty || infoAt.timeIntervalSince(routeProgSamples.last!.at) >= 0.4 {
+                routeProgSamples.append((progM, infoAt))
+                if routeProgSamples.count > 24 { routeProgSamples.removeFirst(routeProgSamples.count - 24) }
+            }
+            var anchor: (progressM: Double, at: Date)?
+            var bestErr = Double.greatestFiniteMagnitude
+            for s in routeProgSamples {
+                let dt = infoAt.timeIntervalSince(s.at)
+                guard dt >= 3.0 && dt <= 6.5 else { continue }
+                let err = abs(dt - 4.0)
+                if err < bestErr { bestErr = err; anchor = s }
+            }
+            if anchor == nil {
+                for s in routeProgSamples {
+                    let dt = infoAt.timeIntervalSince(s.at)
+                    guard dt >= 1.5 && dt < 3.0 else { continue }
+                    let err = abs(dt - 2.5)
+                    if err < bestErr { bestErr = err; anchor = s }
                 }
+            }
+            if let a = anchor {
+                let dt = infoAt.timeIntervalSince(a.at)
+                let deltaM = progM - a.progressM
+                if deltaM <= 2.5 {
+                    if dt >= 3.0 {
+                        naviInfoSmoothedSpeedMps = 0
+                        naviInfoSpeedMps = 0
+                        naviInfoSpeedAt = infoAt
+                    }
+                } else {
+                    let vMps = deltaM / dt
+                    if vMps > 0 && vMps <= 55.0 {
+                        naviInfoSmoothedSpeedMps = naviInfoSmoothedSpeedMps > 0.3
+                            ? (vMps * 0.55 + naviInfoSmoothedSpeedMps * 0.45) : vMps
+                        naviInfoSpeedMps = naviInfoSmoothedSpeedMps
+                        naviInfoSpeedAt = infoAt
+                    }
+                }
+            }
+            // 若 mnLocation 断流 > 2.5s（如高架/隧道网络定位期），直接用高德路线插值位姿 + 路线滑窗车速驱动圆屏，
+            // 保证圆屏小地图与手机 AMapNaviDriveView 持续同步，不再冻屏或偏出马路。
+            if !emulating && !cruising && infoAt.timeIntervalSince(lastLocAt) > 2.5,
+               let rp = lastRoutePose {
+                let sourcedKmh = Self.freshPhoneDopplerKmh(maxAge: 3.5)
+                    ?? naviInfoDerivedSpeedKmh()
+                    ?? Self.freshPhoneDerivedKmh(maxAge: 5.0)
+                let fallbackKmh: Int
+                if let sourcedKmh {
+                    fallbackKmh = sourcedKmh
+                } else if infoAt.timeIntervalSince(lastLocAt) > 3 {
+                    // 审核 M3 移植：无任何新鲜车速源且 mnLocation 断流 >3s 时清速 +
+                    // 弱信号，不再无限复用 speedKmhNow 把圆屏车速冻结在最后值。
+                    fallbackKmh = 0
+                    setGpsWeak(true)
+                } else {
+                    fallbackKmh = speedKmhNow
+                }
+                speedKmhNow = max(0, fallbackKmh)
+                speedMps = Double(speedKmhNow) / 3.6
+                if uiSpeed != speedKmhNow { uiSpeed = speedKmhNow }
+                let msg = "#v,\(speedKmhNow)"
+                if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
+                myLat = rp.lat; myLng = rp.lng
+                lastGoodHeading = rp.bearing; cruiseHeading = rp.bearing
+                lastPosePushAt = infoAt
+                ShareGuide.shared.onLocation(myLat, myLng)
+                MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: rp.bearing, kmh: speedKmhNow)
+                gpsLog("高德路线同步 spd=\(speedKmhNow)km/h(路线滑窗) hdg=\(Int(rp.bearing)) 坐标=\(String(format: "%.5f,%.5f", myLat, myLng))")
             }
         }
         naviInfoPrevStep = step
@@ -1398,16 +1631,10 @@ extension NaviBridge {
 
         baseDist = rawSegmentDist
         baseAt = infoAt
-        // mnLocation 断流时仍可用路段距离差车速；mnLocation 恢复后硬件 GPS / 其他更优来源会覆盖。
-        if Date().timeIntervalSince(lastLocAt) > 2.5,
-           Self.phoneRawGpsKmh() == nil,
-           let infoSpeedKmh = naviInfoDerivedSpeedKmh() {
-            let infoSpeedMps = Double(infoSpeedKmh) / 3.6
-            speedKmhNow = infoSpeedKmh; speedMps = infoSpeedMps
-            if uiSpeed != infoSpeedKmh { uiSpeed = infoSpeedKmh }
-            let msg = "#v,\(infoSpeedKmh)"
-            if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
-        }
+        // 审核 L2（移植注）：mnNaviInfo 常规帧不直接写车速/发 #v，里程差分只喂
+        // naviInfoSpeedMps 供各兜底链取用（路线滑窗，上限 150）；仅 mnLocation
+        // 断流 >2.5s 的路线同步兜底（上方）才由 mnNaviInfo 发 #v，且无新鲜
+        // 车速源超过 3s 时按审核 M3 清速，不冻结最后值。
         pushNav(dir, max(0, Int((Double(rawSegmentDist) - speedMps * leadS()).rounded())), real: true)
         updateTexts(dir: dir, curRoad: n.currentRoadName ?? "", nextRoad: n.nextRoadName ?? "",
                     remainM: n.routeRemainDistance, remainS: n.routeRemainTime, lights: n.routeRemainTrafficLightCount)
@@ -1423,47 +1650,122 @@ extension NaviBridge {
     // 位置和车速 → 圆屏车速、小地图位置
     @objc(driveManager:updateNaviLocation:)
     func mnLocation(_ m: AMapNaviDriveManager, location l: AMapNaviLocation?) {
-        guard arrival.acceptsGuidance(arrival.generation), let l = l, !cruising else {
+        guard arrival.acceptsCallbacks(arrival.generation), let l = l, !cruising else {
             gpsLog("❌丢帧 state=\(arrival.state) gen=\(arrival.generation) cruising=\(cruising) 有帧=\(l != nil)")
             return
         }
-        // 0.16.2.211：100% 纯高德 iOS SDK 原生 AMapNaviLocation（速度单位 km/h、道路吸附坐标、融合航向）
-        let kmh = max(0, l.speed)
+        guard let c = l.coordinate, !(c.latitude == 0 && c.longitude == 0) else { return }
+        // 0.16.2.220：不再因 isNetworkNavi 或 acc>50m 整帧丢弃高德定位（原 .219 实测导致长达 26 分钟断流）；
+        // 强星/道路匹配直接采用，弱星/网络点若在规划路线 180m 内则吸附到高德路线插值位姿（与手机 AMapNaviDriveView 同步）。
+        let now = Date()
+        let acc = l.accuracy
+        let rawLat = Double(c.latitude), rawLng = Double(c.longitude)
+        let strongSat = !l.isNetworkNavi && acc > 0 && acc <= 50
+        let matched = l.isMatchNaviPath
+        let matchTag = matched ? "道路" : "偏离"
+        let netTag = l.isNetworkNavi ? "网络" : "卫星"
+        if strongSat { setGpsWeak(false) }   // 审核 M3：强定位恢复即清弱信号标记
+        var useLat = rawLat
+        var useLng = rawLng
+        var snappedToRoute = false
+        if !emulating && !strongSat && !matched {
+            if let rp = lastRoutePose, now.timeIntervalSince(rp.at) <= 4.5,
+               Self.distM(rawLat, rawLng, rp.lat, rp.lng) <= 180 {
+                useLat = rp.lat
+                useLng = rp.lng
+                snappedToRoute = true
+            } else if acc < 0 || acc > 200 {
+                gpsLog("高德异常精度忽略 acc=\(Int(acc))m \(matchTag)/\(netTag)")
+                // 审核 M3 移植到 .221：高德帧不可用（异常精度且吸附不上路线）+
+                // 手机 GPS 也接不上超过 3s 时主动发 #v,0 + 弱信号，圆屏车速
+                // 不冻结在最后值。弱帧能吸附/可用时走 .221 滑窗链，不在这里清。
+                let phoneFresh = LocationService.shared.location.map { abs($0.timestamp.timeIntervalSince(now)) <= 3.0 } ?? false
+                if navigating, !emulating, !phoneFresh, now.timeIntervalSince(lastLocAt) > 3 {
+                    speedKmhNow = 0; speedMps = 0; uiSpeed = 0
+                    if lastSpeedMsg != "#v,0" { lastSpeedMsg = "#v,0"; BleLink.shared.send("#v,0") }
+                    setGpsWeak(true)
+                }
+                return
+            }
+        }
+
+        let posAccForSpeed: Double = (matched || snappedToRoute) ? 6.0 : max(5.0, acc)
+        if emulating || strongSat || matched || snappedToRoute || (acc > 0 && acc <= 65) {
+            recordAmapPos(lat: useLat, lng: useLng, acc: posAccForSpeed, at: now)
+        }
+
+        let kmh: Int
+        let via: String
+        if emulating {
+            kmh = emuPaused ? 0 : max(0, l.speed)
+            via = "模拟"
+        } else if l.speed > 0 {
+            kmh = l.speed
+            via = "原生"
+        } else if let raw = Self.freshPhoneDopplerKmh(maxAge: 3.5) {
+            kmh = raw
+            via = "手机多普勒"
+        } else if let infoSpd = naviInfoDerivedSpeedKmh() {
+            kmh = min(150, infoSpd)
+            via = "路线滑窗"
+        } else if let winSpd = amapWindowSpeedKmh(now: now) {
+            kmh = winSpd
+            via = "高德滑窗"
+        } else if let phWin = Self.freshPhoneDerivedKmh(maxAge: 5.0) {
+            kmh = phWin
+            via = "手机滑窗"
+        } else {
+            kmh = 0
+            via = "静止"
+        }
+
+        if strongSat { lastStrongFixAt = now }
+        let effHeading: Double
+        if (strongSat || matched) && l.heading >= 0 {
+            effHeading = l.heading
+        } else if snappedToRoute, let rp = lastRoutePose {
+            effHeading = rp.bearing
+        } else if l.heading >= 0 {
+            effHeading = l.heading
+        } else if let rp = lastRoutePose, now.timeIntervalSince(rp.at) <= 4.5 {
+            effHeading = rp.bearing
+        } else if LocationService.shared.derivedCourseDeg >= 0,
+                  now.timeIntervalSince(LocationService.shared.derivedCourseAt) <= 5.0 {
+            effHeading = LocationService.shared.derivedCourseDeg
+        } else {
+            effHeading = lastGoodHeading ?? cruiseHeading
+        }
+        lastGoodHeading = effHeading
+        cruiseHeading = effHeading
+
+        let coord = String(format: "%.5f,%.5f", useLat, useLng)
+        let spdTag = (l.speed <= 0 && kmh > 0) ? "\(l.speed)→\(kmh)km/h(\(via))" : "\(kmh)km/h(\(via))"
+        let modeTag = snappedToRoute ? "高德吸附" : "高德原生"
+        gpsLog("\(modeTag) spd=\(spdTag) hdg=\(Int(effHeading)) acc=\(Int(acc))m \(matchTag)/\(netTag) sig=\(m.gpsSignalStrength.rawValue) 坐标=\(coord)")
+        lastLocAt = now
+        lastPosePushAt = now
         speedKmhNow = kmh
         speedMps = emuPaused ? 0 : Double(kmh) / 3.6
         if uiSpeed != kmh { uiSpeed = kmh }
-        let headingUsable = l.heading >= 0
-        if headingUsable {
-            lastGoodHeading = l.heading
-            cruiseHeading = l.heading
-        }
-        let effHeading = headingUsable ? l.heading : (lastGoodHeading ?? 0)
-        let coord = l.coordinate.map { String(format: "%.5f,%.5f", $0.latitude, $0.longitude) } ?? "nil"
-        let matchTag = l.isMatchNaviPath ? "道路" : "偏离"
-        let netTag = l.isNetworkNavi ? "网络" : "卫星"
-        gpsLog("高德原生 spd=\(l.speed)km/h hdg=\(Int(effHeading)) acc=\(Int(l.accuracy))m \(matchTag)/\(netTag) sig=\(m.gpsSignalStrength.rawValue) 坐标=\(coord)")
-        lastLocAt = Date()
-        if let c = l.coordinate {
-            myLat = Double(c.latitude); myLng = Double(c.longitude)
-            if let p = tripPosition { let d = Self.distM(p.lat, p.lng, myLat, myLng); if d < 300 { tripMeters += d } }
-            tripPosition = (myLat, myLng); tripMaxKmh = max(tripMaxKmh, kmh)
-            if !emulating {
-                let recLoc = CLLocation(
-                    coordinate: CLLocationCoordinate2D(latitude: myLat, longitude: myLng),
-                    altitude: l.altitude,
-                    horizontalAccuracy: max(1, l.accuracy),
-                    verticalAccuracy: -1,
-                    course: effHeading,
-                    speed: Double(kmh) / 3.6,
-                    timestamp: l.timestamp ?? Date()
-                )
-                RideRecorder.shared.fix(recLoc)
-            }
-            ShareGuide.shared.onLocation(myLat, myLng)
-            MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: effHeading, kmh: kmh)
-        }
         let msg = "#v,\(kmh)"
         if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
+        myLat = useLat; myLng = useLng
+        if let p = tripPosition { let d = Self.distM(p.lat, p.lng, myLat, myLng); if d < 300 { tripMeters += d } }
+        tripPosition = (myLat, myLng); tripMaxKmh = max(tripMaxKmh, kmh)
+        if !emulating && navigating {
+            let recLoc = CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: myLat, longitude: myLng),
+                altitude: l.altitude,
+                horizontalAccuracy: max(1, acc),
+                verticalAccuracy: -1,
+                course: effHeading,
+                speed: Double(kmh) / 3.6,
+                timestamp: l.timestamp ?? Date()
+            )
+            RideRecorder.shared.fix(recLoc)
+        }
+        ShareGuide.shared.onLocation(myLat, myLng)
+        MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: effHeading, kmh: kmh)
     }
 
     // 电子眼：测速牌取按车速提前范围内最近的一个有限速的；前方 1 公里内的都画在小地图上
@@ -1712,12 +2014,39 @@ extension NaviBridge {
 /// 手机侧只做搬运：导航状态每秒一帧推进手表，箭头与震动都在表上本地跑。
 /// 用 applicationContext 而不是 sendMessage —— 手机锁屏/后台时也能送达，
 /// 手表错过中间帧也总能拿到最新一帧。
-final class WatchNavBridge: NSObject, WCSessionDelegate {
+final class WatchNavBridge: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = WatchNavBridge()
+
+    @Published private(set) var watchPaired = false
+    @Published private(set) var watchInstalled = false
+    @Published private(set) var watchReachable = false
+    @Published private(set) var watchLastSeenAt: Date? = nil
+    private var cycTxCount = 0
+    private var watchRxCount = 0
+    private var lastRxHr = 0
+    private var lastCycErr = ""
+
+    /// 90 秒内收到过 Watch 任何心跳/心率/指令即视为在线（兼容侧载环境下 isWatchAppInstalled 延迟刷新）
+    var isRecentlySeen: Bool {
+        guard let t = watchLastSeenAt else { return false }
+        return Date().timeIntervalSince(t) < 90
+    }
+
+    /// 供主页面「调试信息」展示 WCSession 伴侣状态，一眼定位 installed=false 或通道错误
+    var diagSummary: String {
+        let s = session
+        let act = s?.activationState.rawValue ?? -1
+        let p = s?.isPaired ?? watchPaired
+        let i = s?.isWatchAppInstalled ?? watchInstalled
+        let r = s?.isReachable ?? watchReachable
+        let errPart = lastCycErr.isEmpty ? "" : " err=\(lastCycErr)"
+        return "act=\(act) paired=\(p ? "✓" : "×") installed=\(i ? "✓" : "×") reachable=\(r ? "✓" : "×") tx=\(cycTxCount) rx=\(watchRxCount) hr=\(lastRxHr)\(errPart)"
+    }
 
     private var session: WCSession?
     private var lastAt = Date.distantPast
     private var lastKey = ""
+    private var lastCycAt = Date.distantPast
     /// 上一次发出的完整载荷：胎压单独推送时要在它基础上合并，避免把导航字段冲掉
     /// （updateApplicationContext 是全量覆盖语义）。
     private var lastPayload: [String: Any] = ["state": "idle"]
@@ -1730,6 +2059,7 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
 
     func start() {
         guard session == nil, WCSession.isSupported() else {
+            if let s = session, s.activationState == .activated { refreshWatchFlags(s) }
             diag("start skipped: session=\(session != nil) supported=\(WCSession.isSupported())")
             return
         }
@@ -1737,10 +2067,17 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
         s.delegate = self
         s.activate()
         session = s
+        if s.activationState == .activated { refreshWatchFlags(s) }
         startTpTimer()
         startDiagTimer()
-        // 腾讯读秒桥的日志走同一条 watch_diag.log 链路
-        NaviDiag.append = { [weak self] in self?.diag($0) }
+    }
+
+    /// 供「健身」页 / 实时码表屏 onAppear 主动刷新配对与可达状态
+    func refreshStatus() {
+        if session == nil { start() }
+        if let s = session, s.activationState == .activated {
+            refreshWatchFlags(s)
+        }
     }
 
     // MARK: 诊断日志（写 Documents/watch_diag.log + NSLog）
@@ -1914,8 +2251,129 @@ final class WatchNavBridge: NSObject, WCSessionDelegate {
         mirrorTpLowNotificationIfNeeded(reachable: s.isReachable)
     }
 
+    /// 0.16.2.243：健身骑行模式实时向 Watch 推送遥测（带单调时间戳，可达时优先 sendMessage 低延迟直达，同时兜底 context）
+    func pushCycling(paused: Bool, speed10: Int, avgSpeed10: Int, distM: Int, moveSec: Int,
+                     grade10: Int, ascentM: Int, powerW: Int, kcal: Int, lapN: Int,
+                     roundPage: Int, roundConnected: Bool, force: Bool = false) {
+        if session == nil { start() }
+        guard let s = session, s.activationState == .activated, s.isPaired else { return }
+        refreshWatchFlags(s)
+        let now = Date()
+        guard force || now.timeIntervalSince(lastCycAt) >= 0.9 else { return }
+        lastCycAt = now
+        let payload: [String: Any] = [
+            "state": "cyc",
+            "ts": now.timeIntervalSince1970,
+            "cycPaused": paused ? 1 : 0,
+            "cycSpd10": speed10,
+            "cycAvg10": avgSpeed10,
+            "cycDist": distM,
+            "cycSec": moveSec,
+            "cycGrade10": grade10,
+            "cycAsc": ascentM,
+            "cycPow": powerW,
+            "cycKcal": kcal,
+            "cycLap": lapN,
+            "cycRPg": roundPage,
+            "cycRConn": roundConnected ? 1 : 0
+        ]
+        lastPayload = payload
+        cycTxCount += 1
+        if s.isReachable {
+            s.sendMessage(payload, replyHandler: nil) { [weak self] err in
+                self?.lastCycErr = err.localizedDescription
+                self?.diag("cyc sendMessage err=\(err.localizedDescription)")
+                try? s.updateApplicationContext(payload)
+            }
+        }
+        do {
+            try s.updateApplicationContext(payload)
+            if !lastCycErr.isEmpty { lastCycErr = "" }
+        } catch {
+            lastCycErr = error.localizedDescription
+            diag("cyc context err=\(error.localizedDescription) \(snap(s))")
+        }
+    }
+
+    /// 0.16.2.243：退出骑行三通道强制送达（sendMessage + updateApplicationContext + transferUserInfo，并附唯一 ts 防去重）
+    func stopCycling() {
+        if session == nil { start() }
+        guard let s = session, s.activationState == .activated, s.isPaired else { return }
+        let payload: [String: Any] = [
+            "state": "idle",
+            "cycPaused": 0,
+            "cycStop": 1,
+            "ts": Date().timeIntervalSince1970
+        ]
+        lastPayload = payload
+        if s.isReachable {
+            s.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+        }
+        try? s.updateApplicationContext(payload)
+        s.transferUserInfo(payload)
+        diag("stopCycling sent 3-channel \(snap(s))")
+    }
+
+    private func handleIncomingFromWatch(_ msg: [String: Any]) {
+        let hrVal = (msg["wHr"] as? Int) ?? (msg["wHr"] as? NSNumber)?.intValue ?? 0
+        DispatchQueue.main.async {
+            self.watchRxCount += 1
+            if hrVal > 0 { self.lastRxHr = hrVal }
+            self.watchLastSeenAt = Date()
+            self.watchPaired = true
+            self.watchInstalled = true
+            if let s = self.session, s.activationState == .activated {
+                self.watchReachable = s.isReachable
+            }
+        }
+        let active = ((msg["wCyc"] as? Int) ?? (msg["wCyc"] as? NSNumber)?.intValue ?? 0) != 0
+        if msg["wPing"] != nil {
+            CyclingSession.shared.receiveWatchPing(active: active)
+        }
+        let hr = (msg["wHr"] as? Int) ?? (msg["wHr"] as? NSNumber)?.intValue
+        let kcal = (msg["wKcal"] as? Double) ?? (msg["wKcal"] as? NSNumber)?.doubleValue
+        let cad = (msg["wCad"] as? Int) ?? (msg["wCad"] as? NSNumber)?.intValue
+        let powW = (msg["wPow"] as? Int) ?? (msg["wPow"] as? NSNumber)?.intValue
+        let distM = (msg["wDist"] as? Double) ?? (msg["wDist"] as? NSNumber)?.doubleValue
+        let spd10 = (msg["wSpd10"] as? Int) ?? (msg["wSpd10"] as? NSNumber)?.intValue
+        if hr != nil || kcal != nil || cad != nil || powW != nil || distM != nil || spd10 != nil {
+            CyclingSession.shared.receiveWatchHealth(
+                hr: hr ?? 0,
+                kcalFromWatch: kcal,
+                cadence: cad,
+                powerW: powW,
+                watchDistM: distM,
+                watchSpeedKmh: spd10.map { Double($0) / 10.0 },
+                watchActive: active
+            )
+        }
+        if let cmd = msg["wCmd"] as? String {
+            CyclingSession.shared.handleWatchCommand(cmd)
+        }
+    }
+
+    private func refreshWatchFlags(_ s: WCSession) {
+        DispatchQueue.main.async {
+            self.watchPaired = s.isPaired
+            self.watchInstalled = s.isPaired && s.isWatchAppInstalled
+            self.watchReachable = s.isReachable
+        }
+    }
+
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         diag("activation state=\(activationState.rawValue) err=\(error?.localizedDescription ?? "nil") \(snap(session))")
+        refreshWatchFlags(session)
+    }
+    func sessionReachabilityDidChange(_ session: WCSession) { refreshWatchFlags(session) }
+    func sessionWatchStateDidChange(_ session: WCSession) { refreshWatchFlags(session) }
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        handleIncomingFromWatch(message)
+    }
+    func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        handleIncomingFromWatch(applicationContext)
+    }
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        handleIncomingFromWatch(userInfo)
     }
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }

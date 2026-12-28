@@ -8,13 +8,18 @@ struct TripsOverviewView: View {
     /// 内屏宽屏：左概述 | 右日明细（同 Tab 分栏，不走辅栏 chip）
     var wideSplit: Bool = false
     @ObservedObject var rides = RideRecorder.shared
+    @State private var category: RideRecorder.TripCategoryFilter = .all
     @State private var period: TripPeriod = .week
     @State private var selectedBar: Int? = nil
     @State private var dayDrill: Date? = nil
     @State private var paneDay: Date = Calendar.current.startOfDay(for: Date())
 
+    private var filteredRides: [RideRecorder.Ride] {
+        rides.rides.filter { category.matches($0) }
+    }
+
     private var stats: TripStatsSnapshot {
-        TripStatsEngine.snapshot(period: period, from: rides.rides)
+        TripStatsEngine.snapshot(period: period, from: filteredRides)
     }
 
     var body: some View {
@@ -28,7 +33,7 @@ struct TripsOverviewView: View {
                             NavigationLink(
                                 destination: Group {
                                     if let dayDrill {
-                                        TripsDayDetailView(day: dayDrill)
+                                        TripsDayDetailView(day: dayDrill, category: category)
                                     } else {
                                         EmptyView()
                                     }
@@ -43,7 +48,7 @@ struct TripsOverviewView: View {
                     }
                 )
             if wideSplit {
-                TripsDayDetailView(day: paneDay, embedded: true)
+                TripsDayDetailView(day: paneDay, embedded: true, category: category)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -52,10 +57,15 @@ struct TripsOverviewView: View {
     private var overviewColumn: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
+            categoryPicker
             periodPicker
             heroCard
             metricGrid
-            roadClassCard
+            if category == .cycling {
+                cyclingSummaryCard
+            } else {
+                roadClassCard
+            }
             barCard
             if !wideSplit {
                 moduleLinks
@@ -65,6 +75,37 @@ struct TripsOverviewView: View {
                     .font(.caption2)
                     .foregroundColor(AppTheme.sub)
             }
+        }
+    }
+
+    private var categoryPicker: some View {
+        HStack(spacing: 8) {
+            ForEach(RideRecorder.TripCategoryFilter.allCases) { c in
+                let active = category == c
+                let accent = (c == .cycling) ? AppTheme.green : AppTheme.accent
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        category = c
+                        selectedBar = nil
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if c == .cycling {
+                            Image(systemName: "figure.outdoor.cycle").font(.caption2.weight(.bold))
+                        } else if c == .driving {
+                            Image(systemName: "location.north.fill").font(.caption2.weight(.bold))
+                        }
+                        Text(c.rawValue)
+                            .font(.system(size: 12.5, weight: active ? .bold : .medium))
+                    }
+                    .foregroundColor(active ? (c == .cycling ? .black : .white) : AppTheme.text)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(active ? accent : AppTheme.card))
+                }
+                .pressableFeedback(scale: 0.96, haptic: .light)
+            }
+            Spacer(minLength: 0)
         }
     }
 
@@ -158,19 +199,22 @@ struct TripsOverviewView: View {
             parts.append("较上期 \(TripFormat.percent(d))")
         }
         parts.append(String(format: "日均 %.1f km", stats.avgKmPerDay))
-        parts.append("\(stats.count) 次导航")
+        let unit = category == .cycling ? "次骑行" : (category == .driving ? "次导航" : "次行程")
+        parts.append("\(stats.count) \(unit)")
         return parts.joined(separator: " · ")
     }
 
     private var metricGrid: some View {
         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+        let timeLabel = category == .cycling ? "骑行时间" : (category == .driving ? "驾驶时间" : "出行时间")
+        let streakLabel = category == .cycling ? "连续骑行" : (category == .driving ? "连续驾驶" : "连续出行")
         return LazyVGrid(columns: cols, spacing: 10) {
-            metricTile("驾驶时间", TripFormat.duration(stats.duration),
+            metricTile(timeLabel, TripFormat.duration(stats.duration),
                        accent: "↑ 均次 \(TripFormat.duration(stats.avgDurationPerTrip))", tint: AppTheme.green)
             metricTile("平均速度", TripFormat.speed(stats.avgSpeedKmh),
                        accent: String(format: "最高 %.0f km/h", stats.maxSpeedKmh), tint: AppTheme.green)
             metricTile("行程次数", "\(stats.count) 次",
-                       accent: "连续驾驶 \(stats.streakDays) 天", tint: AppTheme.green)
+                       accent: "\(streakLabel) \(stats.streakDays) 天", tint: AppTheme.green)
             metricTile(
                 "单次最长",
                 stats.longest.map { TripFormat.kmUnit($0.meters) } ?? "—",
@@ -178,6 +222,44 @@ struct TripsOverviewView: View {
                 tint: AppTheme.sub
             )
         }
+    }
+
+    @ViewBuilder
+    private var cyclingSummaryCard: some View {
+        let totalAscent = stats.rides.reduce(0.0) { $0 + ($1.ascentM ?? 0) }
+        let totalKcal = stats.rides.reduce(0.0) { $0 + ($1.kcal ?? 0) }
+        let hrRides = stats.rides.compactMap(\.avgHr).filter { $0 > 0 }
+        let avgHr = hrRides.isEmpty ? 0 : Int((Double(hrRides.reduce(0, +)) / Double(hrRides.count)).rounded())
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("健身骑行体能汇总").font(.subheadline.weight(.semibold)).foregroundColor(AppTheme.text)
+                Spacer()
+                Text(period.rawValue).font(.caption).foregroundColor(AppTheme.sub)
+            }
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("累计爬升").font(.caption).foregroundColor(AppTheme.sub)
+                    Text("+\(Int(totalAscent.rounded())) m")
+                        .font(.headline.weight(.bold).monospacedDigit())
+                        .foregroundColor(AppTheme.green)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("平均心率").font(.caption).foregroundColor(AppTheme.sub)
+                    Text(avgHr > 0 ? "♥ \(avgHr) bpm" : "--")
+                        .font(.headline.weight(.bold).monospacedDigit())
+                        .foregroundColor(avgHr > 0 ? Color(red: 1.0, green: 0.28, blue: 0.44) : AppTheme.sub)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("动态热量").font(.caption).foregroundColor(AppTheme.sub)
+                    Text("\(Int(totalKcal.rounded())) kcal")
+                        .font(.headline.weight(.bold).monospacedDigit())
+                        .foregroundColor(AppTheme.text)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(AppTheme.card))
     }
 
     @ViewBuilder
@@ -337,11 +419,11 @@ struct TripsOverviewView: View {
 
     private var moduleLinks: some View {
         VStack(spacing: 10) {
-            NavigationLink(destination: TripsChartsView(initialPeriod: period)) {
+            NavigationLink(destination: TripsChartsView(initialPeriod: period, category: category)) {
                 moduleRow("图表", "里程 · 时长 · 时段 · 热力", "chart.bar.xaxis")
             }
             .pressableFeedback(scale: 0.97, haptic: .light)
-            NavigationLink(destination: TripsFootprintView()) {
+            NavigationLink(destination: TripsFootprintView(category: category)) {
                 moduleRow("足迹", "轨迹叠线 · TOP · 按日", "map")
             }
             .pressableFeedback(scale: 0.97, haptic: .light)
@@ -349,7 +431,7 @@ struct TripsOverviewView: View {
                 moduleRow("年度足迹", "全年轨迹专题图", "globe")
             }
             .pressableFeedback(scale: 0.97, haptic: .light)
-            NavigationLink(destination: TripsInsightsView(initialPeriod: period)) {
+            NavigationLink(destination: TripsInsightsView(initialPeriod: period, category: category)) {
                 moduleRow("智能分析", "环比 · 习惯 · 城快高速", "sparkles")
             }
             .pressableFeedback(scale: 0.97, haptic: .light)
@@ -382,7 +464,7 @@ struct TripsOverviewView: View {
 
     @ViewBuilder
     private var recentSection: some View {
-        if let active = rides.active {
+        if let active = rides.active, category != .cycling {
             CardView {
                 Text("记录中 · \(active.mode) · \(Int(active.meters)) 米")
                     .foregroundColor(AppTheme.accent).bold()
@@ -390,27 +472,29 @@ struct TripsOverviewView: View {
                     .font(.caption).foregroundColor(AppTheme.sub)
             }
         }
-        let real = TripStatsEngine.allRealRides(rides.rides)
+        let real = TripStatsEngine.allRealRides(filteredRides)
         if let latest = real.first {
             Text("最近记录")
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(AppTheme.sub)
                 .padding(.top, 4)
-            NavigationLink(destination: RideDetailView(ride: latest)) {
+            NavigationLink(destination: RideDestinationView(ride: latest)) {
                 RideFeatureCard(ride: latest)
             }
             .pressableFeedback(scale: 0.97, haptic: .light)
-        } else if rides.active == nil {
+        } else if rides.active == nil || category == .cycling {
             CardView {
-                Text("还没有导航记录")
+                Text(category == .cycling ? "还没有健身骑行记录" : "还没有导航记录")
                     .foregroundColor(AppTheme.text).bold()
-                Text("真实导航或巡航开始时自动记录；模拟导航不记录。")
+                Text(category == .cycling
+                     ? "可在底部「健身」页开始自由骑行或路线骑行，结束后自动归档。"
+                     : "真实导航或巡航开始时自动记录；模拟导航不记录。")
                     .font(.caption).foregroundColor(AppTheme.sub)
             }
         }
         if real.count > 1 {
-            NavigationLink(destination: RideHistoryView()) {
-                moduleRow("全部记录", "\(real.count) 次 · 导出 GPX", "list.bullet")
+            NavigationLink(destination: RideHistoryView(initialCategory: category)) {
+                moduleRow("全部记录", "\(real.count) 次 · 筛选 · 导出 GPX", "list.bullet")
             }
             .pressableFeedback(scale: 0.97, haptic: .light)
         }
@@ -422,10 +506,14 @@ struct TripsOverviewView: View {
 struct TripsChartsView: View {
     @ObservedObject var rides = RideRecorder.shared
     @State var period: TripPeriod
-    init(initialPeriod: TripPeriod) { _period = State(initialValue: initialPeriod) }
+    var category: RideRecorder.TripCategoryFilter = .all
+    init(initialPeriod: TripPeriod, category: RideRecorder.TripCategoryFilter = .all) {
+        _period = State(initialValue: initialPeriod)
+        self.category = category
+    }
 
     private var stats: TripStatsSnapshot {
-        TripStatsEngine.snapshot(period: period, from: rides.rides)
+        TripStatsEngine.snapshot(period: period, from: rides.rides.filter { category.matches($0) })
     }
 
     var body: some View {
@@ -513,6 +601,7 @@ struct TripsChartsView: View {
 
 struct TripsFootprintView: View {
     @ObservedObject var rides = RideRecorder.shared
+    var category: RideRecorder.TripCategoryFilter = .all
     @State private var filter: FootprintFilter = .all
     @State private var dayDrill: Date? = nil
 
@@ -524,7 +613,9 @@ struct TripsFootprintView: View {
         var id: String { rawValue }
     }
 
-    private var real: [RideRecorder.Ride] { TripStatsEngine.allRealRides(rides.rides) }
+    private var real: [RideRecorder.Ride] {
+        TripStatsEngine.allRealRides(rides.rides).filter { category.matches($0) }
+    }
 
     private var shown: [RideRecorder.Ride] {
         switch filter {
@@ -657,7 +748,7 @@ struct TripsFootprintView: View {
                 .background(RoundedRectangle(cornerRadius: 18).fill(AppTheme.card))
 
                 ForEach(shown.prefix(12)) { ride in
-                    NavigationLink(destination: RideDetailView(ride: ride)) {
+                    NavigationLink(destination: RideDestinationView(ride: ride)) {
                         RideListRow(ride: ride)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
@@ -676,7 +767,7 @@ struct TripsFootprintView: View {
         .background(
             NavigationLink(
                 destination: Group {
-                    if let dayDrill { TripsDayDetailView(day: dayDrill) } else { EmptyView() }
+                    if let dayDrill { TripsDayDetailView(day: dayDrill, category: category) } else { EmptyView() }
                 },
                 isActive: Binding(get: { dayDrill != nil }, set: { if !$0 { dayDrill = nil } })
             ) { EmptyView() }.hidden()
@@ -745,10 +836,14 @@ struct TripsFootprintView: View {
 struct TripsInsightsView: View {
     @ObservedObject var rides = RideRecorder.shared
     @State var period: TripPeriod
-    init(initialPeriod: TripPeriod) { _period = State(initialValue: initialPeriod == .day ? .month : initialPeriod) }
+    var category: RideRecorder.TripCategoryFilter = .all
+    init(initialPeriod: TripPeriod, category: RideRecorder.TripCategoryFilter = .all) {
+        _period = State(initialValue: initialPeriod == .day ? .month : initialPeriod)
+        self.category = category
+    }
 
     private var stats: TripStatsSnapshot {
-        TripStatsEngine.snapshot(period: period, from: rides.rides)
+        TripStatsEngine.snapshot(period: period, from: rides.rides.filter { category.matches($0) })
     }
 
     var body: some View {
@@ -921,10 +1016,11 @@ struct TripsDayDetailView: View {
     let day: Date
     /// 宽屏分栏嵌入时去掉外层 ScrollView / 导航标题，避免套娃滚动
     var embedded: Bool = false
+    var category: RideRecorder.TripCategoryFilter = .all
     @ObservedObject var rides = RideRecorder.shared
 
     private var dayRides: [RideRecorder.Ride] {
-        TripStatsEngine.rides(on: day, from: rides.rides)
+        TripStatsEngine.rides(on: day, from: rides.rides.filter { category.matches($0) })
     }
 
     private var meters: Double { dayRides.reduce(0) { $0 + $1.meters } }
@@ -983,7 +1079,7 @@ struct TripsDayDetailView: View {
                     .background(RoundedRectangle(cornerRadius: 16).fill(AppTheme.card))
             } else {
                 ForEach(dayRides) { ride in
-                    NavigationLink(destination: RideDetailView(ride: ride)) {
+                    NavigationLink(destination: RideDestinationView(ride: ride)) {
                         RideListRow(ride: ride)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)

@@ -10,7 +10,6 @@ struct KeySetupView: View {
     @State private var amapIn = Settings.shared.amapKey
     @State private var tdtIn = Settings.shared.tdtKey
     @State private var googleIn = Settings.shared.googleKey
-    @State private var tnavIn = Settings.shared.tnavKey
     @State private var copied = false
 
     private var bundleID: String { Bundle.main.bundleIdentifier ?? "" }
@@ -90,25 +89,6 @@ struct KeySetupView: View {
                         }
                     }
 
-                    // 腾讯：红绿灯读秒（TencentNavKit 骑行静默导航）
-                    CardView {
-                        HStack {
-                            Text("腾讯 Key").foregroundColor(AppTheme.text).bold()
-                            Text("红绿灯读秒").font(.caption).foregroundColor(ContentView.pink)
-                            Spacer()
-                            Text(Settings.mask(settings.tnavKeyInUse)).font(.caption).foregroundColor(ContentView.sub)
-                        }
-                        Text("导航开始后在后台静默跑一个腾讯骑行导航会话，把前方路口红绿灯读秒推给手表。不填就没有读秒显示，其他功能不受影响。")
-                            .font(.caption).foregroundColor(ContentView.sub)
-                        step(1, "lbs.qq.com 注册（个人开发者）并完成实名认证")
-                        step(2, "控制台 →「应用管理」→ 创建应用 →「添加 Key」，勾选「WebServiceAPI」和「iOS SDK」")
-                        step(3, "把 Key 复制粘贴到下面（只存本机 UserDefaults `key_tnav`）")
-                        keyField("粘贴腾讯 Key", text: $tnavIn)
-                        Link(destination: URL(string: "https://lbs.qq.com/dev/console/application/mine")!) {
-                            Label("打开腾讯位置服务控制台", systemImage: "safari").font(.subheadline).foregroundColor(ContentView.cyan)
-                        }
-                    }
-
                     CardView {
                         WeatherSettingsView()
                     }
@@ -147,14 +127,11 @@ struct KeySetupView: View {
     }
     private func save() {
         let oldAmap = settings.amapKeyInUse, oldTdt = settings.tdtKeyInUse, oldGoogle = settings.googleKeyInUse
-        let oldTnav = settings.tnavKeyInUse
         settings.amapKey = amapIn
         settings.tdtKey = tdtIn
         settings.googleKey = googleIn
-        settings.tnavKey = tnavIn
         if settings.amapKeyInUse != oldAmap { settings.applyAmapKey() }     // 马上生效，不用重启
         if settings.tdtKeyInUse != oldTdt || settings.googleKeyInUse != oldGoogle { MapFeeder.shared.resetChunk() }
-        if settings.tnavKeyInUse != oldTnav { TencentLightBridge.shared.resetActivation() }
         dismiss()
     }
 }

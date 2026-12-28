@@ -123,7 +123,7 @@ final class BleLink: NSObject, ObservableObject {
         central = CBCentralManager(delegate: self, queue: .main,
                                    options: [CBCentralManagerOptionRestoreIdentifierKey: "motonav.central"])
         clockObserver=NotificationCenter.default.addObserver(forName:UIApplication.significantTimeChangeNotification,object:nil,queue:.main){[weak self] _ in self?.syncPhoneClock(force:true)}
-        heartbeat = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        heartbeat = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in   // 0.16.2.220（L4）.common mode 见下行
             self?.syncPhoneClock()
             self?.checkConnectionSetup()
             self?.requestBuildingCapability()
@@ -133,6 +133,7 @@ final class BleLink: NSObject, ObservableObject {
                   Date().timeIntervalSince(self.lastWriteAt) > 1.5 else { return }
             self.send("P")
         }
+        if let heartbeat { RunLoop.main.add(heartbeat, forMode: .common) }
     }
 
     var bluetoothAvailable:Bool {central.state == .poweredOn}
@@ -271,10 +272,13 @@ final class BleLink: NSObject, ObservableObject {
                 && off.count <= p.maximumWriteValueLength(for: .withResponse)
             p.writeValue(off, for: rx, type: useResponse ? .withResponse : .withoutResponse)
             lastWriteAt = Date()
+            // 0.16.2.220（审核 M1）：捕获断开时的 peripheral 并校验同一性。
+            // 旧版取执行时的 self.peripheral，点断开立刻点连接时新外设会被误杀。
+            let target = p
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                guard let self, let p = self.peripheral else { return }
+                guard let self, self.peripheral === target else { return }
                 self.rxChar = nil; self.txChar = nil
-                self.central.cancelPeripheralConnection(p)
+                self.central.cancelPeripheralConnection(target)
             }
         } else if let p = peripheral {
             rxChar = nil; txChar = nil
@@ -368,7 +372,7 @@ final class BleLink: NSObject, ObservableObject {
         if msg.hasPrefix("#TIME,"){sendClock(msg);return}
         let k = keyOf(msg)
         if msg == "C" {                                 // 清屏：状态全部忘掉（亮度、风格、方向这些设置除外）
-            let keep: Set<String> = ["#b", "#t", "#BC", "#R", "#Q", "#n", "#m", "#r", "#w", "#3D"]
+            let keep: Set<String> = ["#b", "#t", "#BC", "#R", "#Q", "#n", "#m", "#r", "#w", "#3D", "#ATMO"]   // 0.16.2.225 氛围状态跨导航清屏保留
             lastState = lastState.filter { keep.contains($0.key) }
             stateOrder = stateOrder.filter { keep.contains($0) }
             lastImg.removeAll()
@@ -389,6 +393,14 @@ final class BleLink: NSObject, ObservableObject {
 
     /// 只发一次、不记下来重连后补发（屏幕速度 #q、快速刷屏 #f：圆屏收到会存起来并重启，补发会造成反复重启）
     func sendOnce(_ msg: String) {
+        // 0.16.2.220（审核 L3）：断连期间 sendOnce 入队后会在 onLinkReady 被
+        // removeAll 静默丢弃（发了等于没发且无提示）。未就绪时直接丢弃并记状态，
+        // 让调用方/用户知道没发出去（#q/#f 这类重启类命令尤其不能假装成功）。
+        guard isReady else {
+            status = "圆屏未连接，命令未发送：\(msg)"
+            MapPipelineTrace.event("sendonce-dropped-offline", ["msg": msg])
+            return
+        }
         enqueue(keyOf(msg), Data(msg.utf8))
         pump()
     }
@@ -463,13 +475,23 @@ final class BleLink: NSObject, ObservableObject {
     /// 每片：'M' 类型 编号 总片数(2) 片序号(2) 总字节(4) 偏移(4) + 数据
     /// prio：插队优先级（预览 20 > 路口图全图/路线 10 > 底图 0）；pumpNow=false 只入队不启动，
     /// 让调用方能把两段数据按顺序摆好再一次性开闸（两段式路口图就靠这个）。
-    func sendBulk(type: Int, id: Int, data: Data, prio: Int = -1, pumpNow: Bool = true, append: Bool = false) {
-        guard isReady else { return }
-        if type==3,bulkPending(type:type,id:id) {return}
+    /// 0.16.2.233：返回是否真入队。guard 丢弃（type14 在途/BLE 未就绪/包太小）
+    /// 返回 false，调用方据此回滚状态——.232 静默丢弃后 mfcId/mfcAcked/补发
+    /// 计数照常递增，状态与固件实际不一致，补发指向从未发出的帧。
+    @discardableResult
+    func sendBulk(type: Int, id: Int, data: Data, prio: Int = -1, pumpNow: Bool = true, append: Bool = false) -> Bool {
+        guard isReady else { return false }
+        if type==3,bulkPending(type:type,id:id) {return false}
+        // 0.16.2.232：type14 大帧（实测 51KB/107片）BLE 发完需数秒，期间新帧/补发
+        // replace 会删掉在途帧剩余分片，固件永远收不齐整帧（串口 rx start 连跳 id、
+        // 无 [MFC] ok）。在途时新帧直接丢弃（下一周期再取），绝不 replace 掐断；
+        // ACK 丢失补发走队列已空路径，不受影响。.233 流水线化后取图可与传输
+        // 并行，但发送端这条 guard 不变（.230 教训）。
+        if type==14,bulkQ.contains(type:type) {return false}
         let payload = maxWrite - BULK_HEADER
-        if payload < 100 { return }                     // 没协商到大数据包就不发
+        if payload < 100 { return false }               // 没协商到大数据包就不发
         let parts = (data.count + payload - 1) / payload
-        if parts == 0 || parts > 4000 { return }
+        if parts == 0 || parts > 4000 { return false }
         let total = data.count
         MapPipelineTrace.event("bulk-queued",["type":type,"id":id,"bytes":total,"parts":parts,"maxWrite":maxWrite,"payload":payload])
         var packets: [Data] = []
@@ -495,6 +517,7 @@ final class BleLink: NSObject, ObservableObject {
         bulkQ.replace(type:type,id:id,packets:packets,prioritize:p > 0,prio:p,append:append)
         bulkKB += total / 1024
         if pumpNow { pump() }
+        return true
     }
 
     /// 还有大块数据没发完
@@ -502,6 +525,9 @@ final class BleLink: NSObject, ObservableObject {
     func bulkPending(type:Int,id:Int)->Bool {
         bulkQ.contains(type:type,id:id) || (type==3 && mapReceipt.blocks(id:id,now:ProcessInfo.processInfo.systemUptime))
     }
+    /// 0.16.2.233：该类型是否有任意 id 在途（补发/流水线判定只看本类型，
+    /// 不被底图/路线等其它 bulk 挡住）。
+    func bulkPending(type:Int)->Bool { bulkQ.contains(type:type) }
     func cancelMapTransfers() {bulkQ.cancel(types:[1,3]);mapReceipt.reset();mapMeter.cancel()}
     /// 作废某一 bulk 类型尚未发完的分包（电子吧唧 type 7 在导航开始时调用）。
     func cancelBulk(type: Int) { bulkQ.cancel(types: [type]) }
@@ -609,7 +635,21 @@ final class BleLink: NSObject, ObservableObject {
                 }
             } else {
                 lastWasCommand=choice == .command
-                let o = queue.remove(at: choice == .command ? command! : 0)
+                var o = queue.remove(at: choice == .command ? command! : 0)
+                // 0.16.2.220（审核 M2）：文字命令不查 MTU 整包 writeWithoutResponse，
+                // #u 路况包可达 480 字节，MTU 小时被截断/丢弃且无日志。
+                // 超限时在逗号边界截断（#u/#c 等逗号分隔协议保留完整字段，
+                // 优先保留前方路段）；图片分片（B key）本就按 maxWrite 切，不动。
+                let writeCap = p.maximumWriteValueLength(for: .withoutResponse)
+                if o.key?.hasPrefix("B") != true, o.data.count > writeCap, writeCap >= 20 {
+                    var cut = Data(o.data.prefix(writeCap))
+                    if let text = String(data: cut, encoding: .utf8),
+                       let comma = text.lastIndex(of: ",") {
+                        cut = Data(text[..<comma].utf8)
+                    }
+                    MapPipelineTrace.event("cmd-truncated", ["key": o.key ?? "", "from": o.data.count, "to": cut.count, "cap": writeCap])
+                    o.data = cut
+                }
                 p.writeValue(o.data, for: rx, type: .withoutResponse)
                 sentCount += 1
                 if sentCount - sentCountUI >= 20 || Date().timeIntervalSince(lastSentPublishAt) >= 1 {
@@ -960,7 +1000,6 @@ final class MotionG {
         mgr.deviceMotionUpdateInterval = 0.1          // 采样 10Hz，发送节流到 2Hz
         mgr.startDeviceMotionUpdates(to: q) { [weak self] motion, _ in
             guard let self, let motion else { return }
-            guard Date().timeIntervalSince(self.lastSent) >= 0.5 else { return }
             let ua = motion.userAcceleration
             let total = sqrt(ua.x * ua.x + ua.y * ua.y + ua.z * ua.z)   // 动态 G（已去重力）
             let gVal = total < 0.05 ? 0 : total
@@ -968,7 +1007,11 @@ final class MotionG {
             let deg = sqrt(r.x * r.x + r.y * r.y + r.z * r.z) * 180 / Double.pi
             let msg = String(format: "#G,%.2f,%.0f", gVal, deg)
             DispatchQueue.main.async {                             // BLE 状态只在主线程动
+                // 0.16.2.220（审核 L5）：lastSent 只在主线程读写（旧版采样队列读、
+                // 主线程写，数据竞争）；节流判断移到入队前的主线程里，
+                // 10Hz 采样不再塞多条冗余 #G 进队列。
                 guard BleLink.shared.sensorChannelReady else { return }
+                guard Date().timeIntervalSince(self.lastSent) >= 0.5 else { return }
                 self.lastSent = Date()
                 BleLink.shared.sendOnce(msg)
             }

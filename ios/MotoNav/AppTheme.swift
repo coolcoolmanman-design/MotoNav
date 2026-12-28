@@ -49,10 +49,30 @@ enum AppTheme {
     static let text = Color.dynamic(
         light: UIColor(red: 0.000, green: 0.000, blue: 0.000, alpha: 1),   // #000000
         dark:  UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1))   // #FFFFFF
-    /// 次要文字
+    /// 次要文字（0.16.2.220 UI-8 对比度：浅色 #6E6E73 在白卡约 4.6:1，
+    /// 旧 #8E8E93 只有约 3.3:1；深色 #AEAEB2 在 #1C1C1E 卡上约 7:1）
     static let sub = Color.dynamic(
-        light: UIColor(red: 0.557, green: 0.557, blue: 0.576, alpha: 1),   // #8E8E93
-        dark:  UIColor(red: 0.557, green: 0.557, blue: 0.576, alpha: 1))   // #8E8E93
+        light: UIColor(red: 0.431, green: 0.431, blue: 0.451, alpha: 1),   // #6E6E73
+        dark:  UIColor(red: 0.682, green: 0.682, blue: 0.698, alpha: 1))   // #AEAEB2
+    /// 警示文字（UI-8：深一档 amber，白底可读；不只靠颜色，调用方配图标）
+    static let warningText = Color.dynamic(
+        light: UIColor(red: 0.659, green: 0.373, blue: 0.000, alpha: 1),   // #A85F00
+        dark:  UIColor(red: 1.000, green: 0.624, blue: 0.039, alpha: 1))   // #FF9F0A
+
+    // MARK: 圆角/间距刻度（0.16.2.220 UI-9：三档 token，海外视图先行替换）
+    /// 卡片圆角
+    static let radiusCard: CGFloat = 18
+    /// 内嵌控件圆角（输入框、方案行、开关行）
+    static let radiusControl: CGFloat = 12
+    /// 浮层 HUD 圆角（导航转向卡/底部卡）
+    static let radiusHUD: CGFloat = 20
+    /// 间距刻度（4 的倍数）
+    static let spaceS: CGFloat = 8
+    static let spaceM: CGFloat = 12
+    static let spaceL: CGFloat = 16
+    static let spaceXL: CGFloat = 24
+    /// 最小触控目标（UI-7：骑行戴手套，compact 视觉高可小、命中区不小于 44）
+    static let minTouch: CGFloat = 44
     /// 导航条选中软底
     static let selCapsule = Color.dynamic(
         light: UIColor(red: 0.000, green: 0.478, blue: 1.000, alpha: 0.12),
@@ -79,8 +99,8 @@ enum AppTheme {
         light: UIColor(red: 0.353, green: 0.784, blue: 0.980, alpha: 1),   // #5AC8FA
         dark:  UIColor(red: 0.392, green: 0.824, blue: 1.000, alpha: 1))   // #64D2FF
 
-    // MARK: Tab 选中态：四 Tab 同一系统蓝
-    static let tabAccents: [Color] = [accent, accent, accent, accent]
+    // MARK: Tab 选中态：导航/行程/圆屏/我的用系统蓝，中轴「健身」用运动青绿
+    static let tabAccents: [Color] = [accent, accent, green, accent, accent]
 
     /// 标题（冷淡科技：实色字重，无粉青渐变）
     static let titleGradient = LinearGradient(
@@ -315,10 +335,12 @@ struct GlassButton: View {
             .minimumScaleFactor(0.8)
             .padding(.horizontal, compact ? 12 : 18)
             .padding(.vertical, compact ? 8 : 12)
-            .frame(minHeight: compact ? 32 : 46)
+            // 0.16.2.220（UI-7）：compact 视觉高 36，命中区扩到 44
+            .frame(minHeight: compact ? 36 : 48)
             .frame(maxWidth: (style == .prominent || (style == .tinted && !compact)) ? .infinity : nil)
             .background(Capsule().fill(fill))
-            .contentShape(Capsule())
+            .frame(minHeight: AppTheme.minTouch)
+            .contentShape(Rectangle())
         }
         .pressableFeedback(scale: 0.96, haptic: style == .prominent ? .medium : .light)
         .disabled(!enabled)
@@ -360,14 +382,17 @@ struct GlassChip: View {
                     Text(title)
                 }
             }
-            .font(compact ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
+            .font(compact ? .footnote.weight(.semibold) : .subheadline.weight(.semibold))
             .foregroundStyle(labelColor)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
-            .padding(.horizontal, compact ? 9 : 12)
-            .padding(.vertical, compact ? 5 : 8)
+            .padding(.horizontal, compact ? 10 : 12)
+            .padding(.vertical, compact ? 7 : 8)
+            .frame(minHeight: compact ? 36 : 40)
             .background(chipBackground)
-            .contentShape(Capsule())
+            // 0.16.2.220（UI-7）：命中区扩到 44，视觉胶囊不变高
+            .frame(minHeight: AppTheme.minTouch)
+            .contentShape(Rectangle())
         }
         .pressableFeedback(scale: 0.95, haptic: .light)
         .disabled(!enabled)

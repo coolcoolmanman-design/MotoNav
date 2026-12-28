@@ -12,7 +12,7 @@ enum MapGeo {
     private static let A = 6378245.0
     private static let EE = 0.00669342162296594323
 
-    private static func outOfChina(_ lat: Double, _ lng: Double) -> Bool {
+    static func outOfChina(_ lat: Double, _ lng: Double) -> Bool {
         lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271
     }
 

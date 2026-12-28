@@ -8,9 +8,9 @@ final class Settings: ObservableObject {
     private let ud = UserDefaults.standard
 
     /// 风格编号（和固件一样）；列表顺序
-    static let themeOrder = [1, 14, 15, 16, 17, 18, 0, 5, 11, 10, 12, 13]   // musicA.185：新增 18「晨昏双景」
-    /// 0.16.2.195：海外导航支持除 18（高德 M04 专属）外的全部样式；选 15/16/17 自动开 Tilt3D 与 3D 建筑。
-    static let overseasThemeOrder = [16, 17, 15, 1, 14, 0, 5, 10, 11, 12, 13]
+    static let themeOrder = [1, 14, 15, 19, 16, 17, 18, 0, 5, 11, 10, 12, 13]   // musicA.226：新增 19「立体城市3D」
+    /// 0.16.2.236：海外导航支持除 18（高德 M04 专属）外的全部样式；选 15/16/17/19 自动开 Tilt3D 与 3D 建筑。
+    static let overseasThemeOrder = [19, 16, 17, 15, 1, 14, 0, 5, 10, 11, 12, 13]
     /// 这些样式下固件不叠路口放大图，App 直接跳过编码/传输，省 BLE 带宽。
     /// musicA.135：矢量3D鸟瞰(15) 已恢复路口放大图，移出本集合。
     static let crossHiddenThemes: Set<Int> = [12, 13]
@@ -24,6 +24,7 @@ final class Settings: ObservableObject {
         case 16: return "昼夜通透"
         case 17: return "VICE 通透"
         case 18: return "晨昏双景"
+        case 19: return "立体城市3D"
         case 0: return "原版"; case 2: return "GTA5"; case 3: return "赛博霓虹"; case 4: return "复古纸地图"
         case 5: return "极简黑白"; case 6: return "蓝图"; case 7: return "掌机像素"; case 8: return "雷达"
         case 9: return "寻宝罗盘"; case 10: return "卫星图"; default: return "罪恶都市"
@@ -37,9 +38,10 @@ final class Settings: ObservableObject {
         case 13: return "倾斜矢量简图 + GTA HUD：粉虚线路线、白三角、粉目的地青准星；不下载栅格底图"
         case 14: return "Leonida 色板（青水/深绿园/白路/粉虚线），采集与轮廓同罪恶都市"
         case 15: return "Tilt3D 栅格透视鸟瞰 + 楼块拉伸；浅灰白地 / 导航蓝路线；路口放大图已恢复（musicA.136+ 固定均衡密楼）"
-        case 16: return "Tilt3D 透视鸟瞰 + 青蓝通透地图：深色渐变顶遮罩、白字软投影、金色路线、蓝色车标；日夜自动随光而变"
-        case 17: return "GTA6 VICE 配色 + 昼夜通透布局：粉红导航线、薄荷倒计弧、深紫霓虹底图；功能与样式 16 一致"
+        case 16: return "Tilt3D 透视鸟瞰 + 青蓝通透地图：国内前台真 3D 语义楼宇，海外统一走 OpenFreeMap/Overpass/Google 三级矢量 3D 棱柱（锁屏亦出楼），日夜自动随光而变；需配套 musicA.230+ 固件"
+        case 17: return "GTA6 VICE 配色 + 昼夜通透布局：粉红导航线、霓虹/夕阳三面光影 3D 建筑（海外同走三级矢量 3D 棱柱）；需配套 musicA.230+ 固件"
         case 18: return "m04 语义帧：高德斜俯视真 3D 建筑，楼顶/侧墙明暗分层，昼夜两套查色；需配套 musicA.185+ 固件"
+        case 19: return "矢量多边形 3D 棱柱城市 + 连续定向光影 + 天际渐变（昼蓝紫楼/夜皇家蓝粉线，海外支持 OpenFreeMap/Overpass/Google 三级矢量楼高），无撕裂跟手旋转 + 瓦片边界无缝拼接，导航页单指上下滑动实时缩放视野（250m–1100m），双击恢复自动车速缩放；需配套 musicA.230+ 固件"
         case 2: return "深色地面、浅色道路、紫色路线"
         case 3: return "黑底青色道路、品红路线，夜里最酷"
         case 4: return "米黄纸色，白天太阳下最清楚；夜间配色时自动换成霓虹"
@@ -407,7 +409,7 @@ final class Settings: ObservableObject {
             guard !suppressThemeSync else { return }
             ud.set(theme, forKey: "map_theme")
             BleLink.shared.send(MapStyleTransfer.command(theme))
-            BleLink.shared.send((theme == 15 || theme == 16 || theme == 17) ? "#3D,1" : "#3D,0")
+            BleLink.shared.send((theme == 15 || theme == 16 || theme == 17 || theme == 19) ? "#3D,1" : "#3D,0")
             syncBuildingContinuity()
             // 卫星图和普通地图的数据不一样：切换时重新下载
             if oldValue != theme {
@@ -438,7 +440,7 @@ final class Settings: ObservableObject {
         suppressThemeSync = false
         // didSet 被抑制，这里补发固件命令并复位底图管线。
         BleLink.shared.send(MapStyleTransfer.command(theme))
-        BleLink.shared.send((theme == 15 || theme == 16 || theme == 17) ? "#3D,1" : "#3D,0")
+        BleLink.shared.send((theme == 15 || theme == 16 || theme == 17 || theme == 19) ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         MapFeeder.shared.resetChunk()
     }
@@ -578,21 +580,7 @@ final class Settings: ObservableObject {
     var keysMissing: Bool {
         amapKeyInUse.isEmpty || ((mapSource == MapFeeder.SRC_TDT || theme == 10) && tdtKeyInUse.isEmpty)
     }
-    /// 腾讯位置服务 key（红绿灯读秒用，TencentNavKit 骑行静默导航；Key 设置填写，只存本机）
-    @Published var tnavKey: String { didSet { ud.set(tnavKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_tnav") } }
-    var tnavKeyInUse: String { tnavKey.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// 0.16.2.211：腾讯红绿灯读秒总开关（关闭后国内导航 100% 纯高德单定位源，零第二定位引擎干扰）
-    @Published var tencentLightEnabled: Bool {
-        didSet {
-            ud.set(tencentLightEnabled, forKey: "tencent_light_on")
-            if !tencentLightEnabled { TencentLightBridge.shared.stopRoute() }
-        }
-    }
-    /// 0.16.2.212：国内导航引擎：0 = 高德驾车（默认，电子眼+车道+路口图全齐），1 = 腾讯电摩全套（单引擎走地面主辅路 + 原生红绿灯读秒）
-    @Published var domesticNavSource: Int {
-        didSet { ud.set(domesticNavSource, forKey: "domestic_nav_src") }
-    }
-    var useTencentDomestic: Bool { !overseasNav && domesticNavSource == 1 }
+    /// 0.16.2.221：已移除腾讯位置服务 Key 与腾讯电摩引擎（个人 Key 无红绿灯读秒权限），国内统一纯高德单引擎
 
     /// 0.16.2.209（方向 B）：外部红绿灯读秒接收（局域网 UDP 19876 广播 + 可选 HTTP JSON 轮询）
     @Published var extLightEnabled: Bool {
@@ -652,21 +640,12 @@ final class Settings: ObservableObject {
     private init() {
         amapKey = ud.string(forKey: "key_amap") ?? ""
         tdtKey = ud.string(forKey: "key_tdt") ?? ""
-        tnavKey = ud.string(forKey: "key_tnav") ?? ""
-        // 0.16.2.213：实测高德驾车与腾讯静默读秒并发会抢占 CoreLocation 导致高德掉回网络定位；
-        // 默认关闭高德模式下的腾讯静默读秒（老版本一次性迁移为关闭，用户仍可在设置里手动重开对照）。
-        if !ud.bool(forKey: "tencent_light_off_v213") {
-            ud.set(false, forKey: "tencent_light_on")
-            ud.set(true, forKey: "tencent_light_off_v213")
-        }
-        tencentLightEnabled = ud.object(forKey: "tencent_light_on") as? Bool ?? false
-        domesticNavSource = ud.integer(forKey: "domestic_nav_src")
         extLightEnabled = ud.bool(forKey: "ext_light_on")
         extLightUrl = ud.string(forKey: "ext_light_url") ?? ""
         overseasNav = ud.bool(forKey: "overseas_nav")
         overseasProviderRaw = OverseasProvider(rawValue: ud.integer(forKey: "overseas_provider"))?.rawValue ?? OverseasProvider.apple.rawValue
         googleKey = ud.string(forKey: "key_google") ?? ""
-        theme = [1, 14, 15, 16, 17, 18, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
+        theme = [1, 14, 15, 16, 17, 18, 19, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
         rotationDeg = ud.object(forKey: "screen_rot_deg") as? Int
             ?? ((ud.object(forKey: "screen_rot") as? Int ?? 0) & 3) * 90   // 老版本只存了 0~3 档
         autoRotate = ud.bool(forKey: "auto_rotate")                // musicA.110 / FO-260
@@ -750,16 +729,125 @@ final class Settings: ObservableObject {
         }
     }
 
-    /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 / 昼夜通透 / VICE通透 + 底图开启建筑时，通知圆屏做楼块继承（#BC）。
+    /// 罪恶都市 / GTA6 / 矢量3D鸟瞰 / 昼夜通透 / VICE通透 / 立体城市3D + 底图开启建筑时，通知圆屏做楼块继承（#BC）。
     func syncBuildingContinuity() {
         let on: Bool
         if overseasNav {
-            on = mapOn && (theme == 15 || theme == 16 || theme == 17 || ((theme == 1 || theme == 14) && buildings))
+            on = mapOn && (theme == 15 || theme == 16 || theme == 17 || theme == 19 || ((theme == 1 || theme == 14) && buildings))
         } else {
             let hybridOk = mapSource == MapFeeder.SRC_AMAP || mapSource == MapFeeder.SRC_TDT
-            on = (theme == 1 || theme == 14 || theme == 15 || theme == 16 || theme == 17) && buildings && mapOn && hybridOk
+            on = mapOn && hybridOk && (theme == 19 || ((theme == 1 || theme == 14 || theme == 15 || theme == 16 || theme == 17) && buildings))
         }
         BleLink.shared.send(on ? "#BC,1" : "#BC,0")
+    }
+
+    // MARK: - 0.16.2.225 氛围层（节日/天气，元素层与 19 套主题正交，不新增主题）
+    /// 节日氛围三档：0 自动 / 1 手动 / 2 关
+    @Published var atmoFestMode = UserDefaults.standard.integer(forKey: "atmo_fest_mode") {
+        didSet { ud.set(atmoFestMode, forKey: "atmo_fest_mode"); syncAtmosphere() } }
+    /// 手动节日：0 无 1 春节 2 元宵 3 清明 4 端午 5 中秋 6 国庆 7 圣诞 8 元旦
+    @Published var atmoFestManual = UserDefaults.standard.integer(forKey: "atmo_fest_manual") {
+        didSet { ud.set(atmoFestManual, forKey: "atmo_fest_manual"); syncAtmosphere() } }
+    /// 天气氛围三档：0 自动 / 1 手动 / 2 关
+    @Published var atmoWxMode = UserDefaults.standard.integer(forKey: "atmo_wx_mode") {
+        didSet { ud.set(atmoWxMode, forKey: "atmo_wx_mode"); syncAtmosphere() } }
+    /// 手动天气：0 无 1 雨 2 雪 3 雾 4 晴夜星尘
+    @Published var atmoWxManual = UserDefaults.standard.integer(forKey: "atmo_wx_manual") {
+        didSet { ud.set(atmoWxManual, forKey: "atmo_wx_manual"); syncAtmosphere() } }
+    /// 强度：0 轻 / 1 标准 / 2 浓
+    @Published var atmoStrength = UserDefaults.standard.object(forKey: "atmo_strength") as? Int ?? 1 {
+        didSet { ud.set(atmoStrength, forKey: "atmo_strength"); syncAtmosphere() } }
+    /// 锁定皮肤：节日/天气都不打扰
+    @Published var atmoLock = UserDefaults.standard.bool(forKey: "atmo_lock") {
+        didSet { ud.set(atmoLock, forKey: "atmo_lock"); syncAtmosphere() } }
+    @Published var atmoDesc = ""
+
+    static let atmoFestNames = ["无", "春节", "元宵", "清明", "端午", "中秋", "国庆", "圣诞", "元旦"]
+    /// 节日 → (粒子, 基础密度, 挂件)；粒子 1雨2雪3花瓣4星尘5金粉6雾7落叶8彩带9柳竹叶10桂花，
+    /// 挂件 1灯笼对2圆月3叶簇4五星5松树6彩带弧7灯笼+圆月8双松雪9柳枝10粽子11月+桂枝12双星红弧
+    /// 0.16.2.226 八节日补齐：元宵灯笼+月、清明柳叶粒子+柳枝、端午竹叶+粽子、
+    /// 中秋桂花粒子+月桂、 国庆双星、圣诞双松、元旦彩带粒子（原金粉与春节无区别）。
+    static let atmoFestStyle: [Int: (Int, Int, Int)] = [
+        1: (5, 50, 1), 2: (5, 35, 7), 3: (9, 40, 9), 4: (9, 35, 10),
+        5: (10, 45, 11), 6: (5, 40, 12), 7: (2, 55, 8), 8: (8, 55, 6)]
+
+    /// 今天的节日 id（自动模式）：公历 + 农历（.chinese，排除闰月）+ 清明日期窗
+    static func atmoFestivalToday(_ date: Date = Date()) -> Int {
+        let cal = Calendar.current
+        let m = cal.component(.month, from: date), d = cal.component(.day, from: date)
+        if m == 1 && d == 1 { return 8 }                       // 元旦
+        if m == 10 && d >= 1 && d <= 7 { return 6 }            // 国庆
+        if m == 12 && d >= 24 && d <= 26 { return 7 }          // 圣诞
+        if m == 4 && d >= 4 && d <= 6 { return 3 }             // 清明（节气日期窗，素雅克制）
+        var lunar = Calendar(identifier: .chinese)
+        lunar.timeZone = .current
+        func lunarMD(_ dt: Date) -> (Int, Int, Bool) {
+            let c = lunar.dateComponents([.month, .day], from: dt)
+            let m = c.month ?? 0, d = c.day ?? 0
+            // isLeapMonth 需 iOS 17；回溯法：退到本月初一，前一天月号相同即闰月
+            var leap = false
+            if let first = cal.date(byAdding: .day, value: -(d - 1), to: dt),
+               let prev = cal.date(byAdding: .day, value: -1, to: first) {
+                leap = lunar.dateComponents([.month], from: prev).month == m
+            }
+            return (m, d, leap)
+        }
+        let (lm, ld, leap) = lunarMD(date)
+        if !leap {
+            if lm == 1 && ld <= 6 { return 1 }                 // 春节初一至初六
+            if lm == 1 && ld == 15 { return 2 }                // 元宵
+            if lm == 5 && ld == 5 { return 4 }                 // 端午
+            if lm == 8 && ld == 15 { return 5 }                // 中秋
+        }
+        // 除夕：明天是正月初一
+        if let tomorrow = cal.date(byAdding: .day, value: 1, to: date) {
+            let (tm, td, tleap) = lunarMD(tomorrow)
+            if tm == 1 && td == 1 && !tleap { return 1 }
+        }
+        return 0
+    }
+
+    /// 算好优先级只发一条综合 #ATMO（同前缀互斥，见 BleLink 去重键）：
+    /// 锁定 > 节日挂件保留 + 天气粒子优先 > 节日粒子。天气数据过期 >30 分钟回退。
+    func syncAtmosphere() {
+        if atmoLock {
+            atmoDesc = "已锁定皮肤，节日/天气氛围不打扰"
+            BleLink.shared.send("#ATMO,0,0,0,0")
+            return
+        }
+        let fest = atmoFestMode == 2 ? 0 : (atmoFestMode == 1 ? atmoFestManual : Self.atmoFestivalToday())
+        let festStyle = Self.atmoFestStyle[fest]
+        var particle = festStyle?.0 ?? 0
+        var density = festStyle?.1 ?? 0
+        let hang = festStyle?.2 ?? 0
+        var wxDesc = ""
+        if atmoWxMode == 1 {
+            let manual: [Int: (Int, Int)] = [1: (1, 55), 2: (2, 55), 3: (6, 60), 4: (4, 40)]
+            if let w = manual[atmoWxManual] { particle = w.0; density = w.1; wxDesc = "手动天气" }
+        } else if atmoWxMode == 0, let s = Weather.shared.snapshot,
+                  Date().timeIntervalSince(s.at) < 1800,
+                  // 0.16.2.226：快照城市与当前模拟/导航位置差 >50km 时不用旧城市天气
+                  // （上海下雨模拟到东京的根因之一），等跨城重查回来再上氛围。
+                  Weather.targetCoordinate().map({ s.lat.isNaN || NaviBridge.distM($0.lat, $0.lng, s.lat, s.lng) <= 50_000 }) ?? true {
+            let rainSum = s.bars.filter { $0 > 0 }.reduce(0, +)
+            switch s.icon {
+            case 3: particle = 1; density = rainSum > 200 ? 65 : 45; wxDesc = "雨"
+            case 4: particle = 1; density = 90; wxDesc = "大雨"
+            case 5: particle = 1; density = 70; wxDesc = "雷阵雨"
+            case 6, 8: particle = 2; density = 60; wxDesc = "雪"
+            case 7: particle = 6; density = s.aqi >= 150 ? 80 : 60; wxDesc = "雾"
+            case 9: particle = 7; density = 50; wxDesc = "沙尘落叶"
+            case 10: particle = 4; density = 35; wxDesc = "晴夜星尘"
+            default: break
+            }
+            if s.alertLevel >= 3 && particle != 0 { density = min(100, density + 15) }
+        }
+        let factor = [0.6, 1.0, 1.4][max(0, min(2, atmoStrength))]
+        density = particle == 0 ? 0 : max(5, min(100, Int((Double(density) * factor).rounded())))
+        let festName = fest > 0 ? Self.atmoFestNames[fest] : ""
+        atmoDesc = [festName.isEmpty ? "" : "\(festName)氛围", wxDesc].filter { !$0.isEmpty }.joined(separator: " + ")
+        if atmoDesc.isEmpty { atmoDesc = "当前无氛围（节日自动/天气自动待触发）" }
+        BleLink.shared.send("#ATMO,\(particle),\(density),\(hang),\(fest)")   // 0.16.2.225 第4参=节日车标 id，随三档同步
     }
 
     /// 连上圆屏时把所有设置发一遍
@@ -783,7 +871,7 @@ final class Settings: ObservableObject {
         MusicBridge.shared.refresh(force: true)
         applyDayNight(force: true)                      // 亮度、夜间配色
         b.send(MapStyleTransfer.command(theme))
-        b.send((theme == 15 || theme == 16 || theme == 17) ? "#3D,1" : "#3D,0")
+        b.send((theme == 15 || theme == 16 || theme == 17 || theme == 19) ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         b.send(rotationMsg)
         b.send(autoRotate ? "#AR,1" : "#AR,0")    // musicA.110 / FO-260
@@ -798,6 +886,7 @@ final class Settings: ObservableObject {
         b.send("#L\(leadMs)")
         b.send(clean ? "#w,1" : "#w,0")
         b.send(redlightZoom ? "#RZ,1" : "#RZ,0")
+        syncAtmosphere()                                // 0.16.2.225 氛围层
         b.send("#TQ,1")                                             // musicA.136：强制固件回写均衡（清 NVS 0）
     }
 
@@ -810,7 +899,14 @@ final class Settings: ObservableObject {
     /// App 启动时调用一次
     func startDayNight() {
         dayNightTimer?.invalidate()
-        dayNightTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.applyDayNight() }
+        dayNightTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.applyDayNight()
+            self?.syncAtmosphere()   // 0.16.2.225 跨零点节日切换
+            // 导航中静默刷新天气（600s 缓存节流在 Weather 内），驱动天气氛围
+            if NaviBridge.shared.navigating || NaviBridge.shared.cruising || WebMotorSession.shared.running {
+                Weather.shared.requestSilent()
+            }
+        }
         applyDayNight()
     }
 

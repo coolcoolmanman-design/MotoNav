@@ -69,6 +69,7 @@ struct MotoNavApp: App {
             if p.first == "MS", p.count >= 2, let id = Int(p[1]) { Settings.shared.musicStyleReply(id); return }  // musicA.38
             if p.first == "MBG", p.count >= 2, let m = Int(p[1]) { Settings.shared.musicBgReply(m); return }      // ui.6 封面风格化背景
             if p.count >= 3, p[0] == "T", p[1] == "M" { MusicBridge.shared.handle(p[2]); return }
+            if p.count >= 3, p[0] == "T", p[1] == "CYC" { CyclingSession.shared.handleRoundTouch(p[2]); return }
             if p.first == "T", p.count >= 2 {
                 switch p[1] {
                 case "W": Weather.shared.request()                    // 滑到了天气页

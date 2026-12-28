@@ -6,9 +6,12 @@ struct MotorRouteTracker {
     private let shape: RouteShape
     private var progress=0.0,lastTime:Double?,lastPoint:MotorPoint?
     private var armed=false,arrivalCount=0,nearSince=0.0
+    // 0.16.2.220（审核 M8）：小幅回退确认计数 + 首帧大跳变待确认沿程
+    private var rollbackCount=0
+    private var pendingFirstAlong: Double?
     init(_ points:[MotorPoint]) {shape=RouteShape(points:points)}
     mutating func update(_ point:MotorPoint,accuracy:Double,now:Double)->Match? {
-        guard MotorRequest.valid(point.lat,point.lng),accuracy.isFinite,accuracy>=0,accuracy<=50,now.isFinite,shape.points.count>=2 else{return nil}
+        guard MotorRequest.valid(point.lat,point.lng),accuracy.isFinite,accuracy>=0,accuracy<=60,now.isFinite,shape.points.count>=2 else{return nil}   // 0.16.2.220（H5）：51–60m 帧不再被静默吞掉
         if let previous=lastTime,now-previous<0.4{return nil}
         let total=shape.cum.last ?? 0
         var lower=0.0,upper=total
@@ -38,7 +41,37 @@ struct MotorRouteTracker {
             if score<best {best=score;offset=d;along=p}
         }
         lastTime=now;lastPoint=point
-        if offset<=max(55,accuracy*1.5) {progress=max(progress,along)}
+        if offset<=max(55,accuracy*1.5) {
+            if lastPoint != nil, progress == 0, along > 300, pendingFirstAlong == nil {
+                // 首帧就匹配到 300m 以外（平行辅路/折返段误配）：先不采信，
+                // 下一帧沿程接近（±60m）才确认，避免剩余距离一开局就少几百米。
+                pendingFirstAlong = along
+            } else if let pending = pendingFirstAlong {
+                if abs(along - pending) <= 60 {
+                    progress = along
+                    pendingFirstAlong = nil
+                } else if along <= 300 {
+                    progress = max(progress, along)
+                    pendingFirstAlong = nil
+                } else {
+                    pendingFirstAlong = along
+                }
+            } else if along >= progress {
+                progress = along
+                rollbackCount = 0
+            } else if progress - along <= 30 {
+                // 0.16.2.220（M8）：允许小幅回退——GPS 前跳后连续多帧一致地
+                // 落在后方 30m 内，说明前跳是假的，progress 跟着退回来；
+                // 单帧抖动不退（防转向距离来回跳）。
+                rollbackCount += 1
+                if rollbackCount >= 3 {
+                    progress = along
+                    rollbackCount = 0
+                }
+            } else {
+                rollbackCount = 0
+            }
+        }
         let remain=max(0,total-progress),end=RouteShape.metres(point,shape.points.last!)
         if remain>min(60,total*0.6),end>min(35,total*0.5),offset<=max(55,accuracy*1.5) {armed=true}
         let near=armed && accuracy<=25 && offset<=30 && remain<=min(30,total*0.15) && end<=min(30,total*0.2)

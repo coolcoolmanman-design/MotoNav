@@ -96,7 +96,7 @@ enum MapStyleTransfer {
             if flags&0x8000 != 0 { return true }
             return flags == 2000 || flags == (2000 | RasterPacket.flag)
         }
-        if style==1 || style==14 {return flags&0x8000 == 0}
+        if style==1 || style==14 || style==15 || style==19 {return flags&0x8000 == 0}
         if style==5 {
             guard flags==2000 else {return false}
             var p=16
@@ -280,6 +280,30 @@ enum AmapBuildings {
         }
         return out
     }
+    /// 0.16.2.236 样式 19「立体城市3D」瓦片增强（零额外带宽）：
+    /// - 8：道路外沿 1px 柔边描边
+    /// - 9：宽主干道/高架核心高亮（5px 以上宽路中心，昼暖白/夜亮钢蓝）
+    /// - 10：建筑向东南投射 2~3px 地面软阴影
+    static func enhancePrism3D(_ idx: [UInt8], w: Int, h: Int) -> [UInt8] {
+        guard w > 4, h > 4, idx.count == w * h else { return idx }
+        var out = enhanceDayNightGlass(idx, w: w, h: h)
+        idx.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                for y in 2..<(h - 2) {
+                    let row = y * w
+                    for x in 2..<(w - 2) {
+                        let k = row + x
+                        if src[k] != 1 { continue }
+                        if src[k - 1] == 1 && src[k + 1] == 1 && src[k - w] == 1 && src[k + w] == 1 &&
+                           src[k - 2] == 1 && src[k + 2] == 1 && src[k - 2 * w] == 1 && src[k + 2 * w] == 1 {
+                            dst[k] = 9
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
     /// Preserve known roofs in overlapping packets. This does not mark a partial layer complete.
     static func carry(_ incoming: Data, known: Data?) -> Data {
         guard let known = known, RasterPacket.valid(incoming), RasterPacket.valid(known), RasterPacket.isBuilding(known) else { return incoming }
@@ -294,6 +318,8 @@ enum AmapBuildings {
             let i = y * n + x, old = previous[(y + oy) * n + x + ox]
             if (current[i] == 0 || current[i] == 2) && old >= 4 && old <= 7 {
                 current[i] = 4 | (old & 1) | (current[i] & 2); retained = true
+            } else if (current[i] == 0 || current[i] == 2) && (old == 11 || old == 12) {
+                current[i] = old; retained = true
             }
         } }
         guard retained else { return incoming }

@@ -62,6 +62,7 @@ struct TripStatsSnapshot {
     let period: TripPeriod
     let rides: [RideRecorder.Ride]
     let previousRides: [RideRecorder.Ride]
+    let allPoolRides: [RideRecorder.Ride]
 
     var meters: Double { rides.reduce(0) { $0 + $1.meters } }
     var km: Double { meters / 1000.0 }
@@ -89,8 +90,9 @@ struct TripStatsSnapshot {
     }
 
     var maxSpeedKmh: Double {
-        let mps = rides.flatMap(\.fixes).map(\.speed).max() ?? 0
-        return max(0, mps) * 3.6
+        let fixMax = (rides.flatMap(\.fixes).map(\.speed).max() ?? 0) * 3.6
+        let cycMax = rides.compactMap(\.maxKmh).max() ?? 0
+        return max(0, max(fixMax, cycMax))
     }
 
     var longest: RideRecorder.Ride? {
@@ -98,7 +100,7 @@ struct TripStatsSnapshot {
     }
 
     var streakDays: Int {
-        TripStatsEngine.drivingStreak(rides: TripStatsEngine.allRealRides(RideRecorder.shared.rides))
+        TripStatsEngine.drivingStreak(rides: allPoolRides)
     }
 
     var periodDeltaPercent: Double? {
@@ -121,7 +123,7 @@ struct TripStatsSnapshot {
     }
 
     var heatmap: [[Double]] {
-        TripStatsEngine.heatmapGrid(rides: TripStatsEngine.allRealRides(RideRecorder.shared.rides), weeks: 16)
+        TripStatsEngine.heatmapGrid(rides: allPoolRides, weeks: 16)
     }
 
     var weekdayShare: (work: Double, weekend: Double) {
@@ -186,9 +188,9 @@ struct TripStatsSnapshot {
         guard count >= 3 else { return "数据不足" }
         let share = weekdayShare
         let streak = streakDays
-        let peakDay = TripStatsEngine.peakSingleDayKm(rides: TripStatsEngine.allRealRides(RideRecorder.shared.rides))
+        let peakDay = TripStatsEngine.peakSingleDayKm(rides: allPoolRides)
         return String(
-            format: "工作日里程约占 %.0f%%，周末约占 %.0f%%。连续驾驶最长 %d 天；历史最高单日 %.1f km。",
+            format: "工作日里程约占 %.0f%%，周末约占 %.0f%%。连续出行最长 %d 天；历史最高单日 %.1f km。",
             share.work * 100, share.weekend * 100, streak, peakDay
         )
     }
@@ -196,6 +198,7 @@ struct TripStatsSnapshot {
     var dataSufficientForInsights: Bool { count >= 3 }
 
     static func duration(of ride: RideRecorder.Ride) -> TimeInterval {
+        if ride.isFitnessCycling, let mv = ride.movingSec, mv > 0 { return mv }
         let end = ride.ended ?? ride.fixes.last?.time ?? ride.started
         return max(0, end.timeIntervalSince(ride.started))
     }
@@ -225,7 +228,7 @@ enum TripStatsEngine {
         let real = allRealRides(rides)
         let current = filter(real, period: period, now: now, previous: false)
         let previous = filter(real, period: period, now: now, previous: true)
-        return TripStatsSnapshot(period: period, rides: current, previousRides: previous)
+        return TripStatsSnapshot(period: period, rides: current, previousRides: previous, allPoolRides: real)
     }
 
     static func filter(
@@ -292,6 +295,7 @@ enum TripStatsEngine {
             }
         case .week:
             let labels = ["一", "二", "三", "四", "五", "六", "日"]
+            let monday = mondayWeekInterval(containing: now, previous: false, calendar: cal)?.start
             // weekday: 1=Sun … 7=Sat → map to Mon-first index
             var map: [Int: (m: Double, s: TimeInterval, c: Int, d: Date?)] = [:]
             for ride in rides {
@@ -306,7 +310,8 @@ enum TripStatsEngine {
             }
             return (0..<7).map { i in
                 let v = map[i] ?? (0, 0, 0, nil)
-                return TripBucket(id: "w\(i)", label: labels[i], meters: v.m, seconds: v.s, count: v.c, date: v.d)
+                let fallbackDate = monday.flatMap { cal.date(byAdding: .day, value: i, to: $0) }
+                return TripBucket(id: "w\(i)", label: labels[i], meters: v.m, seconds: v.s, count: v.c, date: v.d ?? fallbackDate)
             }
         case .month:
             let days = cal.range(of: .day, in: .month, for: now)?.count ?? 30
