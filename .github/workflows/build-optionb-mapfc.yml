@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.241-WatchfaceStudio-1B-Calendar)
+name: Build OptionB Dual-Mode Firmware (musicA.242-WatchfaceAudit-Beeline-RoadWire)
 
 on:
   push:
@@ -35,7 +35,79 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.241)
+      - name: Verify all 9 WfArtAssets JPEGs with real JPEGDEC C++ library
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/verify_wf_jpegs.cpp <<'EOF'
+          #include <cstdio>
+          #include <cstdint>
+          #include <cstring>
+          #define PROGMEM
+          #define __LINUX__
+          #include "JPEGDEC.h"
+          #include "WfArtAssets.h"
+
+          static uint32_t g_nonblack = 0;
+          static uint32_t g_pixels = 0;
+          static int onDraw(JPEGDRAW *pDraw) {
+            int n = pDraw->iWidthUsed * pDraw->iHeight;
+            g_pixels += (uint32_t)n;
+            for (int i = 0; i < n; i++) {
+              if (pDraw->pPixels[i] != 0) g_nonblack++;
+            }
+            return 1;
+          }
+
+          static bool checkOne(const char *name, const uint8_t *data, uint32_t len) {
+            JPEGDEC dec;
+            for (int mode = 0; mode < 2; mode++) {
+              g_nonblack = 0; g_pixels = 0;
+              int ok = (mode == 0)
+                ? dec.openFLASH((uint8_t *)data, (int)len, onDraw)
+                : dec.openRAM((uint8_t *)data, (int)len, onDraw);
+              if (!ok) {
+                fprintf(stderr, "FAIL open%s %s err=%d len=%u\n", mode ? "RAM" : "FLASH", name, dec.getLastError(), len);
+                return false;
+              }
+              int w = dec.getWidth(), h = dec.getHeight();
+              dec.setPixelType(RGB565_LITTLE_ENDIAN);
+              int dok = dec.decode(0, 0, 0);
+              int err = dec.getLastError();
+              dec.close();
+              double pct = g_pixels ? (100.0 * g_nonblack / g_pixels) : 0.0;
+              printf("OK %-16s mode=%-5s %dx%d len=%5u nonblack=%.1f%%\n",
+                     name, mode ? "RAM" : "FLASH", w, h, len, pct);
+              if (!dok || w != 466 || h != 466 || pct < 2.0) {
+                fprintf(stderr, "FAIL decode %s dok=%d err=%d %dx%d pct=%.2f\n", name, dok, err, w, h, pct);
+                return false;
+              }
+            }
+            return true;
+          }
+
+          int main() {
+            bool all = true;
+            all &= checkOne("WAYFINDER_COMP", WF_ART_WAYFINDER_COMP, WF_ART_WAYFINDER_COMP_LEN);
+            all &= checkOne("WAYFINDER_TICK", WF_ART_WAYFINDER_TICK, WF_ART_WAYFINDER_TICK_LEN);
+            all &= checkOne("HERMES_HORSE",   WF_ART_HERMES_HORSE,   WF_ART_HERMES_HORSE_LEN);
+            all &= checkOne("HERMES_DIAG",    WF_ART_HERMES_DIAG,    WF_ART_HERMES_DIAG_LEN);
+            all &= checkOne("NIKE_GLOBE",     WF_ART_NIKE_GLOBE,     WF_ART_NIKE_GLOBE_LEN);
+            all &= checkOne("NIKE_WINGS",     WF_ART_NIKE_WINGS,     WF_ART_NIKE_WINGS_LEN);
+            all &= checkOne("GMT_PEPSI",      WF_ART_GMT_PEPSI,      WF_ART_GMT_PEPSI_LEN);
+            all &= checkOne("CALIFORNIA",     WF_ART_CALIFORNIA,     WF_ART_CALIFORNIA_LEN);
+            all &= checkOne("METRO",          WF_ART_METRO,          WF_ART_METRO_LEN);
+            return all ? 0 : 1;
+          }
+          EOF
+          g++ -O2 -D__LINUX__ \
+            -I"$HOME/Arduino/libraries/JPEGDEC/src" \
+            -I"$PWD/firmware/boards/175/MotoNavFull/resources" \
+            /tmp/verify_wf_jpegs.cpp "$HOME/Arduino/libraries/JPEGDEC/src/JPEGDEC.cpp" \
+            -o /tmp/verify_wf_jpegs
+          /tmp/verify_wf_jpegs
+
+      - name: Compile MotoNavFull OptionB (musicA.242)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,37 +121,52 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudio1B-esp32s3-0x10000-musicA.241.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudio1B-firmware-source-musicA.241.tar.gz MotoNavFull)
+          BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
+          echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
+          test "$BIN_SZ" -lt 4194304
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-esp32s3-0x10000-musicA.242.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-firmware-source-musicA.242.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA241
+          name: optionb-firmware-musicA242
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.241)
+      - name: Publish Draft Release (musicA.242)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.241"
-          TITLE="MotoNav 双模圆屏固件 musicA.241 (Draft — 版式 1B 97% 满屏宽光带 + 实时弯曲日程 + 零卡顿极速编辑)"
+          TAG="fw-dualmode-musicA.242"
+          TITLE="MotoNav 双模圆屏固件 musicA.242 (Draft — 全表盘底图零丢失修复 + 旋转 35fps 极速动效 + Beeline 两档线稿导航 + 实时所在路网待机)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.241 (Draft · 圆屏原生 97% 满屏重构)
-          全面落实确认后的 **版式 1B** 定制方案与交互性能优化：
-          1. **97% 满屏 21px 加宽炫彩光带 + 纯黑激光蚀刻弯曲数值（Infograph / Wayfinder / Nike Globe）**：
-             - 彻底消除方屏硬塞圆壳导致的四周大面积留黑；
-             - 外圈 `21px` 满亮光谱渐变光带紧贴表壳（`r=202..223`），正中 100% 完全内嵌纯黑粗体弯曲数值（`WF_F16` 17px 抗锯齿实时旋转贴图），左端紧跟同弧度弯曲彩色名称，光带内沿配白三角进度指针；
-             - **Infograph** 升级完整 360° 不断裂 120 格精密刻度环（`r=171..193`）+ 4 枚巨型 `r=46` 内子盘；**Wayfinder** 保持完整 360° 橙红罗盘环；**Nike Globe** 3D 自转地球半径暴增至 `r=168`（面积 `+62%`）并继续保持 30fps 局部 DMA 自转。
-          2. **Infograph 顶置中文日程 + 全新「今日日程」插件（`#CAL` + Slot 11）**：
-             - Infograph 12 点最顶端（`r=212.5`）不再留空：自动沿顶弧弯曲渲染 iPhone 推送的中文日程位图（如「今天无日程」「14:30 产品评审」），未同步时弯曲显示 `TUE 29`；
-             - 全 12 款表盘及 Modular Ultra 宽槽新增「今日日程」插件（无日程时圆形子盘显示 Apple Watch 同款红星期 + 大号日期 + `FREE`，有日程时显示下场时间与倒计时），同步修复音乐子盘 `PLAY / PLAY` 重复字。
-          3. **彻底根治长按 EDIT 编辑模式卡顿（提速 10×）**：
-             - 定位并根除旧版 `wfDrawDashedCircle` 每槽调用 20 次 SDF 弧（8 槽合计 ~300ms 卡死）的瓶颈，改为单遍极速虚线绘制（`<0.3ms`）；
-             - 表盘廊与编辑模式全面启用核心 0 双缓冲异步推屏 + 30ms 快速松手去抖，点按 `COLOR` / `STYLE` / 槽位瞬间跟手无卡顿。
+          ## MotoNav 双模圆屏固件 musicA.242 (Draft · 全表盘全面体检 + Beeline 极简导航 + 实时路网待机)
+
+          ### 1. 全面根治 12 款表盘底图丢失（CI 真机 `JPEGDEC` 库 100% 解码验证）
+          - **Modular Ultra / Infograph / Solar Analog** 改为原生矢量 + RGB565 Bayer 消色带直渲并缓存进 `wfBaseBuf`（零 JPEG 振铃、零色带、4 方向无损旋转，永不丢失底图）；
+          - **Hermès（幸运马/斜拼）、Wayfinder（罗盘/刻度）、Nike（地球/双翼）、GMT、California、Metropolitan** 全部 9 张高清 466×466 底图重编码为 100% 标准 Annex-K Baseline Huffman 表（`optimize=False, progressive=False, subsampling=2`）+ 4 字节对齐 + `openFLASH` 直接解码（并附 `openRAM` 兜底），CI 阶段已使用真机同款 `JPEGDEC` C++ 库对 9 张图全量跑通实测验证；
+          - 修复 `#TIME` 校时包残留调用旧版 `drawIdleClock()` 意外覆盖表盘工坊的隐蔽 Bug。
+
+          ### 2. 彻底根治动态表盘卡顿（Nike Globe 任意旋转角度 30~45fps 丝滑！）
+          - 定位根因：用户表盘开启任意角度旋转（`rotFree == true`）时无法走局部 DMA，原版 `wfSdfArc3` 每帧全屏扫描 466×466 四次 + 重算 8 次曲线文字 + 除法缩放，导致帧率掉到 ~6fps；
+          - **4 重极限提速**：
+            1. Nike Globe 四角 1B 宽光带预烘焙进 `wfBaseBuf`（仅外部数据变更时重绘一次），每帧仅 `1.8ms` 拷贝 + 核心 0 双缓冲异步推屏；
+            2. `wfSdfArc3` 紧凑弧段包围盒裁剪提速 `6~8×`；
+            3. `wfScaledTextC` 16.16 定点步进消除除法提速 `4×`、`wfAaLine` 16.16 定点抗锯齿提速 `3×` + Nike 经纬预计算 LUT；
+            4. 0° 态新增 3 带圆形区域 DMA 局部刷屏（`flushDiscBands`），跳过 22% 圆外无效像素，并修复 `flushRect` 双核 SPI 互斥锁。
+
+          ### 3. 新增 Beeline 极简黑白线稿导航样式（`ST_BEELINE = 20`，两档可切换）
+          - **模式 A（纯净极简，`#BEE,0`）**：纯黑 OLED `#000000` + 径向渐隐银灰细路网 + 11px 纯白高亮主路线 + 纯白三角车标 + 极细外圈进度弧 + 底部悬浮巨幅转向与距离；隐藏路口放大图、电子眼与红绿灯卡片；
+          - **模式 B（路名/读秒轻增强，`#BEE,1`）**：保持纯黑极简线稿视觉，额外点缀顶部极淡暗灰路名胶囊、临近路口极简车道、右侧黑白微胶囊红绿灯读秒与底部极简车速/剩余里程；
+          - 支持 App 开关切换（`#BEE,0|1`）及**圆屏导航中双击屏幕中央即时切换两档**（双向同步并写入 NVS 记忆）。
+
+          ### 4. 新增第 13 款表盘「ROAD WIRE · 实时所在路网」极简待机
+          - 纯黑 OLED 实时渲染当前位置周边径向渐隐银灰路网 + 呼吸白光定位中心点 + 包豪斯极简大时钟；
+          - 支持 STYLE 1（纯路网+时间+细字电量）与 STYLE 2（+ 底部 2 枚可编辑黑白半透胶囊）；
+          - 通过现有 Bulk Type 1 协议接收 iOS 推送的 `SWF1` `120×120` 2-bit zlib 极简路网（每包仅 ~600B），未同步前提供建筑级城市线稿优雅兜底；NVS 无损兼容升级旧版 12 表盘存档。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

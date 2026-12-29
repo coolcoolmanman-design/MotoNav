@@ -96,9 +96,13 @@ bool wfNeedsFastLoop();
 void wfHandleCmd(const String &m);
 void wfHandleTodayCmd(const String &m);
 void wfHandleCalCmd(const String &m);
+void wfParseRoadGrid(const uint8_t *p, uint32_t len);
 void wfSyncVehFromLegacy(uint8_t v);
 String wfFormatSyncMsg(uint8_t faceIdx);
 void wfNotifyPhone();
+extern String pendingBeeAck;
+void beelineHandleCmd(const String &m);
+void drawBeelineHud();
 // musicA.37：程序化动态背景 + 槽位/时间样式（实现分别在 DynamicBg.h / ClockStyles.h）
 void dynBgRenderFrame(unsigned long now);
 void drawTopSlot();

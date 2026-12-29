@@ -46,9 +46,10 @@ void handleText(const String &m) {
   if (m.startsWith("#CYC,")) { cycHandleCycCmd(m); return; }        // musicA.232 自行车健身码表遥测
   if (m.startsWith("#HLT,")) { cycHandleHltCmd(m); return; }        // musicA.232 Watch 心率/热量/功率
   if (m.startsWith("#CYC_PG,")) { cycHandlePageCmd(m); return; }    // musicA.232 远程切换圆屏骑行页
-  if (m.startsWith("#WF,")) { wfHandleCmd(m); return; }             // musicA.238 12 款暗夜表盘双向配置
+  if (m.startsWith("#WF,")) { wfHandleCmd(m); return; }             // musicA.238 12+1 款暗夜表盘双向配置
   if (m.startsWith("#TODAY,")) { wfHandleTodayCmd(m); return; }     // musicA.238 今日骑行三环/指南针/日出日落
   if (m.startsWith("#CAL,")) { wfHandleCalCmd(m); return; }         // musicA.241 今日系统日程同步
+  if (m.startsWith("#BEE,")) { beelineHandleCmd(m); return; }       // musicA.242 Beeline 极简导航两档切换(0纯净/1轻增强)
   if (m == "#mfc,0") {
     // musicA.221：iOS 切后台不再清帧——保留缓存 M04 继续画建筑（年龄放宽 600s、驶出帧范围停用，
     // 见 mfcUsableAt），帧外由后台 2D 底图接续；断连/导航结束 resetNavState 仍清帧防串趟。
@@ -632,7 +633,7 @@ void handleText(const String &m) {
       clkY = y; clkMo = mo; clkD = d;
       clkDaySec = h * 3600 + mi * 60 + s;
       clkSyncMs = millis() + 1;
-      if (!saverActive && onWaitScreen && !sliding) { drawIdleClock(); catForce = true; }
+      if (!saverActive && onWaitScreen && !sliding) { faceDirty = true; catForce = true; }
       Serial.printf("TIME %04d%02d%02d %02d%02d%02d\n", y, mo, d, h, mi, s);
     }
     return;

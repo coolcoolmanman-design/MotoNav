@@ -158,6 +158,7 @@ void setup() {
     dynBgAuto  = false;                                  // musicA.40：始终深色，忽略旧 bg_auto
     musicStyle = normalizeMusicStyle(pr.getUChar("mstyle", 0));  // musicA.237：0..3（旧 6→0, 7→2）
     musicBgMode = pr.getUChar("mbg", 1) % (MBG_MODE_MAX + 1);  // 0 深黑 / 1 氛围流光(默认) / 2 封面柔焦 / 3 复古双色
+    beelineMode = pr.getUChar("bee_mode", 0) & 1;              // musicA.242：Beeline 极简导航两档（0纯净/1轻增强）
     pr.end();
     // musicA.80：开机品牌插入申花(=19)，旧「关闭」(=19) 迁到 20（只写块）
     if (needBootShMigrate) {

@@ -84,7 +84,7 @@ int crossHiddenGen = -1;           // #CXH 时被隐藏的那一代；<0 = 退�
 
 // v2.9 地图配色主题；v3.0 加上“走过的路线”颜色（done 内芯、done2 描边）和夜间配色
 struct MapTheme { uint16_t block, road, park, water, route, route2, hud, blip, done, done2; };
-#define THEME_N 20                                 // musicA.185：新增 id 18「晨昏双景」（m04 语义帧）；musicA.226：id 19「立体城市3D」
+#define THEME_N 21                                 // musicA.185：18「晨昏双景」；musicA.226：19「立体城市3D」；musicA.242：20「极简线稿 Beeline」
 const MapTheme THEMES[THEME_N] = {
   {0xDEFB, 0x3186, 0x5DEB, 0x4C9B, 0x249F, 0xFFFF, 0xFFFF, 0xFE80, 0x94B3, 0x5AEC},   // 0 原版
   {0xE6D9, 0x3187, 0x760D, 0x4E3B, 0xF258, 0x78EC, 0x6F5F, 0xF258, 0xA4B4, 0x62CC},   // 1 罪恶都市：暖沙色街区、青绿水面、粉紫路线
@@ -106,6 +106,7 @@ const MapTheme THEMES[THEME_N] = {
   {0xF4B1, 0xFF59, 0xFDED, 0xE539, 0xE8EC, 0xB0A8, 0xFF36, 0x6FD9, 0x8A2B, 0xFD57},   // 17 GTA 通透·昼 (musicA.179)：暖粉底 / 奶油路 / 橙金点缀 / 藕粉 / 玫红线 / 薄荷
   {0xCE79, 0xFFFF, 0x9E73, 0x7D9E, 0x4651, 0x2379, 0xFFFF, 0xFEA0, 0x6B6F, 0x39E7},   // 18 晨昏双景·昼 (musicA.190)：中浅灰底/纯白2D路（高对比度）/薄荷绿/晴空蓝/翠绿路线
   {0xCEFC, 0xFFFF, 0x5EE1, 0x1D1F, 0xF9D3, 0x88EB, 0xFFFF, 0xFE66, 0xB5B6, 0x7BEF},   // 19 立体城市3D·昼 (musicA.227)：冷蓝灰地/高对比纯白路/薄荷绿/晴空蓝/粉红路线深梅描边
+  {0x0000, 0x6B6F, 0x0000, 0x0000, 0xFFFF, 0x2104, 0xFFFF, 0xFFFF, 0x39E7, 0x1082},   // 20 极简线稿 Beeline (musicA.242)：纯黑OLED + 径向淡出银灰路网 + 粗白路线
 };
 // v3.0 夜间配色：地面压暗、道路变成浅色线条，路线保持鲜艳（晚上一眼就能看到）
 const MapTheme THEMES_NIGHT[THEME_N] = {
@@ -129,6 +130,7 @@ const MapTheme THEMES_NIGHT[THEME_N] = {
   {0x2885, 0xCC94, 0x92C7, 0x69EF, 0xF98F, 0xC8EB, 0xFF9B, 0x6FD9, 0x5147, 0xB330},   // 17 GTA 通透·夜 (musicA.179)：深紫底 / 藕粉路 / 橙金 / 玫红线 / 薄荷
   {0x29A8, 0x4ACD, 0x2A27, 0x19AA, 0x5651, 0x2B79, 0xFFFF, 0xFEA0, 0x5B2D, 0x2965},   // 18 晨昏双景·夜 (musicA.188)：S3-Gate M04 深蓝灰底/灰蓝路/深绿/深蓝水/翠绿路线
   {0x00A4, 0x3B14, 0x028A, 0x022B, 0xFA54, 0xF79F, 0xFFFF, 0xFFE8, 0x4A8B, 0x1926},   // 19 立体城市3D·夜 (musicA.226)：深海军蓝地/钢蓝路/暗青绿/暗青水/霓虹粉线白描边
+  {0x0000, 0x6B6F, 0x0000, 0x0000, 0xFFFF, 0x2104, 0xFFFF, 0xFFFF, 0x39E7, 0x1082},   // 20 极简线稿 Beeline (musicA.242)：全天候纯黑OLED极简线稿
 };
 int themeIdx = 1;                                  // 默认罪恶都市
 bool curveOn = false;                              // v6.1 弯道急缓上色
@@ -149,11 +151,16 @@ bool curveOn = false;                              // v6.1 弯道急缓上色
 #define ST_VICE_GLASS     17                      // GTA6 VICE palette, same behaviour as style 16                      // musicA.145：参考图「昼夜通透」地图HUD
 #define ST_MAPFC          18                      // musicA.185：「晨昏双景」m04 16 类语义帧（type14）
 #define ST_PRISM3D        19                      // musicA.226：「立体城市3D」Tilt3D 楼块棱柱 + 三面明暗 + 单指缩放
+#define ST_BEELINE        20                      // musicA.242：「极简线稿 Beeline」纯黑OLED径向淡出银灰路网 + 两档可切（纯净/轻增强）
+uint8_t beelineMode = 0;                          // 0 = 模式A 纯净极简；1 = 模式B 路名/读秒/车速轻增强
+unsigned long beelineToastUntil = 0;              // 双击切档反馈胶囊显示截止时间
+String pendingBeeAck = "";
 bool nightOn = false;                              // v3.0 夜间配色（手机按日出日落发 "#n,1/0"）
 int trailMode = 1;                                 // v3.0 走过的路线：1 变灰，2 擦除（"#r,1/2"）
 // v6.1 实际用的风格：复古纸地图到了夜间配色时换成霓虹
 static inline int styleIdx() { return (nightOn && themeIdx == ST_PAPER) ? ST_NEON : themeIdx; }
 static inline bool isGlassStyle() { const int s = styleIdx(); return s == ST_DAYNIGHT_GLASS || s == ST_VICE_GLASS; }
+static inline bool isBeelineStyle() { return styleIdx() == ST_BEELINE; }
 // musicA.195：样式16（昼夜通透）、17（GTA通透）、18（晨昏双景）前台统一走 m04 3D 语义楼宇帧（type14），
 // 退后台 M04 过期后 16/17 自动回退原有 t3dActive + rasterRows3D 斜俯视效果，18 回退平铺 2D。
 static inline bool isMapfcStyle() { return themeIdx == ST_MAPFC || themeIdx == ST_DAYNIGHT_GLASS || themeIdx == ST_VICE_GLASS; }

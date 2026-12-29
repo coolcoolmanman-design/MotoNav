@@ -330,6 +330,76 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
   }
 }
 
+// musicA.242：Beeline 极简黑白线稿导航双核行渲染（纯黑 OLED 底 + 锐利银灰路网 + 边缘径向渐隐融入表圈）
+static uint8_t beeFadeLut[236];
+static bool beeFadeInited = false;
+static void beeInitFadeLut() {
+  if (beeFadeInited) return;
+  for (int r = 0; r < 236; r++) {
+    if (r <= 152) beeFadeLut[r] = 255;
+    else if (r >= 228) beeFadeLut[r] = 0;
+    else {
+      float t = (float)(228 - r) / 76.0f;
+      beeFadeLut[r] = (uint8_t)lroundf(t * t * 255.0f);
+    }
+  }
+  beeFadeInited = true;
+}
+
+void __attribute__((optimize("O3"))) rasterBeelineRows(int y0, int y1, int step) {
+  uint16_t *fb = RM.fb;
+  const uint16_t *pal = RM.pal;
+  const float cx = RM.cx, cy = RM.cy, sc = RM.sc, cs = RM.cs, sn = RM.sn;
+  const float inv = 1.0f / sc, kpx = inv / rasMpp;
+  const int32_t DU = (int32_t)(cs * kpx * 65536.0f), DV = (int32_t)(sn * kpx * 65536.0f);
+  const bool useBack = rasterBackValid && rasterBackHeader.frame == rasterFrame && !rasterViceValid && rasterBackBuf != nullptr;
+  const int backU = useBack ? (int)lroundf((rasX0 - rasterBackHeader.x0) / rasMpp) : 0;
+  const int backV = useBack ? (int)lroundf((rasterBackHeader.y0 - rasY0) / rasMpp) : 0;
+  for (int y = y0; y < y1; y += step) {
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    const float dyc = y + 0.5f - CX;
+    const int dyi = y - CX;
+    const int dy2 = dyi * dyi;
+    if (fabsf(dyc) >= 228.0f) {
+      memset(row, 0, LCD_WIDTH * 2);
+      continue;
+    }
+    const int hw = (int)sqrtf(fmaxf(0.0f, 228.0f * 228.0f - dyc * dyc));
+    const int xa = max(0, CX - hw), xb = min(LCD_WIDTH - 1, CX + hw);
+    if (xa > 0) memset(row, 0, (size_t)xa * 2);
+    if (xb + 1 < LCD_WIDTH) memset(row + xb + 1, 0, (size_t)(LCD_WIDTH - 1 - xb) * 2);
+
+    const float rx = (xa + 0.5f - CX) * inv, ry = (MAP_PY - (y + 0.5f)) * inv;
+    const float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
+    int32_t U = (int32_t)(((cx + dx - rasX0) / rasMpp) * 65536.0f);
+    int32_t V = (int32_t)(((rasY0 - (cy + dy)) / rasMpp) * 65536.0f);
+    for (int x = xa; x <= xb; x++, U += DU, V += DV) {
+      const int32_t ui = U >> 16, vi = V >> 16;
+      uint16_t color = 0x0000;
+      if ((uint32_t)ui < (uint32_t)rasW && (uint32_t)vi < (uint32_t)rasH) {
+        const uint32_t k = ((uint32_t)((vi >> 4) * rasBW + (ui >> 4)) << 8) | ((vi & 15) << 4) | (ui & 15);
+        uint8_t idx;
+        if (rasterViceValid) idx = (rasterVice[k] >> viceBaseShift) & 3;
+        else { uint8_t b = rasterBuf[k >> 1]; idx = (k & 1) ? (b >> 4) : (b & 15); }
+        color = pal[idx];
+      } else if (useBack) {
+        uint8_t bidx = 0;
+        if (rasterRead(rasterBackBuf, rasterBackHeader, ui + backU, vi + backV, bidx)) color = pal[bidx & 15];
+      }
+      if (color) {
+        const int dxi = x - CX;
+        const int d2 = dxi * dxi + dy2;
+        if (d2 > 152 * 152) {
+          int r = (int)sqrtf((float)d2);
+          uint8_t fa = (r < 236) ? beeFadeLut[r] : 0;
+          color = fa ? blend565(0x0000, color, fa) : 0x0000;
+        }
+      }
+      row[x] = color;
+    }
+  }
+}
+
 uint32_t rasMsAcc = 0;                     // v5.7 统计：底图用时
 // rasOK：MapFrame 算好的栅格合格标志（帧号对齐或 sticky 覆盖/年龄合格）。
 // 融合与样式18 回退只认 rasOK，不再只看 rasterValid，避免拿过期/错坐标系栅格作底。
@@ -356,10 +426,19 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
   if (styleIdx() == ST_MINIMAL) {
     for (int i=0;i<16;i++) RM.pal[i]=0x0000;
     RM.pal[1]=0x8410; // independent monochrome road mask; no building/park/water layer
+  } else if (isBeelineStyle()) {
+    for (int i = 0; i < 16; i++) RM.pal[i] = 0x0000;
+    RM.pal[1] = 0x6B6F;  // 主次道路银灰线稿 (#6C7684)
+    RM.pal[8] = 0x2945;  // 细微路缘抗锯齿灰
+    RM.pal[9] = 0x94D3;  // 主干道/高架亮银线稿 (#96A2B0)
   }
   RM.pix2 = styleIdx() == ST_PIXEL;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
-  if (isGlassStyle() && t3dActive && rasOK && rasterValid && rasMpp > 0.0f && mfcPrepareCtx(RM.fb, RM.cx, RM.cy, true)) {
+  if (isBeelineStyle()) {
+    beeInitFadeLut();
+    if (rasOK && rasterValid) parallelRowsSteal(rasterBeelineRows, 0, LCD_HEIGHT, 16);
+    else gfx->fillScreen(C_BLACK);
+  } else if (isGlassStyle() && t3dActive && rasOK && rasterValid && rasMpp > 0.0f && mfcPrepareCtx(RM.fb, RM.cx, RM.cy, true)) {
     // musicA.198：样式16/17 单遍融合渲染（M04 3D 建筑 + 全屏 1200m 鸟瞰底图 + 16px 羽化，一趟写完）
     t3dPrepare(cx, cy, sc, cs, sn, false);
     mfcCtx.sc = sc;

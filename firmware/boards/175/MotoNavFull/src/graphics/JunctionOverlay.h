@@ -103,6 +103,7 @@ static int tlPrimarySlot(uint32_t now) {
   return -1;
 }
 bool tlTakeoverActive() {
+  if (isBeelineStyle()) return false;
   const uint32_t now = millis();
   if (trafficLightPreviewUntil && (int32_t)(trafficLightPreviewUntil - now) > 0) return inNav && !crossReady();
   return inNav && !crossReady() && navDist > 0 && navDist <= MAP_NEAR_M && tlPrimarySlot(now) >= 0;
@@ -181,8 +182,9 @@ static void tlDrawTakeover(uint32_t now, bool preview) {
 }
 
 void drawTrafficLightLab(uint32_t now) {
-  // 路口放大图浮窗显示时自动隐藏避让
+  // 路口放大图浮窗显示时自动隐藏避让；Beeline 纯净极简档(beelineMode==0)全程保持零干扰
   if (crossReady()) return;
+  if (isBeelineStyle() && beelineMode == 0) return;
 
   const bool preview = trafficLightPreviewUntil && (int32_t)(trafficLightPreviewUntil - now) > 0;
   int activeSlots[4];
@@ -195,6 +197,23 @@ void drawTrafficLightLab(uint32_t now) {
   }
   if (!preview && activeCount == 0) return;
   tlDrawnSignature = tlSignature(now);
+
+  // musicA.242：Beeline 模式 B（轻增强）使用右侧极简黑白微胶囊读秒（不压路线/不抢戏）
+  if (isBeelineStyle() && beelineMode == 1) {
+    const int priSlot = tlPrimarySlot(now);
+    const int slot = preview ? 1 : (priSlot >= 0 ? priSlot : activeSlots[0]);
+    const int st = preview ? 1 : trafficLightLab.phases[slot].status;
+    const unsigned sec = preview ? 18 : trafficLightLab.phases[slot].seconds(now);
+    const uint16_t dotCol = tlPhaseColor(st);
+    const int bx = 376, by = 198, bw = 66, bh = 58;
+    tlFillRoundRectAlpha(bx, by, bw, bh, 20, 0x0841, 224);
+    gfx->drawRoundRect(bx, by, bw, bh, 20, 0x4228);
+    aaDisc(bx + bw / 2, by + 16, 6.0f, dotCol);
+    String ns = sec > 0 ? String(sec) : String("--");
+    printCentered(ns, bx + bw / 2, by + 30, 3, C_WHITE);
+    needFlush = true;
+    return;
+  }
   // musicA.217：临近路口接管顶部大徽；远离/无转向距离时保留原毛玻璃胶囊
   if (preview ? inNav : tlTakeoverActive()) {
     tlDrawTakeover(now, preview);

@@ -30,8 +30,10 @@ void sendPendingAck() {
     // musicA.29：建筑图层能力随认证广播一起发，不再依赖 App 发 #GB? 的单次往返。
     // （App 只在连上后试 3 次 #GB?，三次都错过就整会话降级成 legacy 底图 = 圆屏上看不到建筑。）
     txChar->setValue((uint8_t *)"CAP,BLD,1", 9); txChar->notify();
-    txChar->setValue((uint8_t *)"CAP,WF,1", 8); txChar->notify();    // musicA.238 12 表盘工坊双向同步
+    txChar->setValue((uint8_t *)"CAP,WF,1", 8); txChar->notify();    // musicA.238/242 13 表盘工坊双向同步
+    txChar->setValue((uint8_t *)"CAP,BEE,1", 9); txChar->notify();   // musicA.242 Beeline 极简两档导航 + 实时路网待机
     wfNotifyPhone();
+    pendingBeeAck = "BEE," + String((int)beelineMode);
     pendingHidStatus = String("HID,") + (hidMusicMode ? 1 : 0) + "," + (hidMediaReady() ? 1 : 0);
     appleMedia.resend();
     pendingLyricsStatus = String("ML,") + (musicLyrics ? 1 : 0);
@@ -95,6 +97,10 @@ void sendPendingAck() {
   if (pendingWfAck.length()) {
     txChar->setValue((uint8_t *)pendingWfAck.c_str(), pendingWfAck.length());
     txChar->notify(); pendingWfAck = "";
+  }
+  if (pendingBeeAck.length()) {
+    txChar->setValue((uint8_t *)pendingBeeAck.c_str(), pendingBeeAck.length());
+    txChar->notify(); pendingBeeAck = "";
   }
   if (pendingCoverSpinAck.length()) {                       // v7.12.10 音乐封面旋转开关回执
     txChar->setValue((uint8_t *)pendingCoverSpinAck.c_str(), pendingCoverSpinAck.length());

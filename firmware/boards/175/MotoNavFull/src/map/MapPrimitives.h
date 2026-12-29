@@ -27,7 +27,7 @@ bool mapModeActive() {
   if (p3dModeOn() && posAt != 0) return true;           // musicA.168：原生 3D 底图独立于瓦片开关，开着就画
   if (isMapfcStyle() && posAt != 0) return true;        // musicA.187：样式18 S3-Gate M04 独立于旧瓦片开关，杜绝退回无小地图简易导航
   if (!mapOn || posAt == 0) return false;
-  if (styleIdx() == ST_DRAGON) return true;
+  if (styleIdx() == ST_DRAGON || isBeelineStyle()) return true;
   if (rasterValid && rasterFrame == posFrame) return true;
   if (mapValid && mapFrame == posFrame) return true;
   float sc = viewScale > 0.05f ? viewScale : 0.55f;
@@ -74,6 +74,27 @@ void mapTouchZoomAbort() {
 }
 
 void mapTouchZoomTap(int rawX0, int rawY0, unsigned long now) {
+  // musicA.242：Beeline 极简线稿导航下双击中央即可一键切换「纯净极简 ↔ 路名/读秒轻增强」
+  if (page == 0 && inNav && isBeelineStyle() && mapModeActive() &&
+      !sliding && !dragging && !nbSliding && !powerMenuOn && !callOn && !pairOn && !fxOn) {
+    float sx = (float)rawX0 - CX, sy = (float)rawY0 - CX;
+    touchVectorToCanvas(sx, sy);
+    if (sx * sx + sy * sy <= 155.0f * 155.0f) {
+      static unsigned long beeLastTap = 0;
+      if (beeLastTap && (now - beeLastTap) <= 420UL) {
+        beelineMode ^= 1;
+        Preferences pr;
+        if (pr.begin("motonav", false)) { pr.putUChar("bee_mode", beelineMode); pr.end(); }
+        beelineToastUntil = now + 1800UL;
+        pendingBeeAck = "BEE," + String((int)beelineMode);
+        beeLastTap = 0;
+        navDirty = true;
+      } else {
+        beeLastTap = now;
+      }
+      return;
+    }
+  }
   if (!mapTouchZoomEligible(rawX0, rawY0)) return;
   if (mapZoomLastTapAt && (now - mapZoomLastTapAt) <= 400UL) {
     mapZoomManual = false;

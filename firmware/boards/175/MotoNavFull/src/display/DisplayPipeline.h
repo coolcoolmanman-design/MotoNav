@@ -338,12 +338,49 @@ static bool fastPushCircleBands(const uint16_t *src, int y0, int y1) {
   return true;
 }
 
-// 局部刷屏对外入口：旋转状态下退回整屏（画布内容仍然是对的，只是慢一些）
+// 局部刷屏对外入口：musicA.242 严格等核心0空闲再占总线，杜绝与异步推屏竞态；旋转状态下退回整屏
 void flushSync();                                  // 定义在本文件后面
+void flushWait();
 void flushRect(int x, int y, int w, int h) {
   bandPrevOk = false;                              // musicA.143：屏幕内容不再等于上一块缓冲
   if (!fbBuf[1] || !flushReq || !flushDone) { gfx->flush(); return; }   // 管线未装好：同步推
-  if (!fastPushRect(x, y, w, h)) flushSync();
+  flushWait();
+  bool ok = fastPushRect(x, y, w, h);
+  xSemaphoreGive(flushDone);
+  if (!ok) flushSync();
+}
+
+// musicA.242：圆形 3 带局部 DMA 推送（Nike 巨型地球仪跳过四角 22% 空像素，30+fps 丝滑无撕裂）
+void flushDiscBands(int cx, int cy, int r) {
+  bandPrevOk = false;
+  if (!fbBuf[1] || !flushReq || !flushDone) { gfx->flush(); return; }
+  if (rotFree || screenRot != 0) { flushSync(); return; }
+  const uint16_t *src = gfx->getFramebuffer();
+  if (!src) return;
+  flushWait();
+  const int y0 = max(0, cy - r), y1 = min(LCD_HEIGHT, cy + r);
+  const int bands = 3;
+  const int bh = (y1 - y0 + bands - 1) / bands;
+  bool ok = true;
+  for (int b = 0; b < bands && ok; b++) {
+    int ya = y0 + b * bh;
+    int yb = min(y1, ya + bh);
+    if (ya >= yb) break;
+    int maxHw = 0;
+    for (int y = ya; y < yb; y++) {
+      int dy = y - cy;
+      int d2 = r * r - dy * dy;
+      if (d2 > 0) {
+        int hw = (int)ceilf(sqrtf((float)d2)) + 2;
+        if (hw > maxHw) maxHw = hw;
+      }
+    }
+    int xa = max(0, cx - maxHw) & ~1;
+    int xb = min(LCD_WIDTH, (cx + maxHw + 1) & ~1);
+    if (xb > xa) ok = fastPushRectSrc(src, xa, ya, xb - xa, yb - ya);
+  }
+  xSemaphoreGive(flushDone);
+  if (!ok) flushSync();
 }
 
 void flushTask(void *arg) {

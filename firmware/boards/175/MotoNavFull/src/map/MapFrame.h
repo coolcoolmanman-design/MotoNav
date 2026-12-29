@@ -6,6 +6,129 @@ uint32_t profAcc[PROF_N];
 uint32_t profT = 0;
 static inline void profMark(int i) { uint32_t n = micros(); profAcc[i] += n - profT; profT = n; crumb((uint32_t)i); }   // musicA.143：同时记重启面包屑
 
+// musicA.242：Beeline 极简黑白线稿导航两档切换（0 纯净极简 / 1 路名读秒轻增强）与专属 HUD
+void beelineHandleCmd(const String &m) {
+  int v = m.substring(5).toInt();
+  uint8_t nm = (v != 0) ? 1 : 0;
+  if (nm != beelineMode) {
+    beelineMode = nm;
+    Preferences pr;
+    if (pr.begin("motonav", false)) { pr.putUChar("bee_mode", beelineMode); pr.end(); }
+  }
+  beelineToastUntil = millis() + 1800UL;
+  pendingBeeAck = "BEE," + String((int)beelineMode);
+  navDirty = true;
+}
+
+static void drawBeelineChevron(int cx, int cy) {
+  // 纯白 Beeline 锐利三角车标 + 深黑细描边（高对比不喧宾夺主）
+  gfx->fillTriangle(cx, cy - 18, cx - 15, cy + 14, cx, cy + 7, 0x0000);
+  gfx->fillTriangle(cx, cy - 18, cx + 15, cy + 14, cx, cy + 7, 0x0000);
+  gfx->fillTriangle(cx, cy - 15, cx - 12, cy + 11, cx, cy + 5, C_WHITE);
+  gfx->fillTriangle(cx, cy - 15, cx + 12, cy + 11, cx, cy + 5, 0xDEFB);
+}
+
+void drawBeelineHud() {
+  unsigned long now = millis();
+  // 1. 底部柔和纯黑羽化托底（y=308..466），确保巨幅转向与距离在密集路网上 100% 锐利可读
+  uint16_t *fb = gfx->getFramebuffer();
+  if (fb) {
+    for (int y = 308; y < LCD_HEIGHT; y++) {
+      float t = (float)(y - 308) / (float)(LCD_HEIGHT - 308);
+      int a = (int)(242.0f * t * t);
+      if (a <= 3) continue;
+      uint32_t k = 256 - a;
+      uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+      for (int x = 0; x < LCD_WIDTH; x++) {
+        uint16_t c = row[x];
+        if (!c) continue;
+        row[x] = (uint16_t)(((((c >> 11) & 31) * k >> 8) << 11) |
+                            ((((c >> 5) & 63) * k >> 8) << 5) |
+                            (((c & 31) * k) >> 8));
+      }
+    }
+  }
+
+  // 2. 极细外圈纯白进度弧（r=228, 3px）：转弯倒计时优先，否则显示行程进度；超速微红提示
+  const bool over = hasCam && camLimit > 0 && speedKmh > camLimit;
+  const float tp = ringActive ? -1.0f : tripFrac();
+  if (over) {
+    wfSdfArc(CX, CX, 229.0f, 3.6f, 0.0f, 359.5f, 0xF800, 0xFA23);
+  } else if (ringActive) {
+    wfSdfArc(CX, CX, 228.5f, 3.0f, -90.0f, 269.5f, 0x18E3, 0x18E3);
+    float span = constrain(ringShown, 0.02f, 1.0f) * 359.0f;
+    uint16_t ac = (navDist <= STAGE_NEAR_M) ? 0xFDA0 : C_WHITE;
+    wfSdfArc(CX, CX, 228.5f, 3.4f, -90.0f, -90.0f + span, ac, ac);
+  } else if (tp >= 0.0f) {
+    wfSdfArc(CX, CX, 228.5f, 2.8f, -90.0f, 269.5f, 0x18E3, 0x18E3);
+    float span = constrain(tp, 0.02f, 1.0f) * 359.0f;
+    wfSdfArc(CX, CX, 228.5f, 3.0f, -90.0f, -90.0f + span, 0xAD55, C_WHITE);
+  }
+
+  // 3. 模式 B（轻增强）：顶部极淡暗灰路名胶囊 + 临近路口极简车道
+  if (beelineMode == 1) {
+    if (imgs[0].show && imgs[0].showW > 0) {
+      int pw = min(244, (int)imgs[0].showW + 28);
+      int ph = max(30, (int)imgs[0].showH + 10);
+      wfFillGlassRect(CX - pw / 2, 22, pw, ph, ph / 2, 0x0841, 214, 0x39E7);
+      drawTextImgC(0, 22 + (ph - (int)imgs[0].showH) / 2, 0xF0, C_WHITE);
+    }
+    if (laneN > 0 && ringActive) {
+      drawLanesAt(CX, 64, 176, 26);
+    }
+  }
+
+  // 4. 底部悬浮巨幅黑白转向 + 距离（纯净极简核心视觉）
+  const bool enhanced = (beelineMode == 1);
+  if (cruiseOn) {
+    int sp = speedKmh >= 0 ? speedKmh : 0;
+    char sb[16]; snprintf(sb, sizeof(sb), "%d", sp);
+    wfScaledTextC(GA_X, sb, CX, 354, 0.88f, 0.88f, C_WHITE, true);
+    wfTextC(WF_F12, "CRUISE  km/h", CX, 404, 0x9CF3);
+  } else {
+    const bool isS = (navDir == "S");
+    const bool far = !isS && navDist > STAGE_FAR_M;
+    const bool veryNear = !isS && navDist <= STAGE_NEAR_M;
+    const uint16_t col = veryNear ? (uint16_t)0xFDA0 : C_WHITE;
+    const int baseY = enhanced ? 350 : 368;
+    String dirSym = (isS || far) ? String("S") : navDir;
+    iconHalo = true;
+    drawBigIconAt(dirSym, col, baseY + 18, 0.92f, CX - 66, baseY - 12, baseY + 42, 68);
+    iconHalo = false;
+
+    String dt = distText(navDist);
+    // 格式化 "120m" → "120 m", "1.4km" → "1.4 km" 呈现极致排版呼吸感
+    String num = dt, unit = "";
+    if (dt.endsWith("km"))     { num = dt.substring(0, dt.length() - 2); unit = "km"; }
+    else if (dt.endsWith("m")) { num = dt.substring(0, dt.length() - 1); unit = "m"; }
+    if (num.length() <= 4) {
+      wfScaledTextC(GA_X, num.c_str(), CX + 22, baseY + 14, 0.68f, 0.68f, col, true);
+      wfTextC(WF_F18, unit, CX + 22 + (int)num.length() * 17 + 16, baseY + 24, 0x9CF3);
+    } else {
+      wfTextC(WF_F24, dt, CX + 36, baseY + 16, col, true);
+    }
+
+    // 模式 B（轻增强）底部极简次级信息：车速 · 剩余里程（白字微灰，绝不抢主视线）
+    if (enhanced) {
+      char foot[32];
+      int sp = speedKmh >= 0 ? speedKmh : 0;
+      if (tripOn && tripRemainM > 0) {
+        String rem = tripRemainM >= 100000 ? (String(tripRemainM / 1000) + "km") : distText(tripRemainM);
+        snprintf(foot, sizeof(foot), "%d km/h  *  %s", sp, rem.c_str());
+      } else {
+        snprintf(foot, sizeof(foot), "%d km/h", sp);
+      }
+      wfTextC(WF_F12, String(foot), CX, 412, 0x9CF3);
+    }
+  }
+
+  // 5. 双击切换档位时的 1.8s 极简反馈胶囊
+  if (beelineToastUntil && (long)(beelineToastUntil - now) > 0) {
+    wfFillGlassRect(CX - 94, 108, 188, 34, 17, 0x0841, 236, C_WHITE);
+    wfTextC(WF_F12, beelineMode ? "MODE B: ENHANCED" : "MODE A: PURE MINIMAL", CX, 125, C_WHITE);
+  }
+}
+
 void drawMapFrame() {
   crumb(200); crumbFrames++; crumbHeap();                // musicA.143：重启面包屑
   unsigned long t = millis();
@@ -47,21 +170,22 @@ void drawMapFrame() {
   // 车驶出瓦片后由 rasterRows3D 把边界色向外延伸并渐隐，而不是整块地图消失（.149 实机「瓦片一会儿就没了」）。
   const bool dnGlass = isGlassStyle();
   const bool prism3d = isPrismStyle();
-  const bool sticky3d = dnGlass || prism3d;
-  // musicA.151/226：样式16/19 不再要求瓦片帧号 == 定位帧号，只要在 6h sticky 窗内就一直铺。
+  const bool beeline = isBeelineStyle();
+  const bool sticky3d = dnGlass || prism3d || beeline;
+  // musicA.151/226/242：样式16/19/20 只要在 6h sticky 窗内就一直铺。
   bool rasFrameOK = !dragon && rasterValid && (sticky3d || rasterFrame == posFrame);
   bool rasStickyOK = !dragon && rasterValid && !rasFrameOK &&
                      (sticky3d ? (millis() - rasterAt < 21600000UL) : rasterCoversView(cx, cy, scGuess));
   bool rasOK = rasFrameOK || rasStickyOK;
-  // musicA.151/226：样式16/19 不透矢量底图
-  bool useRaster = rasOK && (sticky3d || !vecOK || rasterAt >= vectorAt);   // v2.5 两种都有时用最新收到的
+  // musicA.151/226：样式16/19 不透矢量底图；样式20 Beeline 允许栅格优先、无栅格时走矢量细路网
+  bool useRaster = rasOK && ((dnGlass || prism3d) || !vecOK || rasterAt >= vectorAt);   // v2.5 两种都有时用最新收到的
   {                                                     // musicA.134 3D 鸟瞰：带网格/特效的风格仍是平面，不开透视
     const int st3 = styleIdx();
     // style 15/19 自动开；也接受 "#3D,1"（其它可用透视的风格）
     // musicA.147c：样式16「昼夜通透」必须是透视视角（参考图/视频都是斜俯视，楼块有厚度），不能再走 90° 正俯视
     const bool want3d = t3dOn || themeIdx == ST_VECTOR_3D_BIRDSEYE || isGlassStyle() || prism3d;
-    t3dActive = want3d && st3 != ST_DRAGON && st3 != ST_MINIMAL && st3 != ST_BLUEPRINT &&
-                st3 != ST_RADAR && st3 != ST_COMPASS && st3 != ST_PIXEL;
+    t3dActive = want3d && st3 != ST_DRAGON && st3 != ST_MINIMAL && st3 != ST_BEELINE &&
+                st3 != ST_BLUEPRINT && st3 != ST_RADAR && st3 != ST_COMPASS && st3 != ST_PIXEL;
     if (t3dActive) t3dSyncBg();
   }
   const bool p3dOn = p3dModeOn();                       // musicA.168：原生 3D 底图开着 → 瓦片不参与绘制（与瓦片开关独立）
@@ -164,7 +288,7 @@ void drawMapFrame() {
   // 必须先整屏填底色，否则圆外四角残留上一帧。
   if (!t3dActive || (!useRaster && !p3dOn && !mfcOn) || (mfcOn && isGlassStyle() && !rasOK))
     gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
-  if (useRaster || p3dOn || mfcOn) drawRasterMap(cx, cy, sc, cs, sn, rasOK);   // v2.5 天地图图片地图；musicA.185 mfcOn→语义帧；rasOK=栅格帧号/年龄合格
+  if (useRaster || p3dOn || mfcOn || beeline) drawRasterMap(cx, cy, sc, cs, sn, rasOK);   // v2.5 图片地图；musicA.185 mfcOn；musicA.242 Beeline 纯黑银灰线稿
   if ((prism3d || (dnGlass && !mfcHas)) && t3dActive) {
     bld3dTurning = fabsf(dh) > 6.0f;
     bld3dDraw(cx, cy, sc, cs, sn);   // musicA.227/230/231：双核分带矢量 3D 建筑棱柱（远→近画家算法，高速 ~4-6ms）
@@ -173,7 +297,7 @@ void drawMapFrame() {
   // 地图块里的要素（文件里已按：水面、绿地、细路 → 粗路 排好序）
   float lx = cx - mapOx, ly = cy - mapOy;
   const float roadW[6] = {0, 15, 12, 10, 7, 5};
-  for (int i = 0; i < ((dragon || useRaster || p3dOn || mfcOn) ? 0 : mapFeatN); i++) {   // musicA.163：P3D 底图自带路网与楼块，跳过矢量要素；musicA.185 语义帧同理
+  for (int i = 0; i < ((dragon || useRaster || p3dOn || mfcOn) ? 0 : mapFeatN); i++) {   // musicA.163/185：P3D/语义帧跳过矢量要素
     const int16_t *bx = featBox + 4 * i;
     if (bx[2] < lx - viewR || bx[0] > lx + viewR || bx[3] < ly - viewR || bx[1] > ly + viewR) continue;
     int np = featNp[i];
@@ -187,11 +311,12 @@ void drawMapFrame() {
     t3dArray(tmpX, tmpY, np);                           // musicA.134 3D 鸟瞰（矢量地图）
     uint8_t cls = featCls[i];
     if (cls & 0x80) {
-      mapFillPoly(tmpX, tmpY, np, (cls & 0x7F) == 11 ? C_WATER : C_PARK);
+      if (!beeline) mapFillPoly(tmpX, tmpY, np, (cls & 0x7F) == 11 ? C_WATER : C_PARK);
     } else {
       int c = cls & 0x7F;
       if (c < 1 || c > 5) c = 5;
-      mapPolyline(tmpX, tmpY, np, fmaxf(2.0f, roadW[c] * wk), C_ROADM, false);
+      if (beeline) mapPolyline(tmpX, tmpY, np, fmaxf(1.8f, roadW[c] * 0.36f * wk), c <= 2 ? 0x8430 : 0x528A, false);
+      else mapPolyline(tmpX, tmpY, np, fmaxf(2.0f, roadW[c] * wk), C_ROADM, false);
     }
   }
   {                                                     // v6.1 风格特效（画在路线下面）
@@ -251,59 +376,56 @@ void drawMapFrame() {
           }
         }
       }
+    } else if (beeline) {
+      // musicA.242：Beeline 粗纯白高亮主路线（宽 11px，微暗描边防与背景路粘连）
+      drawRouteRange(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, 15.0f, 11.0f, 0x18E3, C_WHITE);
     } else {
       drawRouteRange(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w0, w1, C_ROUTE2, C_ROUTE);
     }
-    if (!dragon && styleIdx()!=ST_MINIMAL && styleIdx()!=ST_GTA6 && curveOn && routeCurv) drawRouteCurved(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w1);
-    if (!dragon && styleIdx()!=ST_MINIMAL && styleIdx()!=ST_GTA6) drawTraffic(cx, cy, sc, cs, sn, viewR, w0, w1, split);
+    if (!dragon && !beeline && styleIdx()!=ST_MINIMAL && styleIdx()!=ST_GTA6 && curveOn && routeCurv) drawRouteCurved(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w1);
+    if (!dragon && !beeline && styleIdx()!=ST_MINIMAL && styleIdx()!=ST_GTA6) drawTraffic(cx, cy, sc, cs, sn, viewR, w0, w1, split);
   }
   profMark(2);
   obsN = 0;                                             // v3.8 占位框从头登记
-  if (dragon) {
+  if (dragon || beeline) {
     bool hudCam = hasCam; hasCam = false; // This style hides the camera badge.
     addHudObstacles(); hasCam = hudCam;
   } else addHudObstacles();
-  if (!dragon && !cleanOn && !cruiseOn) drawMapLights(cx, cy, sc, cs, sn);   // v3.2 路线上的红绿灯（v4.9 清爽模式不画；v7.6 巡航不画）
-  // musicA.208：全样式（含样式16 昼夜通透 / 样式17 GTA通透）均开启地图电子眼与海外 OSM 交通图标
-  if (!dragon) drawMapCams(cx, cy, sc, cs, sn);
-  if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记（v7.6 巡航没有目的地）
-  if (!atmoDrawMarker(CX, MAP_CAR_Y)) {   // musicA.214 节日车标优先（同级尺寸）
+  if (!dragon && !beeline && !cleanOn && !cruiseOn) drawMapLights(cx, cy, sc, cs, sn);   // v3.2 路线上的红绿灯
+  // musicA.208：全样式（Beeline 极简除外）均开启地图电子眼与海外 OSM 交通图标
+  if (!dragon && !beeline) drawMapCams(cx, cy, sc, cs, sn);
+  if (!cruiseOn) drawDestBlip(cx, cy, sc, cs, sn);      // v2.9 目的地标记
+  if (beeline) {
+    drawBeelineChevron(CX, MAP_CAR_Y);
+  } else if (!atmoDrawMarker(CX, MAP_CAR_Y)) {   // musicA.214 节日车标优先（同级尺寸）
     if (isGlassStyle()) dnGlassPlayer(CX, MAP_CAR_Y);
     else drawPlayer(CX, MAP_CAR_Y);
   }
   profMark(3);
   {
     int st = styleIdx();                                // v6.1 纸地图、蓝图、掌机像素不压暗边缘
-    // musicA.150/226：样式16/19 也不压暗——参考图/视频地图一直画到表圈，没有这一圈固定的暗环
-    if (st != 0 && st != ST_MINIMAL && st != ST_DRAGON && st != ST_PAPER && st != ST_BLUEPRINT && st != ST_PIXEL && !isGlassStyle() && !prism3d) drawVignette(178, 211, 150);   // v2.9 雷达边缘渐暗
+    // musicA.150/226/242：样式16/19/20 不叠默认暗环（Beeline 自带像素级径向淡出）
+    if (st != 0 && st != ST_MINIMAL && st != ST_BEELINE && st != ST_DRAGON && st != ST_PAPER && st != ST_BLUEPRINT && st != ST_PIXEL && !isGlassStyle() && !prism3d) drawVignette(178, 211, 150);
   }
   profMark(4);
   if (styleIdx() == ST_COMPASS) drawCompassRose(viewHdg);   // v6.1 罗盘刻度
   else if (prism3d) drawPrismCompass(viewHdg);              // musicA.226：样式19 左侧圆指南针
-  else if (!dragon && !dnGlass) drawNorth(viewHdg);                   // v2.9 北向标记（样式16 改画左下指南针徽，见 HUD）
-  // musicA.208：全样式（含样式16/17）均绘制电子眼/OSM 类型图标（清爽模式除外）
-  if (!dragon && !cleanOn) drawCamIcons(cx, cy, sc, cs, sn);       // v3.8 电子眼图标（v4.9 清爽模式不画）
+  else if (!dragon && !dnGlass && !beeline) drawNorth(viewHdg);
+  if (!dragon && !beeline && !cleanOn) drawCamIcons(cx, cy, sc, cs, sn);
   profMark(5);
-  atmoDrawMapLayer();                                 // musicA.214 氛围层：地图之上、HUD 之下
+  if (!beeline) atmoDrawMapLayer();                                 // Beeline 纯净黑白不叠彩色氛围粒子
   profMark(11);
   unsigned long tMapDone = millis();                   // v2.6 统计：画地图用时
   mapMsAcc += tMapDone - t;
 
   // 边框和信息
-  // v4.9 清爽模式：测速牌、超速红圈、底部行程信息（到达时间/里程/红绿灯数）都不显示
   bool saveCam = hasCam, saveTrip = tripOn;
   if (cleanOn || dragon) { hasCam = false; tripOn = false; }
   bool over = hasCam && camLimit > 0 && speedKmh > camLimit;
-  // musicA.147b：样式16「昼夜通透」的 HUD 全部由 drawDayNightGlassHud() 画，
-  // 旧的外圈行程环 / 车速 / 车道 / 底部大箭头 / 电量必须整体屏蔽，否则两套叠在一起
-  // （这是 .145/.146 实机「元素重叠」的根因）。红线外的告警信息 drawNavHints 仍保留。
-  // musicA.234：骑行第 ③ 页（骑行小地图）由 drawCycMapCapsule() 独占顶部转向栏与底部骑行胶囊，
-  // 屏蔽旧摩托导航顶部车速牌、车道、底部转向牌、电量和通透底遮罩，彻底消除遮挡与遗漏
   const bool cycMapMode = cycActive() && cycPage == 2;
-  if (!dnGlass && !cycMapMode) {
+  if (!dnGlass && !cycMapMode && !beeline) {
     {                                                   // v5.9 外圈一次画完
       bool isNear = navDist <= STAGE_NEAR_M;
-      // v7.4 平时外圈是行程环；出现转弯倒计时就换成倒计时环（盖掉行程环）
       float tp = ringActive ? -1 : tripFrac();
       drawRingLayer(navDir != "S" && tp < 0, ringActive ? ringShown : 0, isNear ? 14 : 10, isNear ? C_ORANGE : C_YELLOW, over, tp);
     }
@@ -316,10 +438,11 @@ void drawMapFrame() {
     profMark(9);
   }
   hasCam = saveCam; tripOn = saveTrip;
-  drawNavHints(300);                                    // v5.0 重新规划中 / 更快路线 / GPS 信号弱
-  if (!dnGlass && !cycMapMode) drawBattery(CX - 16, 18, true);           // v6.8 电量（车速上方）；v7.2 带黑底
-  if (dnGlass && !cycMapMode) { dnGlassTopScrim(); dnGlassBottomScrim(); }   // musicA.147c 顶部渐变遮罩（压在路口浮窗之下）；musicA.150 加底部渐变
-  if (crossReady()) drawCrossOverlay();                   // musicA.28 路口图浮窗压在最上层
+  if (beeline && !cycMapMode) drawBeelineHud();         // musicA.242 Beeline 极简两档 HUD
+  drawNavHints(beeline ? 156 : 300);                    // v5.0 重新规划中 / 更快路线 / GPS 信号弱
+  if (!dnGlass && !cycMapMode && !beeline) drawBattery(CX - 16, 18, true);
+  if (dnGlass && !cycMapMode) { dnGlassTopScrim(); dnGlassBottomScrim(); }
+  if (crossReady()) drawCrossOverlay();
   if (prism3d && mapZoomHudUntil && (long)(millis() - mapZoomHudUntil) < 0) drawPrismZoomPill();
   drawCycMapCapsule();                                    // musicA.234 骑行小地图顶部转向栏 + 底部数据胶囊
   profMark(10);

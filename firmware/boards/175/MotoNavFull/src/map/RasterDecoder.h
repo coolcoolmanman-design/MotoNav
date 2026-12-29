@@ -513,6 +513,45 @@ static bool cvrJpegDecode(const uint8_t *jpg, uint32_t jpgLen, uint16_t *dst,
   return ok;
 }
 
+// musicA.242：PROGMEM/Flash 内置底图专用解码（优先 openFLASH，失败回退 openRAM 并输出精确错误码）
+static bool cvrJpegDecodeFlash(const uint8_t *jpg, uint32_t jpgLen, uint16_t *dst,
+                               int maxW, int maxH, int &outW, int &outH) {
+  if (!jpg || jpgLen < 16 || !dst) return false;
+  if (!cvrJpeg) {
+    void *mem = ps_malloc(sizeof(JPEGDEC));
+    if (!mem) mem = malloc(sizeof(JPEGDEC));
+    if (!mem) return false;
+    cvrJpeg = new (mem) JPEGDEC();
+  }
+  bool opened = (cvrJpeg->openFLASH(jpg, (int)jpgLen, cvrJpegCb) == 1);
+  if (!opened) opened = (cvrJpeg->openRAM((uint8_t *)jpg, (int)jpgLen, cvrJpegCb) == 1);
+  if (!opened) {
+    Serial.printf("[WF-JPG] open fail err=%d len=%u\n", cvrJpeg->getLastError(), (unsigned)jpgLen);
+    return false;
+  }
+  int jw = cvrJpeg->getWidth(), jh = cvrJpeg->getHeight();
+  if (jw <= 0 || jh <= 0 || jw > maxW || jh > maxH) {
+    Serial.printf("[WF-JPG] bad dim %dx%d\n", jw, jh);
+    cvrJpeg->close();
+    return false;
+  }
+  cvrJpegDst = dst;
+  cvrJpegStride = jw;
+  cvrJpegMaxW = jw;
+  cvrJpegMaxH = jh;
+  cvrJpeg->setPixelType(RGB565_LITTLE_ENDIAN);
+  bool ok = (cvrJpeg->decode(0, 0, 0) == 1);
+  int err = cvrJpeg->getLastError();
+  cvrJpeg->close();
+  cvrJpegDst = nullptr;
+  if (!ok) {
+    Serial.printf("[WF-JPG] decode fail err=%d len=%u dim=%dx%d\n", err, (unsigned)jpgLen, jw, jh);
+    return false;
+  }
+  outW = jw; outH = jh;
+  return true;
+}
+
 // 仅旧 App CVR v1 (128²) 兜底上采样；新版 v2 (240²) 直采 coverImg 跳过此步并省 408KB PSRAM
 static void coverBuildHi() {
   coverHiReady = false;
