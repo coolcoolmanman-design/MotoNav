@@ -575,26 +575,22 @@ struct WatchfaceDialPreview: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(Circle())
-        .contentShape(Circle())
-        .onTapGesture { loc in
-            guard let handler = onTapSlot else { return }
-            let scale = 466.0 / max(size, 1)
-            let x = loc.x * scale
-            let y = loc.y * scale
-            for slot in meta.slots {
-                if slot.isCircle {
-                    let r = slot.w * 0.5 + 14
-                    if hypot(x - slot.cx, y - slot.cy) <= r {
-                        handler(slot.id); return
-                    }
-                } else {
-                    if abs(x - slot.cx) <= slot.w * 0.5 + 10 && abs(y - slot.cy) <= slot.h * 0.5 + 10 {
-                        handler(slot.id); return
+        .overlay {
+            if let handler = onTapSlot {
+                let s = size / 466.0
+                ZStack {
+                    ForEach(meta.slots) { slot in
+                        Color.clear
+                            .frame(width: (slot.w + 22) * s, height: (slot.h + 22) * s)
+                            .contentShape(Rectangle())
+                            .onTapGesture { handler(slot.id) }
+                            .position(x: slot.cx * s, y: slot.cy * s)
                     }
                 }
             }
         }
+        .clipShape(Circle())
+        .contentShape(Circle())
     }
 
     @ViewBuilder
