@@ -1,10 +1,10 @@
 #pragma once
-// musicA.237：全面重构封面背景（4 种分明视觉，100% 覆盖全部 4 套风格 + 沉浸歌词页）：
-//   0 = 纯净深黑（OLED 极夜深黑 + 唱片后极克制主色晕染）
-//   1 = 氛围流光（默认推荐：保留封面高饱和主辅双色径向星云流光，对齐参考视频质感）
-//   2 = 封面柔焦（32×32 双线性柔焦放大封面 + 柔和边缘暗角，保留清晰专辑轮廓感）
-//   3 = 复古双色（高对比主辅双色对角线渐变 + 影院径向聚光暗角）
-// 仅在换封面或切换档位时重算一次 466² PSRAM 缓存，每帧只做一次 memcpy。
+// musicA.242：高辨识度 4 档音乐封面背景（100% 覆盖 4 套风格 + 歌词浮层 + 骑行音乐页）：
+//   0 = 纯净深黑（纯 OLED #000000 极简黑底，零干扰极致对比）
+//   1 = 氛围流光（饱满 Apple Music 风格双色星云流光，外溢黑胶外圈依然绚丽可见）
+//   2 = 封面柔焦（全画幅 1.06× 32×32 双线性柔焦高清专辑底图，保留清晰色彩构图与轻暗角）
+//   3 = 复古双色（高对比主辅双色对角线海报渐变 + 复古胶片细纹理，四档肉眼立辨）
+// 仅在换封面或切档位时重算一次 466² PSRAM 缓存，每帧只做一次 memcpy。
 
 #define MBG_MODE_MAX 3
 #define MBG_GRID_MAX 32
@@ -18,7 +18,6 @@ static int mbgSrcW = 0, mbgSrcH = 0, mbgSrcSlot = -1;
 
 static inline bool mbgPickSrc() {
   mbgSrcSlot = -1;
-  // 优先用 240² 高清主封面，其次封面流 slot 1
   if (coverValid && coverImg && coverW > 0 && coverH > 0) {
     mbgSrcPixels = coverImg; mbgSrcW = coverW; mbgSrcH = coverH; return true;
   }
@@ -44,8 +43,9 @@ static inline void mbgSplit565(uint16_t c, int &r, int &g, int &b) {
 
 static uint16_t mbgCellMean(int gx, int gy, int gn) {
   float u = ((float)gx + 0.5f) / gn, v = ((float)gy + 0.5f) / gn;
-  u = 0.5f + (u - 0.5f) / 1.42f;
-  v = 0.5f + (v - 0.5f) / 1.42f;
+  // 1.06× 全画幅柔和铺满（避免旧版 1.42× 过度裁切只剩中心暗块）
+  u = 0.5f + (u - 0.5f) / 1.06f;
+  v = 0.5f + (v - 0.5f) / 1.06f;
   int x0 = (int)(u * mbgSrcW), y0 = (int)(v * mbgSrcH);
   const int rad = max(1, mbgSrcW / (gn * 2));
   long rs = 0, gs = 0, bs = 0; int n = 0;
@@ -61,10 +61,10 @@ static uint16_t mbgCellMean(int gx, int gy, int gn) {
       n++;
     }
   }
-  if (!n) return 0x0841;
-  int r = (int)(rs / n) * 62 / 100;
-  int g = (int)(gs / n) * 62 / 100;
-  int b = (int)(bs / n) * 62 / 100;
+  if (!n) return 0x1082;
+  int r = (int)(rs / n) * 82 / 100;
+  int g = (int)(gs / n) * 82 / 100;
+  int b = (int)(bs / n) * 82 / 100;
   return mbg565(r, g, b);
 }
 
@@ -75,18 +75,42 @@ void musicBgBuild() {
 
   const bool haveSrc = mbgPickSrc();
   const uint8_t mode = musicBgMode;
-  int pR = 46, pG = 148, pB = 224;
-  int sR = 20, sG = 46, sB = 112;
+  int pR = 54, pG = 166, pB = 244;
+  int sR = 236, sG = 92, sB = 148;
   if (haveSrc) {
     mbgSplit565(coverPrimary, pR, pG, pB);
     mbgSplit565(coverSecondary, sR, sG, sB);
+    // 确保主色与辅色有充足视觉亮度和饱和度（OLED 外圈立辨）
+    int pMx = max(pR, max(pG, pB));
+    if (pMx > 0 && pMx < 168) {
+      int k = 185 * 256 / pMx;
+      pR = min(245, (pR * k) >> 8); pG = min(245, (pG * k) >> 8); pB = min(248, (pB * k) >> 8);
+    }
+    int sMx = max(sR, max(sG, sB));
+    if (sMx > 0 && sMx < 152) {
+      int k = 172 * 256 / sMx;
+      sR = min(242, (sR * k) >> 8); sG = min(242, (sG * k) >> 8); sB = min(246, (sB * k) >> 8);
+    }
+    // 若辅色与主色色差偏小，合成和谐暖/冷撞色，保证氛围流光与复古双色层次鲜明
+    if (abs(pR - sR) + abs(pG - sG) + abs(pB - sB) < 120) {
+      int tR = min(240, max(40, 250 - pR));
+      int tG = min(230, max(40, (pG + pB) / 2));
+      int tB = min(245, max(48, (pR + 255 - pB) / 2));
+      sR = tR; sG = tG; sB = tB;
+    }
   }
-  Serial.printf("[MBG] build mode=%d have=%d src=%dx%d style=%d pri=(%d,%d,%d)\n",
-                (int)mode, (int)haveSrc, mbgSrcW, mbgSrcH, (int)musicStyle, pR, pG, pB);
+  Serial.printf("[MBG] build mode=%d have=%d src=%dx%d pri=(%d,%d,%d) sec=(%d,%d,%d)\n",
+                (int)mode, (int)haveSrc, mbgSrcW, mbgSrcH, pR, pG, pB, sR, sG, sB);
 
   const int R2 = 233 * 233;
 
-  // 模式 2：封面柔焦（有真封面时用 32×32 双线性柔焦 + 边缘暗角）
+  // 模式 0：纯净深黑（真 OLED #000000 极简暗场，与其余 3 档形成鲜明对比）
+  if (mode == 0) {
+    memset(musicBgBuf, 0, (size_t)LCD_WIDTH * LCD_HEIGHT * 2);
+    return;
+  }
+
+  // 模式 2：封面柔焦（有封面时全画幅 32×32 双线性柔焦 + 底部轻暗保护文字；无封面时柔和散景光斑）
   if (mode == 2 && haveSrc && mbgGrid) {
     const int gn = 32;
     for (int gy = 0; gy < gn; gy++)
@@ -101,7 +125,7 @@ void musicBgBuild() {
       float wy = fy - gy0;
       if (gy0 < 0) { gy0 = 0; wy = 0; }
       if (gy1 >= gn) { gy1 = gn - 1; wy = 0; }
-      int botFade = (y > 260) ? (255 - (y - 260) * 62 / 206) : 255;
+      int botFade = (y > 286) ? (255 - (y - 286) * 84 / 180) : 255;
       uint16_t *row = musicBgBuf + (size_t)y * LCD_WIDTH;
       for (int x = 0; x < LCD_WIDTH; x++) {
         int dx = x - CX;
@@ -120,8 +144,8 @@ void musicBgBuild() {
         int rr = (int)((1 - wy) * ((1 - wx) * ar + wx * br) + wy * ((1 - wx) * dr + wx * er) + 0.5f);
         int rg = (int)((1 - wy) * ((1 - wx) * ag + wx * bg) + wy * ((1 - wx) * dg + wx * eg) + 0.5f);
         int rb = (int)((1 - wy) * ((1 - wx) * ab + wx * bb) + wy * ((1 - wx) * db + wx * eb) + 0.5f);
-        int keep = (255 - (int)((long)r2 * 104 / R2)) * botFade / 255;
-        if (keep < 24) keep = 24;
+        int keep = (255 - (int)((long)r2 * 56 / R2)) * botFade / 255;
+        if (keep < 76) keep = 76;
         rr = (rr * keep + 127) / 255;
         rg = (rg * keep + 127) / 255;
         rb = (rb * keep + 127) / 255;
@@ -132,54 +156,56 @@ void musicBgBuild() {
     return;
   }
 
-  // 模式 0（纯净深黑）/ 模式 1（氛围流光）/ 模式 3（复古双色）——纯整数高速光晕合成
+  // 模式 1（氛围流光）/ 模式 2 无封散景兜底 / 模式 3（复古双色）——鲜明高辨识度 OLED 光影
   for (int y = 0; y < LCD_HEIGHT; y++) {
     int dy = y - CX;
     int dy2 = dy * dy;
-    int dyP = y - 168;
-    int dyP2 = dyP * dyP;
-    int dyS = y - 306;
-    int dyS2 = dyS * dyS;
+    int dy1 = y - 108;  int dy12 = dy1 * dy1;
+    int dy2c = y - 340; int dy22 = dy2c * dy2c;
     uint16_t *row = musicBgBuf + (size_t)y * LCD_WIDTH;
     for (int x = 0; x < LCD_WIDTH; x++) {
       int dx = x - CX;
       int r2 = dx * dx + dy2;
       if (r2 > R2) { row[x] = 0; continue; }
       int r, g, b;
-      if (mode == 0) {
-        // 纯净深黑：OLED 极夜底 + 唱片正后方极克制 ~16% 主色微光
-        int dP2 = dx * dx + dyP2;
-        int w = (dP2 < 40000) ? (40000 - dP2) * 44 / 40000 : 0;
-        r = 5 + ((pR * w) >> 8);
-        g = 7 + ((pG * w) >> 8);
-        b = 11 + ((pB * w) >> 8);
-      } else if (mode == 3) {
-        // 复古双色：左上主色 ↔ 右下辅色高对比对角双色 + 柔影暗角
-        int u = ((dx + dy) * 128) / 466 + 128;
+      if (mode == 3) {
+        // 复古双色：对角高饱和主/辅双色斜切海报 + 胶片微颗粒 + 柔和边缘暗角
+        int u = ((dx + dy) * 200) / 466 + 128;
         if (u < 0) u = 0; else if (u > 255) u = 255;
-        int iu = 255 - u;
-        int rr = (pR * iu + sR * u) >> 8;
-        int gg = (pG * iu + sG * u) >> 8;
-        int bb = (pB * iu + sB * u) >> 8;
-        // 提拉对比 + 边缘暗角
-        int vig = 215 - (int)((long)r2 * 138 / R2);
-        if (vig < 42) vig = 42;
-        r = 8 + ((rr * vig) >> 8);
-        g = 8 + ((gg * vig) >> 8);
-        b = 14 + ((bb * vig) >> 8);
+        // S 曲线拉开双色边界，斜切视觉冲击极强
+        int uS = (u * u * (768 - 2 * u)) >> 16;
+        int iu = 255 - uS;
+        int rr = (pR * iu + sR * uS) >> 8;
+        int gg = (pG * iu + sG * uS) >> 8;
+        int bb = (pB * iu + sB * uS) >> 8;
+        int grain = (((x * 3 + y * 5) & 7) - 3) * 2;
+        int vig = 212 - (int)((long)r2 * 72 / R2);
+        if (vig < 118) vig = 118;
+        r = ((rr * vig) >> 8) + grain;
+        g = ((gg * vig) >> 8) + grain;
+        b = ((bb * vig) >> 8) + grain;
+      } else if (mode == 2) {
+        // 封面柔焦无封面时：柔和三光斑散景
+        int dA = (x - 148) * (x - 148) + (y - 140) * (y - 140);
+        int dB = (x - 324) * (x - 324) + (y - 310) * (y - 310);
+        int wA = dA < 32400 ? (32400 - dA) * 165 / 32400 : 0;
+        int wB = dB < 32400 ? (32400 - dB) * 145 / 32400 : 0;
+        r = 14 + ((pR * wA + sR * wB) >> 8);
+        g = 18 + ((pG * wA + sG * wB) >> 8);
+        b = 26 + ((pB * wA + sB * wB) >> 8);
       } else {
-        // 模式 1（默认推荐）：氛围流光 — 丰满饱满的主辅双源径向光晕（对齐参考视频星云蓝氛围）
-        int dP2 = dx * dx + dyP2;
-        int wP = (dP2 < 78400) ? (78400 - dP2) * 192 / 78400 : 0;
-        wP = (wP * wP) >> 8;                   // 顺滑平方衰减，光心柔和不生硬
-        int dxS = x - (CX + 46);
-        int dS2 = dxS * dxS + dyS2;
-        int wS = (dS2 < 68000) ? (68000 - dS2) * 118 / 68000 : 0;
-        int vig = 255 - (int)((long)r2 * 115 / R2);
-        if (vig < 72) vig = 72;
-        r = 6 + ((((pR * wP + sR * wS) >> 8) * vig) >> 8);
-        g = 8 + ((((pG * wP + sG * wS) >> 8) * vig) >> 8);
-        b = 14 + ((((pB * wP + sB * wS) >> 8) * vig) >> 8);
+        // 模式 1（默认推荐）：氛围流光 — 丰满明亮的主辅双星云，外溢黑胶唱片外沿依然绚丽通透
+        int dx1 = x - 168;
+        int d1 = dx1 * dx1 + dy12;
+        int wP = (d1 < 102400) ? (102400 - d1) * 204 / 102400 : 0;
+        int dx2 = x - 316;
+        int d2 = dx2 * dx2 + dy22;
+        int wS = (d2 < 90000) ? (90000 - d2) * 172 / 90000 : 0;
+        int vig = 248 - (int)((long)r2 * 64 / R2);
+        if (vig < 142) vig = 142;
+        r = 10 + ((((pR * wP + sR * wS) >> 8) * vig) >> 8);
+        g = 12 + ((((pG * wP + sG * wS) >> 8) * vig) >> 8);
+        b = 20 + ((((pB * wP + sB * wS) >> 8) * vig) >> 8);
       }
       row[x] = mbg565(r, g, b);
     }

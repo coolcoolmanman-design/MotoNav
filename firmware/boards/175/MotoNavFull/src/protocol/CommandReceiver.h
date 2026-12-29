@@ -509,24 +509,25 @@ void handleText(const String &m) {
     pendingCoverSpinAck = "RC," + String(saved ? (en ? 1 : 0) : -1);
     return;
   }
-  // ui.6 音乐封面风格化背景：#MBG,<0 关闭|1 放大虚化|2 色块马赛克|3 双色海报>
-  // 存 NVS "mbg"，回执 MBG,<mode>；换档位重建背景并重画音乐页。旧固件忽略未知命令。
+  // musicA.242：4 档封面背景（0 纯净深黑 / 1 氛围流光 / 2 封面柔焦 / 3 复古双色）
+  // 无论是否与旧值相同或 NVS 写入状态，始终立即生效并强制重建重绘（同步更新骑行音乐页）
   if (m.startsWith("#MBG,")) {
     int mode = constrain(m.substring(5).toInt(), 0, MBG_MODE_MAX);
     bool saved = true;
-    if ((uint8_t)mode != musicBgMode) {
-      Preferences pr;
-      saved = pr.begin("motonav", false);
-      if (saved) { saved = pr.putUChar("mbg", (uint8_t)mode) == 1; pr.end(); }
-      if (saved) {
-        musicBgMode = (uint8_t)mode;
-        musicBgDirty = true;
-        musicChromeReady = false;
-        musicDirty = true;
-        Serial.printf("[MBG] mode=%d\n", mode);
-      }
+    Preferences pr;
+    if (pr.begin("motonav", false)) {
+      saved = (pr.putUChar("mbg", (uint8_t)mode) == 1);
+      pr.end();
+    } else {
+      saved = false;
     }
-    pendingVehAck = "MBG," + String(saved ? (int)musicBgMode : -1);
+    musicBgMode = (uint8_t)mode;
+    musicBgDirty = true;
+    musicChromeReady = false;
+    musicDirty = true;
+    if (cycActive() && cycPage == 3) cycDirty = true;
+    Serial.printf("[MBG] mode=%d saved=%d\n", mode, (int)saved);
+    pendingVehAck = "MBG," + String((int)musicBgMode);
     return;
   }
   // musicA.237：4 套旗舰音乐风格：#MS,<0..3>（0 经典黑胶 / 1 悬浮唱片 / 2 封面流 / 3 沉浸歌词；兼容旧 0..7 迁移）

@@ -171,7 +171,8 @@ static void drawMusicTextAlphaLeft(int slot, int x0, int y0, int maxW, uint16_t 
 }
 
 // 通用高清旋转圆封（240² 原生 coverImg / 兼容旧 v1 coverHi；定点最近邻 30+fps；支持黑胶轴心）
-static void drawSpinningCoverDisc(int cx, int cy, int R, float angleRad, uint16_t rimCol, bool spindle) {
+// musicA.242：收紧采样比例 + 严格钳位 ui/vi + 局刷跳过外描边，彻底消除旋转边缘闪烁
+static void drawSpinningCoverDisc(int cx, int cy, int R, float angleRad, uint16_t rimCol, bool spindle, bool drawRim = true) {
   musicEnsureChords();
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
@@ -179,12 +180,13 @@ static void drawSpinningCoverDisc(int cx, int cy, int R, float angleRad, uint16_
   const uint16_t *src = (coverHiReady && coverHi && coverW < 180) ? coverHi : coverImg;
   const int sw = (coverHiReady && coverHi && coverW < 180) ? COVER_HI : coverW;
   const int sh = (coverHiReady && coverHi && coverW < 180) ? COVER_HI : coverH;
-  const int R2 = R * R, Rrim2 = (R + 1) * (R + 1);
+  const int R2 = R * R, Rrim2 = drawRim ? ((R + 1) * (R + 1)) : R2;
   const int ca = (int)lroundf(cosf(angleRad) * 65536.0f);
   const int sa = (int)lroundf(sinf(angleRad) * 65536.0f);
-  const int scale = hasCov ? ((sw << 16) / (2 * R)) : 0;
+  const int scale = hasCov ? ((((sw > 2 ? sw - 2 : sw) << 16)) / (2 * R)) : 0;
   const int cx0 = sw << 15, cy0 = sh << 15;
-  const int y0 = cy - R - 1, y1 = cy + R + 1;
+  const int pad = drawRim ? 1 : 0;
+  const int y0 = cy - R - pad, y1 = cy + R + pad;
   for (int y = y0; y <= y1; y++) {
     if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
     int h = chordHalf[y];
@@ -202,7 +204,7 @@ static void drawSpinningCoverDisc(int cx, int cy, int R, float angleRad, uint16_
       int d2 = dx * dx + dy * dy;
       if (d2 > Rrim2) continue;
       if (d2 > R2) {
-        row[x] = blend565(row[x], rimCol, 150);
+        row[x] = blend565(row[x], rimCol, 165);
         continue;
       }
       if (hasCov) {
@@ -210,8 +212,9 @@ static void drawSpinningCoverDisc(int cx, int cy, int R, float angleRad, uint16_
         int u = ((dxS >> 8) * (ca >> 8) + (dyS >> 8) * (sa >> 8)) + cx0;
         int v = (-(dxS >> 8) * (sa >> 8) + (dyS >> 8) * (ca >> 8)) + cy0;
         int ui = u >> 16, vi = v >> 16;
-        if ((unsigned)ui < (unsigned)sw && (unsigned)vi < (unsigned)sh)
-          row[x] = src[(size_t)vi * sw + ui];
+        if (ui < 0) ui = 0; else if (ui >= sw) ui = sw - 1;
+        if (vi < 0) vi = 0; else if (vi >= sh) vi = sh - 1;
+        row[x] = src[(size_t)vi * sw + ui];
       } else {
         // 无封面时的深海质感唱片中心标
         int grad = 24 + (R - dy) * 18 / (2 * R + 1);
@@ -535,7 +538,7 @@ static void drawMusicStyle0Vinyl() {
 }
 
 static void drawMusicStyle0PartialSpin() {
-  drawSpinningCoverDisc(CX, M0_VINYL_CY, M0_COVER_R, coverAngle, 0xCE79, true);
+  drawSpinningCoverDisc(CX, M0_VINYL_CY, M0_COVER_R, coverAngle, 0xCE79, true, false);
   flushRect(M0_DISC_X, M0_DISC_Y, M0_DISC_W, M0_DISC_H);
 }
 
@@ -660,7 +663,7 @@ static void drawMusicStyle1Floating() {
 }
 
 static void drawMusicStyle1PartialSpin() {
-  drawSpinningCoverDisc(CX, M1_DISC_CY, M1_DISC_R, coverAngle, MS_WHITE, false);
+  drawSpinningCoverDisc(CX, M1_DISC_CY, M1_DISC_R, coverAngle, MS_WHITE, false, false);
   flushRect(M1_DISC_X, M1_DISC_Y, M1_DISC_W, M1_DISC_H);
 }
 
@@ -815,7 +818,7 @@ static void drawMusicStyle3Lyrics() {
 }
 
 static void drawMusicStyle3PartialSpin() {
-  drawSpinningCoverDisc(M3_MINI_CX, M3_MINI_CY, M3_MINI_CR, coverAngle, 0xCE79, true);
+  drawSpinningCoverDisc(M3_MINI_CX, M3_MINI_CY, M3_MINI_CR, coverAngle, 0xCE79, true, false);
   flushRect(M3_MINI_CX - M3_MINI_CR - 2, M3_MINI_CY - M3_MINI_CR - 2, 36, 36);
 }
 

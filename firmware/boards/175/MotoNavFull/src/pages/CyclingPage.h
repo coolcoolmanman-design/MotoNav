@@ -532,33 +532,9 @@ void drawCycMusicPage() {
   const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 28000UL);
   const float spd = speedKmh >= 0 ? (float)speedKmh : (cyc.avgKmh10 / 10.0f);
 
-  // 1. 深邃封面微光背景（高对比，烈日骑行读数不糊）
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  if (fb) {
-    int pR = ((coverPrimary >> 11) & 31) * 255 / 31;
-    int pG = ((coverPrimary >> 5) & 63) * 255 / 63;
-    int pB = (coverPrimary & 31) * 255 / 31;
-    const int R2 = 233 * 233;
-    for (int y = 0; y < LCD_HEIGHT; y++) {
-      int dy = y - CX, dy2 = dy * dy;
-      int dyP = y - CYC_M_VCY, dyP2 = dyP * dyP;
-      uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-      for (int x = 0; x < LCD_WIDTH; x++) {
-        int dx = x - CX;
-        if (dx * dx + dy2 > R2) { row[x] = 0; continue; }
-        int dxP = x - CYC_M_VCX;
-        int d2 = dxP * dxP + dyP2;
-        int w = (d2 < 62000) ? (62000 - d2) * 58 / 62000 : 0;
-        int r = 5 + ((pR * w) >> 8);
-        int g = 7 + ((pG * w) >> 8);
-        int b = 12 + ((pB * w) >> 8);
-        row[x] = msRgb(r, g, b);
-      }
-    }
-  } else {
-    gfx->fillScreen(C_BLACK);
-  }
+  // 1. 复用 4 档封面背景 + 轻暗化确保烈日骑行高可读（同步响应 App 封面背景切换）
+  drawMusicAmbient();
+  drawMusicDarkScrim(86);
 
   // 2. 外圈 5 区间心率实时彩弧（余光时刻掌握心率区间）
   cycDrawHrArc(hrOk, spd);
@@ -764,7 +740,7 @@ void cycTick() {
         coverAngle += (float)dt * (2.0f * (float)PI / 9500.0f);
         if (coverAngle > 2.0f * (float)PI) coverAngle -= 2.0f * (float)PI;
         coverSpinAt = now;
-        drawSpinningCoverDisc(CYC_M_VCX, CYC_M_VCY, CYC_M_CR, coverAngle, 0xCE79, true);
+        drawSpinningCoverDisc(CYC_M_VCX, CYC_M_VCY, CYC_M_CR, coverAngle, 0xCE79, true, false);
         flushRect(CYC_M_VCX - CYC_M_CR - 2, CYC_M_VCY - CYC_M_CR - 2, 74, 74);
       }
     } else {
