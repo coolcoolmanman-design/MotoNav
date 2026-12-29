@@ -12,6 +12,7 @@ void handleBitmap(const uint8_t *d, int n) {
     im.showW = 0; im.showH = 0; im.recvId = -1;
     navDirty = true;
     if (slot == 3 || slot == 4) wxDirty = true;
+    if (slot == 11) { faceDirty = true; }
     if (slot == 5 || slot == 6 || (slot >= 12 && slot <= 14)) musicDirty = true;
     return;
   }
@@ -36,6 +37,7 @@ void handleBitmap(const uint8_t *d, int n) {
     im.recvId = -1;
     navDirty = true;
     if (slot == 3 || slot == 4) wxDirty = true;
+    if (slot == 11) { faceDirty = true; }
     if (slot == 5 || slot == 6 || (slot >= 12 && slot <= 14)) musicDirty = true;                // 音乐文字图片收齐后刷新
   }
 }

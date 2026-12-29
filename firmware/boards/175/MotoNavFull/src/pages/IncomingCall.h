@@ -89,7 +89,7 @@ void touchPoll() {
     // ui.15 电源菜单展开时：不做拖动换页，只记坐标留给松手时点选
     if (powerMenuOn || callOn || pairOn || touchEat || fxOn) dragAbort();
     else dragMove(touchX1 - touchX0, touchY1 - touchY0, now);
-  } else if (touchDown && now - touchLastSeen > 80) {
+  } else if (touchDown && now - touchLastSeen > (wfUiActive() ? 30UL : 80UL)) {
     touchDown = false;
     touchHoldAt = 0;
     if (powerMenuOn) {

@@ -95,6 +95,7 @@ void wfAbortUi();
 bool wfNeedsFastLoop();
 void wfHandleCmd(const String &m);
 void wfHandleTodayCmd(const String &m);
+void wfHandleCalCmd(const String &m);
 void wfSyncVehFromLegacy(uint8_t v);
 String wfFormatSyncMsg(uint8_t faceIdx);
 void wfNotifyPhone();
