@@ -702,7 +702,7 @@ struct DeviceBackgroundCard: View {
                 }.pickerStyle(.segmented)
                 Text("辉光类风格始终深色；「像素夜景/白天」同构图手动选；「申花体育场」为白天草坪看台像素场景（与申花中央动画叠用）。地图夜间配色仍由「圆屏显示」控制。")
                     .font(.caption2).foregroundColor(AppTheme.sub)
-                Text("仅待机首页生效（中央=动画、非全屏表盘）；音乐页 / 导航页 / 全屏表盘自绘底色，不会显示动态背景。")
+                Text("方案 A：自定义壁纸与动态背景在「① 动效与壁纸」表盘全屏生效（可一键切「纯壁纸无遮挡」与文字暗角保护）；其他 11 款表盘保持纯黑 OLED 质感。")
                     .font(.caption2).foregroundColor(AppTheme.sub)
                 Text(bg.hasImage
                      ? "已上传自定义壁纸：动态背景暂停但保留已选风格，点「恢复默认」自动恢复。"

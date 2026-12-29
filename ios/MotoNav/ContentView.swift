@@ -331,9 +331,9 @@ struct ContentView: View {
                     deviceSettingsLink("显示", "sun.max") {
                         secondaryPage(title: "圆屏显示") { displayCard }
                     }
-                    deviceSettingsLink("六槽表盘", "circle.grid.cross") {
+                    deviceSettingsLink("表盘工坊", "circle.grid.cross") {
                         secondaryPage(title: "圆屏设置") {
-                            RoundSettingsPrefillPage(initialTab: 1) { tab in
+                            RoundSettingsPrefillPage(initialTab: 0) { tab in
                                 settingsCardBody(tab: tab)
                             }
                         }
@@ -412,17 +412,20 @@ struct ContentView: View {
         CardView {
             Text("圆屏设置").foregroundColor(AppTheme.text).bold()
             Picker("圆屏设置分页", selection: tab) {
-                Text("壁纸").tag(0)
-                Text("六槽").tag(1)
+                Text("表盘").tag(0)
+                Text("壁纸·开机").tag(1)
                 Text("音乐").tag(2)
                 Text("方向").tag(3)
             }
             .pickerStyle(.segmented)
             .padding(.top, 4)
             if tab.wrappedValue == 0 {
-                roundSettingsWallpaperTab
+                WatchfaceStudioView(onJumpWallpaper: { tab.wrappedValue = 1 })
             } else if tab.wrappedValue == 1 {
-                roundSettingsSixSlotTab
+                roundSettingsWallpaperTab(onSwitchToStageFace: {
+                    WatchfaceStore.shared.activeFace = 0
+                    tab.wrappedValue = 0
+                })
             } else if tab.wrappedValue == 2 {
                 roundSettingsMusicTab
             } else {
@@ -2044,8 +2047,8 @@ struct ContentView: View {
         CardView {
             Text("圆屏设置").foregroundColor(AppTheme.text).bold()
             Picker("圆屏设置分页", selection: $roundSettingsTab) {
-                Text("壁纸").tag(0)
-                Text("六槽").tag(1)
+                Text("表盘").tag(0)
+                Text("壁纸·开机").tag(1)
                 Text("音乐").tag(2)
                 Text("方向").tag(3)
             }
@@ -2053,9 +2056,12 @@ struct ContentView: View {
             .padding(.top, 4)
 
             if roundSettingsTab == 0 {
-                roundSettingsWallpaperTab
+                WatchfaceStudioView(onJumpWallpaper: { roundSettingsTab = 1 })
             } else if roundSettingsTab == 1 {
-                roundSettingsSixSlotTab
+                roundSettingsWallpaperTab(onSwitchToStageFace: {
+                    WatchfaceStore.shared.activeFace = 0
+                    roundSettingsTab = 0
+                })
             } else if roundSettingsTab == 2 {
                 roundSettingsMusicTab
             } else {
@@ -2064,8 +2070,28 @@ struct ContentView: View {
         }
     }
 
-    /// Tab1：开机动画、待机壁纸、动态背景
-    @ViewBuilder private var roundSettingsWallpaperTab: some View {
+    /// Tab1：开机动画、待机壁纸、动态背景（方案 A：联动表盘 ① 动效与壁纸）
+    @ViewBuilder private func roundSettingsWallpaperTab(onSwitchToStageFace: @escaping () -> Void) -> some View {
+        if WatchfaceStore.shared.activeFace != 0 {
+            Button(action: onSwitchToStageFace) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles.rectangle.stack")
+                        .foregroundColor(AppTheme.accent)
+                    Text("壁纸与动态背景在「① 动效与壁纸」表盘生效 · 点此切换预览")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(AppTheme.text)
+                        .multilineTextAlignment(.leading)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(AppTheme.accent)
+                }
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.accentSoft))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 2)
+        }
         Text("开机动画").foregroundColor(AppTheme.text).padding(.top, 2)
         Picker("开机动画", selection: $settings.bootBrand) {
             ForEach(Settings.bootBrands.indices, id: \.self) { i in Text(Settings.bootBrands[i]).tag(i) }

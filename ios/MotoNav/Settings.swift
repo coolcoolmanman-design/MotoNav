@@ -864,6 +864,8 @@ final class Settings: ObservableObject {
         syncFaceCfg()
         syncSlotModes()                                 // musicA.37 六槽改造
         syncDynBg()                                     // musicA.37 预设动态背景
+        WatchfaceStore.shared.pushActiveFace()          // 0.16.2.252 12 款暗色表盘工坊
+        WatchfaceStore.shared.pushTodayStats()          // 0.16.2.252 今日骑行三环/指南针/日出日落
         syncVehicle()
         CenterSpriteBridge.shared.syncCombo()        // musicA.55：组合索引（固件内置，2 字节）
         syncCoverSpin()
@@ -909,6 +911,7 @@ final class Settings: ObservableObject {
         dayNightTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             self?.applyDayNight()
             self?.syncAtmosphere()   // 0.16.2.225 跨零点节日切换
+            WatchfaceStore.shared.pushTodayStats()
             // 导航中静默刷新天气（600s 缓存节流在 Weather 内），驱动天气氛围
             if NaviBridge.shared.navigating || NaviBridge.shared.cruising || WebMotorSession.shared.running {
                 Weather.shared.requestSilent()

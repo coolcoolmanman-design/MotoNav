@@ -68,6 +68,7 @@ struct MotoNavApp: App {
             if p.first == "RC", p.count >= 2, let on = Int(p[1]) { Settings.shared.coverSpinReply(on); return }
             if p.first == "MS", p.count >= 2, let id = Int(p[1]) { Settings.shared.musicStyleReply(id); return }  // musicA.38
             if p.first == "MBG", p.count >= 2, let m = Int(p[1]) { Settings.shared.musicBgReply(m); return }      // ui.6 封面风格化背景
+            if p.first == "WF", p.count >= 14 { WatchfaceStore.shared.handleFirmwareReply(p); return }            // 0.16.2.252 12表盘双向同步
             if p.count >= 3, p[0] == "T", p[1] == "M" { MusicBridge.shared.handle(p[2]); return }
             if p.count >= 3, p[0] == "T", p[1] == "CYC" { CyclingSession.shared.handleRoundTouch(p[2]); return }
             if p.first == "T", p.count >= 2 {
