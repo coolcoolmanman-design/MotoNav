@@ -866,6 +866,7 @@ final class Settings: ObservableObject {
         syncDynBg()                                     // musicA.37 预设动态背景
         WatchfaceStore.shared.pushActiveFace()          // 0.16.2.252 12 款暗色表盘工坊
         WatchfaceStore.shared.pushTodayStats()          // 0.16.2.252 今日骑行三环/指南针/日出日落
+        WatchfaceStore.shared.pushCalendar(promptIfNeeded: false, force: true)  // 0.16.2.252 系统日历日程同步
         syncVehicle()
         CenterSpriteBridge.shared.syncCombo()        // musicA.55：组合索引（固件内置，2 字节）
         syncCoverSpin()

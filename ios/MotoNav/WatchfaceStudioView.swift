@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import CoreLocation
+import EventKit
 
 // MARK: - 12 款纯黑 AMOLED 表盘工坊状态与双向 BLE 同步（iOS v0.16.2.252 / 固件 musicA.238）
 
@@ -77,6 +78,7 @@ final class WatchfaceStore: ObservableObject {
         WatchfaceCompOption(id: 9,  name: "实时心率",   short: "BPM",  sampleVal: "74",   sampleSub: "Z1",    color: Color(red: 1.00, green: 0.23, blue: 0.42), frac: 0.44),
         WatchfaceCompOption(id: 10, name: "圆屏电量",   short: "BAT",  sampleVal: "86",   sampleSub: "%",     color: Color(red: 0.29, green: 0.87, blue: 0.50), frac: 0.86),
         WatchfaceCompOption(id: 11, name: "压弯/倾角",  short: "LEAN", sampleVal: "28°",  sampleSub: "0.6G",  color: Color(red: 0.75, green: 0.52, blue: 0.99), frac: 0.58),
+        WatchfaceCompOption(id: 13, name: "今日日程",   short: "CAL",  sampleVal: "14:30",sampleSub: "日程",  color: Color(red: 1.00, green: 0.31, blue: 0.27), frac: 0.52),
         WatchfaceCompOption(id: 12, name: "隐藏留空",   short: "OFF",  sampleVal: "—",    sampleSub: "空",    color: Color.gray, frac: 0.0)
     ]
 
@@ -87,7 +89,8 @@ final class WatchfaceStore: ObservableObject {
         (3, "宽幅电子指南针",   "方位与海拔", Color(red: 0.98, green: 0.75, blue: 0.14)),
         (4, "迷你动画 · 塞尔达", "林克大师摩托", Color(red: 0.13, green: 0.83, blue: 0.93)),
         (5, "迷你动画 · GTA VI", "霓虹追逐",   Color(red: 0.96, green: 0.45, blue: 0.71)),
-        (6, "迷你动画 · 申花",   "蓝血主场",   Color(red: 0.23, green: 0.51, blue: 0.96))
+        (6, "迷你动画 · 申花",   "蓝血主场",   Color(red: 0.23, green: 0.51, blue: 0.96)),
+        (7, "今日系统日程",     "自动同步日历", Color(red: 1.00, green: 0.31, blue: 0.27))
     ]
 
     static let heroOptions: [(id: Int, name: String)] = [
@@ -245,7 +248,7 @@ final class WatchfaceStore: ObservableObject {
         switch face {
         case 0:  return WatchfaceFaceConfig(pal: 1, variant: 0, slots: [0, 8, 7, 12, 12, 12, 12, 12])
         case 1:  return WatchfaceFaceConfig(pal: 0, variant: 0, slots: [10, 4, 0, 0, 6, 7, 8, 12])
-        case 2:  return WatchfaceFaceConfig(pal: 1, variant: 0, slots: [3, 0, 10, 2, 0, 6, 8, 7])
+        case 2:  return WatchfaceFaceConfig(pal: 1, variant: 0, slots: [3, 0, 10, 2, 13, 6, 8, 7])
         case 3:  return WatchfaceFaceConfig(pal: 0, variant: 1, slots: [0, 10, 7, 9, 8, 12, 12, 12])
         case 4:  return WatchfaceFaceConfig(pal: 3, variant: 0, slots: [6, 10, 12, 12, 12, 12, 12, 12])
         case 5:  return WatchfaceFaceConfig(pal: 0, variant: 0, slots: [0, 6, 7, 8, 12, 12, 12, 12])
@@ -285,6 +288,12 @@ final class WatchfaceStore: ObservableObject {
     }
     @Published var configs: [WatchfaceFaceConfig] = (0..<12).map { defaultConfig(for: $0) }
     @Published var syncStatus: String = "连接圆屏后自动双向同步"
+    @Published var calendarSummary: String = "今天无日程"
+    @Published var calendarAuthorized: Bool = false
+
+    private let eventStore = EKEventStore()
+    private var lastCalPushKey: String = ""
+    private var calObserver: NSObjectProtocol?
 
     private init() {
         suppressPush = true
@@ -308,6 +317,11 @@ final class WatchfaceStore: ObservableObject {
             configs = saved
         }
         suppressPush = false
+        calObserver = NotificationCenter.default.addObserver(
+            forName: .EKEventStoreChanged, object: eventStore, queue: .main
+        ) { [weak self] _ in
+            self?.pushCalendar(promptIfNeeded: false, force: true)
+        }
     }
 
     var currentMeta: WatchfaceMeta { Self.metas[min(max(activeFace, 0), 11)] }
@@ -354,6 +368,9 @@ final class WatchfaceStore: ObservableObject {
         configs[i].slots[slotIdx] = value
         saveConfigs()
         pushActiveFace()
+        if value == 13 || (i == 1 && slotIdx == 3 && value == 7) {
+            pushCalendar(promptIfNeeded: true, force: true)
+        }
     }
 
     func resetCurrentFace() {
@@ -436,6 +453,83 @@ final class WatchfaceStore: ObservableObject {
             sr = t.0; ss = t.1
         }
         BleLink.shared.send("#TODAY,\(km10),\(mins),\(kcal),\(trips),\(hdg),\(sr),\(ss)")
+        pushCalendar(promptIfNeeded: false, force: false)
+    }
+
+    /// 读取系统日历今日日程并同步至圆屏（#CAL,<count>,<nextHHMM>,<minsLeft> + slot 11 中文位图）
+    func pushCalendar(promptIfNeeded: Bool, force: Bool = false) {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        let isAuthorized: Bool
+        if #available(iOS 17.0, *) {
+            isAuthorized = (status == .fullAccess || status == .authorized)
+        } else {
+            isAuthorized = (status == .authorized)
+        }
+        DispatchQueue.main.async { self.calendarAuthorized = isAuthorized }
+
+        if isAuthorized {
+            queryAndSendTodayCalendar(force: force)
+            return
+        }
+        guard status == .notDetermined, promptIfNeeded else { return }
+        if #available(iOS 17.0, *) {
+            eventStore.requestFullAccessToEvents { [weak self] granted, _ in
+                DispatchQueue.main.async {
+                    self?.calendarAuthorized = granted
+                    if granted { self?.queryAndSendTodayCalendar(force: true) }
+                }
+            }
+        } else {
+            eventStore.requestAccess(to: .event) { [weak self] granted, _ in
+                DispatchQueue.main.async {
+                    self?.calendarAuthorized = granted
+                    if granted { self?.queryAndSendTodayCalendar(force: true) }
+                }
+            }
+        }
+    }
+
+    private func queryAndSendTodayCalendar(force: Bool) {
+        let cal = Calendar.current
+        let now = Date()
+        let start = cal.startOfDay(for: now)
+        guard let end = cal.date(byAdding: .day, value: 1, to: start) else { return }
+        let pred = eventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
+        let all = eventStore.events(matching: pred)
+            .filter { $0.endDate > now }
+            .sorted { $0.startDate < $1.startDate }
+
+        let timed = all.filter { !$0.isAllDay }
+        let nextEvt = timed.first ?? all.first
+
+        let cmd: String
+        let banner: String
+        if let evt = nextEvt {
+            let title = (evt.title ?? "日程").trimmingCharacters(in: .whitespacesAndNewlines)
+            if evt.isAllDay {
+                cmd = "#CAL,\(all.count),ALL,0"
+                banner = title.isEmpty ? "全天日程" : "全天 \(title)"
+            } else {
+                let f = DateFormatter()
+                f.dateFormat = "HH:mm"
+                let hhmm = f.string(from: evt.startDate)
+                let minsLeft = max(0, Int(evt.startDate.timeIntervalSince(now) / 60.0))
+                cmd = "#CAL,\(all.count),\(hhmm),\(minsLeft)"
+                banner = title.isEmpty ? "\(hhmm) 日程" : "\(hhmm) \(title)"
+            }
+        } else {
+            cmd = "#CAL,0,,0"
+            banner = "今天无日程"
+        }
+
+        let key = "\(cmd)|\(banner)"
+        DispatchQueue.main.async { self.calendarSummary = banner }
+        guard force || key != lastCalPushKey else { return }
+        lastCalPushKey = key
+        guard BleLink.shared.isReady else { return }
+        BleLink.shared.send(cmd)
+        // 推送 4-bit 抗锯齿中文位图至 slot 11（Infograph 12 点弧顶 & Modular Ultra 宽槽直接渲染）
+        TextImage.send(slot: 11, banner, maxW: 184, size: 19, minSize: 13)
     }
 }
 
@@ -580,7 +674,7 @@ struct WatchfaceDialPreview: View {
                     ctx.fill(Path(roundedRect: r, cornerRadius: 4 * s), with: .color(col))
                 }
             } else if !isThumb {
-                let lb = WatchfaceStore.wideMidOptions[min(max(midVal, 0), 6)].name
+                let lb = WatchfaceStore.wideMidOptions.first(where: { $0.id == midVal })?.name ?? "趋势图"
                 drawText(&ctx, lb, at: CGPoint(x: 233 * s, y: 259 * s), size: 19 * s, weight: .bold, color: .white)
             }
             drawCompCircle(&ctx, cx: 142 * s, cy: 356 * s, r: 34 * s, compId: slots[4], mono: pri, glass: false, thumb: isThumb)
@@ -771,8 +865,7 @@ struct WatchfaceDialPreview: View {
     }
 
     private func drawCompCircle(_ ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, r: CGFloat, compId: Int, mono: Color?, glass: Bool, thumb: Bool) {
-        guard compId >= 0 && compId < 12 else { return }
-        let opt = WatchfaceStore.complications[compId]
+        guard compId != 12, let opt = WatchfaceStore.complications.first(where: { $0.id == compId }) else { return }
         let col = mono ?? opt.color
         let rect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
         ctx.fill(Path(ellipseIn: rect), with: .color(Color(white: 0.08).opacity(glass ? 0.75 : 0.95)))
@@ -788,30 +881,28 @@ struct WatchfaceDialPreview: View {
     }
 
     private func drawCornerArc(_ ctx: inout GraphicsContext, quad: Int, compId: Int, mono: Color?, s: CGFloat, thumb: Bool) {
-        guard compId >= 0 && compId < 12 else { return }
-        let opt = WatchfaceStore.complications[compId]
+        guard compId != 12, let opt = WatchfaceStore.complications.first(where: { $0.id == compId }) else { return }
         let col = mono ?? opt.color
-        let a0s: [Double] = [196, 288, 108, 16]
-        let a1s: [Double] = [252, 344, 164, 72]
-        let lxs: [CGFloat] = [84, 382, 84, 382]
-        let lys: [CGFloat] = [96, 96, 370, 370]
+        let a0s: [Double] = [210, 305, 105, 15]
+        let a1s: [Double] = [250, 345, 145, 55]
+        let lbDegs: [Double] = [196, 292, 160, 68]
         let C = CGPoint(x: 233 * s, y: 233 * s)
-        var track = Path()
-        track.addArc(center: C, radius: 214 * s, startAngle: .degrees(a0s[quad]), endAngle: .degrees(a1s[quad]), clockwise: false)
-        ctx.stroke(track, with: .color(.white.opacity(0.15)), style: StrokeStyle(lineWidth: 8 * s, lineCap: .round))
-        var fill = Path()
-        fill.addArc(center: C, radius: 214 * s, startAngle: .degrees(a0s[quad]),
-                    endAngle: .degrees(a0s[quad] + (a1s[quad] - a0s[quad]) * opt.frac), clockwise: false)
-        ctx.stroke(fill, with: .color(col), style: StrokeStyle(lineWidth: 8 * s, lineCap: .round))
+        let rArc: CGFloat = 212.5 * s
+        var bar = Path()
+        bar.addArc(center: C, radius: rArc, startAngle: .degrees(a0s[quad]), endAngle: .degrees(a1s[quad]), clockwise: false)
+        ctx.stroke(bar, with: .color(col), style: StrokeStyle(lineWidth: 20 * s, lineCap: .round))
         if !thumb {
-            drawText(&ctx, opt.short, at: CGPoint(x: lxs[quad] * s, y: (lys[quad] - 10) * s), size: 14 * s, weight: .bold, color: col)
-            drawText(&ctx, opt.sampleVal, at: CGPoint(x: lxs[quad] * s, y: (lys[quad] + 10) * s), size: 17 * s, weight: .heavy, color: .white)
+            let midRad = ((a0s[quad] + a1s[quad]) * 0.5) * .pi / 180.0
+            let lbRad = lbDegs[quad] * .pi / 180.0
+            drawText(&ctx, opt.short, at: CGPoint(x: C.x + CGFloat(cos(lbRad)) * rArc, y: C.y + CGFloat(sin(lbRad)) * rArc),
+                     size: 13 * s, weight: .bold, color: col)
+            drawText(&ctx, opt.sampleVal, at: CGPoint(x: C.x + CGFloat(cos(midRad)) * rArc, y: C.y + CGFloat(sin(midRad)) * rArc),
+                     size: 15 * s, weight: .heavy, color: .black)
         }
     }
 
     private func drawCompPill(_ ctx: inout GraphicsContext, cx: CGFloat, cy: CGFloat, w: CGFloat, h: CGFloat, compId: Int, color: Color, s: CGFloat, thumb: Bool) {
-        guard compId >= 0 && compId < 12 else { return }
-        let opt = WatchfaceStore.complications[compId]
+        guard compId != 12, let opt = WatchfaceStore.complications.first(where: { $0.id == compId }) else { return }
         let rect = CGRect(x: cx - w * 0.5, y: cy - h * 0.5, width: w, height: h)
         ctx.fill(Path(roundedRect: rect, cornerRadius: h * 0.5), with: .color(Color(white: 0.08).opacity(0.84)))
         ctx.stroke(Path(roundedRect: rect, cornerRadius: h * 0.5), with: .color(.white.opacity(0.15)), lineWidth: 1.5 * s)
@@ -1137,6 +1228,14 @@ struct WatchfaceStudioView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(AppTheme.text)
                     Spacer()
+                    Button(store.calendarAuthorized ? "日程: \(store.calendarSummary)" : "授权同步日历") {
+                        store.pushCalendar(promptIfNeeded: true, force: true)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(store.calendarAuthorized ? AppTheme.sub : AppTheme.accent)
+                    .lineLimit(1)
+                    .frame(maxWidth: 140, alignment: .trailing)
+                    .buttonStyle(.plain)
                     Button("恢复默认") {
                         store.resetCurrentFace()
                     }
