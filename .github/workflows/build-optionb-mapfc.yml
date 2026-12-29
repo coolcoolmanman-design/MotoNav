@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.238-WatchfaceStudio)
+name: Build OptionB Dual-Mode Firmware (musicA.239-WatchfaceStudio-HD)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.238)
+      - name: Compile MotoNavFull OptionB (musicA.239)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,34 +49,33 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudio-esp32s3-0x10000-musicA.238.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudio-firmware-source-musicA.238.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudioHD-esp32s3-0x10000-musicA.239.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudioHD-firmware-source-musicA.239.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA238
+          name: optionb-firmware-musicA239
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.238)
+      - name: Publish Draft Release (musicA.239)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.238"
-          TITLE="MotoNav 双模圆屏固件 musicA.238 (Draft — 12 款暗夜 OLED 表盘工坊 + 方案 A 壁纸舞台 + 长按表盘廊 + 音乐重构)"
+          TAG="fw-dualmode-musicA.239"
+          TITLE="MotoNav 双模圆屏固件 musicA.239 (Draft — 影棚超采样高清 12 表盘 + 全抗锯齿字体 + 立体光影指针)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.238 (Draft)
-          基于 `musicA.237`（完整保留 4 套音乐旗舰风格 + Hi-Fi 唱针 A + 240² 高清封面 + 骑行第 4 页音乐控 + 方案 A 车道条 + 双模 Wi-Fi 3D 推流），配套 iOS `0.16.2.252`：
-          - **Apple Watch 级 12 款纯黑 / 极夜 AMOLED 表盘工坊**：
-            1. `动效与壁纸（方案 A）`：原生承接自定义相册壁纸与 9 款动态背景，支持「纯壁纸无遮挡 / 塞尔达 40 周年 / GTA VI / 申花 / 16 组合骑手 / 自定义精灵」、顶部文字可读暗角保护与 3 枚毛玻璃活插件。
-            2. `Modular Ultra`（7 槽夜视红橙，中央宽幅槽支持心率/降水柱图/播控/指南针/迷你动画）、`Infograph 图文暗夜`（纯矢量免烘焙底图 8 槽）、`Wayfinder 寻路者`（点中心瞬切指南针）、`Hermès 爱马仕暗夜`（眨眼幸运马 ↔ 黑橙斜拼）、`Nike Globe`（3D 旋转地球 ↔ 荧光双翼）、`Solar Analog`、`GMT 百事圈/雪碧圈`、`California`、`Metropolitan`（3 档拉伸数字）、`Flux 流光/撞色巨字`、`Activity 活力三环`。
-          - **圆屏端独立长按交互 + 双向同步**：
-            - 待机页**长按 0.5 秒**进入表盘廊，左右滑动或点 `< >` 浏览全部 12 款表盘；点 **EDIT** 后直接点击任意发光虚线槽位切换 12 项活插件、配色与专属风格，保存至 NVS 并通过 `WF,...` 实时回传同步至 iOS App。
-            - 正常待机页点击 Wayfinder 中心切换罗盘/刻度；点击音乐/胎压/压弯插件快捷直达对应功能页。
-          - **12 项实时活插件 + `#TODAY` 协议**：气温高低弧、2h 降水、AQI、UVI、指南针/海拔、日出日落、今日骑行活力三环、双轮胎压、正在播放、实时心率、电量、压弯/G 值；每款表盘独立记忆自身配色、风格与槽位配置。
+          ## MotoNav 双模圆屏固件 musicA.239 (Draft · 影棚画质全面对齐预览)
+          针对 `musicA.238` 实机测试反馈（图形精度不足、点阵文字锯齿、爱马仕马与 Nike Logo 偏差、缺少光影特效）彻底重做渲染引擎：
+          - **2× 超采样（932×932 → 466×466 Lanczos）影棚底图引擎**：12 款表盘核心底图全部离屏超采样烘焙并进 PSRAM 单缓冲缓存（切盘解码一次，每帧 `memcpy < 1.5ms`）：
+            - **爱马仕幸运马**：光滑贝塞尔骏马轮廓 + 白色缰绳与金属环扣 + 蓝马蹄铁（含钉孔）+ 绿四叶草 + Georgia 衬线 `HERMÈS PARIS` + 定时眨眼；一键切暗夜炭黑 × 爱马仕橙斜拼。
+            - **Nike Globe & 双翼**：准确贝塞尔曲率橙红/霓虹绿 Nike Swoosh（带柔光辉晕）+ 深蓝渐变球面 + Wu 亚像素抗锯齿 3D 自转地球线框 + 专属超粗斜体抗锯齿数字。
+            - **Solar 日晷 / GMT 陶瓷百事圈·雪碧圈 / California 复古混排 / Metropolitan 暗墨绿拉伸字 / Wayfinder 双圈战术罗盘 / Infograph 金属刻度盘 / Modular Ultra 120 格红橙夜视圈**：全线对齐预览效果图光影质感。
+          - **全面替换 5 档 4bit 抗锯齿 TTF 字体图集**：彻底清除所有 5×7 方块点阵字，数字、标签、日期、度数 `°`、表盘廊与编辑按钮全线平滑抗锯齿。
+          - **真 SDF 抗锯齿渐变弧 + 3D 阴影立体指针**：模拟表盘全线换装 Apple Watch 风格偏移软阴影 + 银边夜光白芯立体指针 + 配重秒针 + 3D 中心轴；活力三环与四角弧升级双色渐变与 3D 重叠端点阴影。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true
