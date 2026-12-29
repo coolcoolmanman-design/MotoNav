@@ -1,24 +1,30 @@
 #pragma once
-// musicA.38 左划音乐页主题渲染（由 PageNavigation.h 在静态 helper 之后 include）。
-// 样式 ID：0 原版·冷雾银 / 1 封面轮播 / 2 柔光立体 / 3 歌词主导 / 4 极简仪表 /
-// 5 全屏转动封面（方案 B）/ 6 黑胶唱片 / 7 封面流 Cover Flow。
-// musicA.103：style5 旋帧 chrome blit；COVER_HI 对齐满圆直径；CF 节流≈28fps。
-// musicA.104：style5 稳态 ~17fps（60ms）+ 进度不进 chrome（旋帧轻量重画，禁 500ms 全量 dirty）。
-// musicA.105：style5 scrim 每旋帧重画；chrome 仅 meta/胶囊（修下半撕裂）。
-// 共用 coverImg / imgs[5,6,12] / appleMedia 进度；播控命中见 musicButtonAt()。
+// musicA.237：全面重构音乐控制界面（4 套旗舰风格 + Hi-Fi 唱针 A + 240² 高清封面
+// + 30+fps 局部刷屏旋盘 + 全风格一键 3 行滚动歌词 + 4 种全覆盖封面背景）。
+// 样式 ID：
+//   0 = 经典黑胶（Hi-Fi 唱针，默认，无「词·切换」小胶囊，底部整片区域轻点即切歌词）
+//   1 = 悬浮唱片（无黑胶框悬浮圆盘 + 单行高亮歌词 + 底部毛玻璃胶囊播控）
+//   2 = 封面流 Cover Flow（3D 透视卡堆 + 128² JPEG 队列 + 240² 中央主卡）
+//   3 = 沉浸歌词（顶部迷你旋盘 + 3 行层级滚动歌词 + 底部三键）
 
-static const uint16_t MS_ORANGE = 0xFBE4;     // #F97B20 近似
-static const uint16_t MS_NEON   = 0x5E7F;     // 柔光青
 static const uint16_t MS_WHITE  = 0xFFFF;
-static const uint16_t MS_DIM    = 0x8410;
+static const uint16_t MS_SILVER = 0xCE79;
+static const uint16_t MS_SUB    = 0x9CF3;
+static const uint16_t MS_DIM    = 0x6B6F;
+static const uint16_t MS_CYAN   = 0x36BF;
 
-static inline uint16_t musicDim565(uint16_t c, uint32_t k) {   // k: 0~32，32 = 原样
+static inline uint16_t musicDim565(uint16_t c, uint32_t k) {
   uint32_t r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
   return (uint16_t)(((r * k >> 5) << 11) | ((g * k >> 5) << 5) | (b * k >> 5));
 }
 static inline int musicAbs(int v) { return v < 0 ? -v : v; }
 
-// mediaLinked() and musicLyricsReady() are defined in PageNavigation.h before MusicThemes.h is included.
+static inline uint16_t msRgb(int r, int g, int b) {
+  if (r < 0) r = 0; else if (r > 255) r = 255;
+  if (g < 0) g = 0; else if (g > 255) g = 255;
+  if (b < 0) b = 0; else if (b > 255) b = 255;
+  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
 
 static inline double musicElapsedNow(double *outDur) {
   *outDur = 0;
@@ -26,717 +32,22 @@ static inline double musicElapsedNow(double *outDur) {
     double duration = AppleMediaData::duration(appleMedia.values[3].text.c_str());
     if (duration > 0 && appleMedia.playback.known) {
       *outDur = duration;
-      return appleMedia.playback.elapsed + appleMedia.playback.rate * (millis() - appleMedia.playbackAt) / 1000.0;
+      double el = appleMedia.playback.elapsed + appleMedia.playback.rate * (millis() - appleMedia.playbackAt) / 1000.0;
+      if (el < 0) el = 0; else if (el > duration) el = duration;
+      return el;
     }
   } else if (musicDurMs > 0) {
     *outDur = musicDurMs / 1000.0;
     double elapsed = musicElapsedMs / 1000.0;
     if (musicPlaying && musicProgAt) elapsed += (millis() - musicProgAt) / 1000.0;
+    if (elapsed < 0) elapsed = 0; else if (elapsed > *outDur) elapsed = *outDur;
     return elapsed;
   }
   return 0;
 }
 
-// tintMode：0 原色 / 1 冷青偏色（上一首占位）/ 2 暖洋红偏色（下一首占位）
-static inline uint16_t musicTint565(uint16_t c, int tintMode) {
-  if (tintMode == 0) return c;
-  uint32_t r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
-  if (tintMode == 1) {          // 冷青：压红抬青
-    r = (r * 10) / 32;
-    g = (g * 22 + 20) / 32;
-    b = (b * 18 + 40) / 32;
-  } else {                      // 暖洋红：抬红压绿
-    r = (r * 20 + 40) / 32;
-    g = (g * 12) / 32;
-    b = (b * 16 + 20) / 32;
-  }
-  if (r > 31) r = 31; if (g > 63) g = 63; if (b > 31) b = 31;
-  return (uint16_t)((r << 11) | (g << 5) | b);
-}
-
-// 圆角方封：src 可指向当前封 / 历史封；tint+cropBias 保证邻封不会与中封长得一样。
-static void drawMusicRoundedSquareSrc(const uint16_t *src, int sw, int sh,
-                                      int cx, int cy, int half, int radius,
-                                      int dimK, int tintMode, int cropBias) {
-  if (!src || sw <= 0 || sh <= 0) return;
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  // cropBias：邻封用偏裁，避免与中封同一构图
-  const int biasU = (cropBias * sw) / 8;
-  const int biasV = (cropBias * sh) / 10;
-  const int scale = (sw << 16) / (2 * half);
-  const int cx0 = (sw << 15) + (biasU << 16);
-  const int cy0 = (sh << 15) + (biasV << 16);
-  const int r2 = radius * radius;
-  for (int y = cy - half; y < cy + half; y++) {
-    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    int dy = y - cy;
-    for (int x = cx - half; x < cx + half; x++) {
-      if (x < CX - h || x >= CX + h) continue;
-      int dx = x - cx;
-      int ax = musicAbs(dx) - (half - radius);
-      int ay = musicAbs(dy) - (half - radius);
-      if (ax > 0 && ay > 0 && ax * ax + ay * ay > r2) continue;
-      int ui = ((dx * scale) >> 16) + (cx0 >> 16);
-      int vi = ((dy * scale) >> 16) + (cy0 >> 16);
-      // 越界回绕，邻封图案更碎、更不像中封
-      if (ui < 0) ui = (-ui) % sw; else if (ui >= sw) ui = ui % sw;
-      if (vi < 0) vi = (-vi) % sh; else if (vi >= sh) vi = vi % sh;
-      uint16_t c = src[(size_t)vi * sw + ui];
-      c = musicTint565(c, tintMode);
-      if (dimK < 32) c = musicDim565(c, (uint32_t)dimK);
-      fb[(size_t)y * LCD_WIDTH + x] = c;
-    }
-  }
-}
-
-static void drawMusicRoundedSquare(int cx, int cy, int half, int radius, int dimK, float /*angleRad*/) {
-  if (!coverValid || !coverImg) return;
-  const uint16_t *src = (coverHiReady && coverHi) ? coverHi : coverImg;
-  const int sw = (coverHiReady && coverHi) ? COVER_HI : coverW;
-  const int sh = (coverHiReady && coverHi) ? COVER_HI : coverH;
-  drawMusicRoundedSquareSrc(src, sw, sh, cx, cy, half, radius, dimK, 0, 0);
-}
-
-// 无真图时的几何占位方封（左右各用不同底色/斜纹，绝不是同一张图）。
-static void drawMusicPlaceholderSquare(int cx, int cy, int half, int radius, int variant) {
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const uint16_t base = (variant == 0) ? (uint16_t)0x29B2 : (uint16_t)0xA146;  // 冷青 / 暖橙
-  const uint16_t stripe = (variant == 0) ? (uint16_t)0x3D17 : (uint16_t)0xFBE4;
-  const int r2 = radius * radius;
-  for (int y = cy - half; y < cy + half; y++) {
-    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    int dy = y - cy;
-    for (int x = cx - half; x < cx + half; x++) {
-      if (x < CX - h || x >= CX + h) continue;
-      int dx = x - cx;
-      int ax = musicAbs(dx) - (half - radius);
-      int ay = musicAbs(dy) - (half - radius);
-      if (ax > 0 && ay > 0 && ax * ax + ay * ay > r2) continue;
-      int band = ((dx + dy + (variant ? 20 : 0)) >> 3) & 3;
-      uint16_t c = (band == 0) ? stripe : base;
-      c = musicDim565(c, 14);
-      fb[(size_t)y * LCD_WIDTH + x] = c;
-    }
-  }
-}
-
-// 小圆封面（歌词主导 / 极简仪表）。
-static void drawMusicSmallDisc(int cx, int cy, int R) {
-  if (!coverValid || !coverImg) return;
-  const uint16_t *src = coverImg;
-  const int sw = coverW, sh = coverH;
-  if (!src || sw <= 0 || sh <= 0) return;
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const int R2 = R * R;
-  for (int y = cy - R; y <= cy + R; y++) {
-    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    int dy = y - cy;
-    for (int x = cx - R; x <= cx + R; x++) {
-      int dx = x - cx;
-      if (dx * dx + dy * dy > R2) continue;
-      if (x < CX - h || x >= CX + h) continue;
-      int ui = (dx + R) * sw / (2 * R);
-      int vi = (dy + R) * sh / (2 * R);
-      if ((unsigned)ui >= (unsigned)sw || (unsigned)vi >= (unsigned)sh) continue;
-      fb[(size_t)y * LCD_WIDTH + x] = src[(size_t)vi * sw + ui];
-    }
-  }
-}
-
-// 橙色进度沿方封外沿（从顶边中点顺时针）。
-static void drawSquareProgress(int cx, int cy, int half, float t) {
-  if (t < 0) t = 0; else if (t > 1) t = 1;
-  const int peri = half * 8;
-  const int steps = (int)(peri * t);
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  auto put = [&](int x, int y) {
-    if ((unsigned)x >= (unsigned)LCD_WIDTH || (unsigned)y >= (unsigned)LCD_HEIGHT) return;
-    int h = chordHalf[y];
-    if (!h || x < CX - h || x >= CX + h) return;
-    fb[(size_t)y * LCD_WIDTH + x] = MS_ORANGE;
-    if (x + 1 < LCD_WIDTH) fb[(size_t)y * LCD_WIDTH + x + 1] = MS_ORANGE;
-  };
-  for (int i = 0; i <= steps; i++) {
-    int edge = i / (half * 2);
-    int o = i % (half * 2);
-    int x = cx, y = cy;
-    if (edge == 0)      { x = cx - half + o; y = cy - half - 2; }       // 顶
-    else if (edge == 1) { x = cx + half + 2; y = cy - half + o; }       // 右
-    else if (edge == 2) { x = cx + half - o; y = cy + half + 2; }       // 底
-    else                { x = cx - half - 2; y = cy + half - o; }       // 左
-    put(x, y);
-  }
-}
-
-// 霓虹播控球（柔光立体）。
-static void drawNeonPlayOrb(int cx, int cy, int rad, bool playing, bool pressed) {
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const int r2 = rad * rad, rOut2 = (rad + 3) * (rad + 3);
-  for (int dy = -rad - 3; dy <= rad + 3; dy++) {
-    int y = cy + dy;
-    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    for (int dx = -rad - 3; dx <= rad + 3; dx++) {
-      int d2 = dx * dx + dy * dy;
-      if (d2 > rOut2) continue;
-      int x = cx + dx;
-      if (x < CX - h || x >= CX + h) continue;
-      int a = d2 <= r2 ? (pressed ? 110 : 80) : 160 * (rOut2 - d2) / (rOut2 - r2 + 1);
-      uint16_t *px = &fb[(size_t)y * LCD_WIDTH + x];
-      *px = blend565(*px, MS_NEON, a);
-    }
-  }
-  // 内环
-  for (int ang = 0; ang < 360; ang += 2) {
-    float ar = ang * (float)PI / 180.0f;
-    int x = cx + (int)lroundf((rad - 2) * cosf(ar));
-    int y = cy + (int)lroundf((rad - 2) * sinf(ar));
-    if ((unsigned)x >= (unsigned)LCD_WIDTH || (unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h || x < CX - h || x >= CX + h) continue;
-    fb[(size_t)y * LCD_WIDTH + x] = blend565(fb[(size_t)y * LCD_WIDTH + x], MS_WHITE, 200);
-  }
-  drawMusicControlIcons(cx, cy, 1, false, playing, MS_WHITE);
-}
-
-// 高对比白底播控（极简仪表）。
-static void drawWhiteTransport(int cx, int cy, int rad, int i, bool enabled, bool pressed, bool playing) {
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const int r2 = rad * rad;
-  for (int dy = -rad; dy <= rad; dy++) {
-    int y = cy + dy;
-    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    for (int dx = -rad; dx <= rad; dx++) {
-      if (dx * dx + dy * dy > r2) continue;
-      int x = cx + dx;
-      if (x < CX - h || x >= CX + h) continue;
-      uint16_t c = pressed ? 0xC618 : MS_WHITE;
-      if (!enabled) c = 0x7BEF;
-      fb[(size_t)y * LCD_WIDTH + x] = c;
-    }
-  }
-  drawMusicControlIcons(cx, cy, i, false, playing, enabled ? (uint16_t)0x0000 : (uint16_t)0x4208);
-}
-
-// 外圈进度弧（极简仪表，12 点起顺时针）。
-static void drawRimProgressArc(float t) {
-  if (t < 0) t = 0; else if (t > 1) t = 1;
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const int R = LCD_WIDTH / 2 - 6;
-  const int steps = 360;
-  const int lit = (int)(steps * t);
-  for (int i = 0; i < steps; i++) {
-    // 从 -90°（12 点）起
-    float ar = (-90.0f + i) * (float)PI / 180.0f;
-    int x = CX + (int)lroundf(R * cosf(ar));
-    int y = CX + (int)lroundf(R * sinf(ar));
-    if ((unsigned)x >= (unsigned)LCD_WIDTH || (unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h || x < CX - h || x >= CX + h) continue;
-    uint16_t c = (i <= lit) ? MS_WHITE : (uint16_t)0x4208;
-    fb[(size_t)y * LCD_WIDTH + x] = c;
-    if ((unsigned)(y + 1) < (unsigned)LCD_HEIGHT)
-      fb[(size_t)(y + 1) * LCD_WIDTH + x] = blend565(fb[(size_t)(y + 1) * LCD_WIDTH + x], c, 120);
-  }
-}
-
-static void drawMusicMetaCentered(int titleY, int artistY) {
-  bool linked = mediaLinked();
-  if (hidMusicMode && linked && !appleMedia.available) {
-    printCentered("PHONE MEDIA KEYS", CX, titleY, 2, MUSIC_COL_TITLE);
-    printCentered("OPEN MUSIC APP ON PHONE", CX, artistY, 2, MUSIC_COL_ARTIST);
-  } else if (linked) {
-    drawTextImgC(5, titleY, 0xE8, MUSIC_COL_TITLE);
-    drawTextImgC(6, artistY, 0xC8, MUSIC_COL_ARTIST);
-  } else {
-    printCentered("PHONE OFFLINE", CX, (titleY + artistY) / 2, 3, MUSIC_COL_ARTIST);
-  }
-}
-
-// ---- 主题 1：封面轮播 ----
-// 左 = 上一首真图（coverPrev）或冷青偏色占位；中 = 当前封；右 = 暖洋红偏色/几何占位。
-// 三张绝不能是同一 bitmap 原样拷贝。
-static void drawMusicThemeCarousel() {
-  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
-  drawMusicAmbient();
-  const int half = 78, rad = 18;
-  const int cy = 130;
-  const int nHalf = 54, nRad = 14;
-  // 左邻：优先上一首历史封面；否则当前封冷青偏色 + 偏裁；再否则几何占位
-  if (coverPrevValid && coverPrevImg && coverPrevW > 0) {
-    drawMusicRoundedSquareSrc(coverPrevImg, coverPrevW, coverPrevH,
-                              CX - 150, cy, nHalf, nRad, 14, 0, -1);
-  } else if (coverValid && coverImg) {
-    const uint16_t *src = coverImg;
-    drawMusicRoundedSquareSrc(src, coverW, coverH, CX - 150, cy, nHalf, nRad, 12, 1, -2);
-  } else {
-    drawMusicPlaceholderSquare(CX - 150, cy, nHalf, nRad, 0);
-  }
-  // 右邻：AMS 无下一首封面 → 暖色偏裁变体或占位（刻意与中/左不同）
-  if (coverValid && coverImg) {
-    drawMusicRoundedSquareSrc(coverImg, coverW, coverH, CX + 150, cy, nHalf, nRad, 12, 2, 2);
-  } else {
-    drawMusicPlaceholderSquare(CX + 150, cy, nHalf, nRad, 1);
-  }
-  // 中封：当前原色
-  drawMusicRoundedSquare(CX, cy, half, rad, 32, 0);
-  double dur = 0, el = musicElapsedNow(&dur);
-  if (dur > 0) drawSquareProgress(CX, cy, half + 4, (float)(el / dur));
-  // 中心橙播控
-  {
-    int pr = 28;
-    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(1)) : mediaLinked() && musicHave;
-    musicEnsureChords();
-    uint16_t *fb = gfx->getFramebuffer();
-    for (int dy = -pr; dy <= pr; dy++) {
-      int y = cy + dy;
-      if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-      int h = chordHalf[y];
-      if (!h) continue;
-      for (int dx = -pr; dx <= pr; dx++) {
-        if (dx * dx + dy * dy > pr * pr) continue;
-        int x = CX + dx;
-        if (x < CX - h || x >= CX + h) continue;
-        fb[(size_t)y * LCD_WIDTH + x] = (enabled && musicPressed == 1) ? (uint16_t)0xD2E0 : MS_ORANGE;
-      }
-    }
-    drawMusicControlIcons(CX, cy, 1, false, musicPlaying, MS_WHITE);
-  }
-  // 左右切歌三角（装饰 + 命中区）
-  gfx->fillTriangle(28, cy - 10, 28, cy + 10, 14, cy, MS_WHITE);
-  gfx->fillTriangle(LCD_WIDTH - 28, cy - 10, LCD_WIDTH - 28, cy + 10, LCD_WIDTH - 14, cy, MS_WHITE);
-  if (musicLyricsReady()) drawTextImgC(12, 250, 0xD0, MUSIC_COL_TITLE);
-  drawMusicMetaCentered(290, 324);
-}
-
-// ---- 主题 2：柔光立体 ----
-// musicA.39：歌词仍在封面下方中部；歌名+作者挪到底栏 prev/next 中间空隙。
-static void drawMusicThemeSoftNeon() {
-  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
-  drawMusicAmbient();
-  const int half = 100, rad = 22, cy = 128;
-  drawMusicRoundedSquare(CX, cy, half, rad, 32, 0);
-  bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(1)) : mediaLinked() && musicHave;
-  drawNeonPlayOrb(CX, cy, 46, musicPlaying, enabled && musicPressed == 1);
-  // 歌词在封面下（保持偏上）
-  if (musicLyricsReady()) drawTextImgC(12, 268, 0xD0, MUSIC_COL_TITLE);
-  // 底栏：左 prev / 中 歌名+作者 / 右 next
-  for (int i = 0; i < 2; i++) {
-    int bi = i == 0 ? 0 : 2;
-    int x = CX + (i == 0 ? -90 : 90);
-    int y = 400;
-    bool en = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(bi)) : mediaLinked() && musicHave;
-    drawMusicGlassButton(x, y, 26, en, en && musicPressed == bi);
-    drawMusicControlIcons(x, y, bi, false, musicPlaying, en ? MS_NEON : (uint16_t)0x7BEF);
-  }
-  drawMusicMetaCentered(348, 378);
-}
-
-// ---- 主题 3：歌词主导 ----
-static void drawMusicThemeLyrics() {
-  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
-  drawMusicAmbient();
-  drawMusicSmallDisc(78, 78, 36);
-  bool linked = mediaLinked();
-  if (linked && !(hidMusicMode && !appleMedia.available)) {
-    drawTextImgAt(5, 128, 56, 0xE8, MUSIC_COL_TITLE);
-    drawTextImgAt(6, 128, 88, 0xC8, MUSIC_COL_ARTIST);
-  } else if (!linked) {
-    printCentered("PHONE OFFLINE", CX, 80, 2, MUSIC_COL_ARTIST);
-  }
-  if (musicLyricsReady()) drawTextImgC(12, 160, 0xF0, MUSIC_COL_TITLE);
-  else {
-    printCentered("NO LYRICS", CX, 220, 2, MUSIC_COL_TIME);
-    printCentered("ENABLE IN APP", CX, 248, 2, MUSIC_COL_TIME);
-  }
-  double dur = 0, el = musicElapsedNow(&dur);
-  if (dur > 0) drawMusicProgressBar(318, el, dur);
-  for (int i = 0; i < 3; i++) {
-    int x = CX + (i - 1) * MUSIC_BTN_GAP;
-    int r = (i == 1) ? MUSIC_BTN_R_MAIN : MUSIC_BTN_R_SIDE;
-    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : mediaLinked() && musicHave;
-    drawMusicGlassButton(x, MUSIC_BTN_Y, r, enabled, enabled && musicPressed == i);
-    drawMusicControlIcons(x, MUSIC_BTN_Y, i, false, musicPlaying, enabled ? MUSIC_COL_ICON : (uint16_t)0x7BEF);
-  }
-}
-
-// ---- 主题 4：极简仪表 ----
-static void drawMusicThemeGauge() {
-  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
-  // ui.6：不再硬编码 0x1082 深底，与其余 4 种样式统一吃封面风格化背景。
-  drawMusicAmbient();
-  double dur = 0, el = musicElapsedNow(&dur);
-  if (dur > 0) drawRimProgressArc((float)(el / dur));
-  else drawRimProgressArc(0);
-  drawMusicSmallDisc(CX, 70, 28);
-  drawMusicMetaCentered(120, 168);
-  if (musicLyricsReady()) drawTextImgC(12, 210, 0xD0, MUSIC_COL_TITLE);
-  for (int i = 0; i < 3; i++) {
-    int x = CX + (i - 1) * MUSIC_BTN_GAP;
-    int r = (i == 1) ? 36 : 28;
-    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : mediaLinked() && musicHave;
-    drawWhiteTransport(x, MUSIC_BTN_Y, r, i, enabled, enabled && musicPressed == i, musicPlaying);
-  }
-}
-
-// ---- 主题 5：全屏转动封面 · 方案 B（慢旋满圆 + 细进度 + 底部半透胶囊播控）----
-static const int MS5_CAP_Y = 400;
-static const int MS5_CAP_W = 220;
-static const int MS5_CAP_H = 44;
-static const int MS5_PROG_Y = 348;
-static const int MS5_TITLE_Y = 300;
-static const int MS5_ARTIST_Y = 328;
-static const int MS5_FULL_R = 226;   // 接近屏缘，封面主导
-
-static void drawMusicFullscreenCover(float angleRad) {
-  if (!coverValid) return;
-  const uint16_t *src = (coverHiReady && coverHi) ? coverHi : coverImg;
-  const int sw = (coverHiReady && coverHi) ? COVER_HI : coverW;
-  const int sh = (coverHiReady && coverHi) ? COVER_HI : coverH;
-  if (!src || sw <= 0 || sh <= 0) return;
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const int R = MS5_FULL_R, R2 = R * R, Rrim2 = (R + 1) * (R + 1);
-  const int ca = (int)lroundf(cosf(angleRad) * 65536.0f);
-  const int sa = (int)lroundf(sinf(angleRad) * 65536.0f);
-  const int scale = (sw << 16) / (2 * R);
-  const int cx0 = sw << 15, cy0 = sh << 15;
-  const int y0 = CX - R - 1, y1 = CX + R + 1;
-  for (int y = y0; y <= y1; y++) {
-    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    int dy = y - CX;
-    int span2 = Rrim2 - dy * dy;
-    if (span2 < 0) continue;
-    int span = (int)sqrtf((float)span2);
-    int xL = CX - span, xR = CX + span;
-    if (xL < CX - h) xL = CX - h;
-    if (xR > CX + h) xR = CX + h;
-    if (xL < 0) xL = 0;
-    if (xR > LCD_WIDTH) xR = LCD_WIDTH;
-    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-    const int dyS = dy * scale;
-    for (int x = xL; x < xR; x++) {
-      int dx = x - CX;
-      int d2 = dx * dx + dy * dy;
-      if (d2 > Rrim2) continue;
-      if (d2 > R2) {
-        row[x] = blend565(row[x], 0x8410, 60);
-        continue;
-      }
-      const int dxS = dx * scale;
-      int u = ((dxS >> 8) * (ca >> 8) + (dyS >> 8) * (sa >> 8)) + cx0;
-      int v = (-(dxS >> 8) * (sa >> 8) + (dyS >> 8) * (ca >> 8)) + cy0;
-      int ui = u >> 16, vi = v >> 16;
-      if ((unsigned)ui < (unsigned)sw && (unsigned)vi < (unsigned)sh)
-        row[x] = src[(size_t)vi * sw + ui];
-    }
-  }
-}
-
-static void drawMusicCapsuleTransport() {
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const int x0 = CX - MS5_CAP_W / 2, y0 = MS5_CAP_Y - MS5_CAP_H / 2;
-  const int x1 = x0 + MS5_CAP_W, y1 = y0 + MS5_CAP_H;
-  const int rad = MS5_CAP_H / 2;
-  for (int y = y0; y < y1; y++) {
-    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    int dy = y - MS5_CAP_Y;
-    for (int x = x0; x < x1; x++) {
-      if (x < CX - h || x >= CX + h) continue;
-      // 圆角胶囊：两端半圆
-      bool in = true;
-      if (x < x0 + rad) {
-        int dx = x - (x0 + rad);
-        if (dx * dx + dy * dy > rad * rad) in = false;
-      } else if (x >= x1 - rad) {
-        int dx = x - (x1 - rad);
-        if (dx * dx + dy * dy > rad * rad) in = false;
-      }
-      if (!in) continue;
-      uint16_t &px = fb[(size_t)y * LCD_WIDTH + x];
-      px = blend565(px, 0xDEFB, musicPressed >= 0 ? 110 : 90);
-    }
-  }
-  // 三键图标落在胶囊内
-  for (int i = 0; i < 3; i++) {
-    int x = CX + (i - 1) * 64;
-    bool enabled = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : mediaLinked() && musicHave;
-    drawMusicControlIcons(x, MS5_CAP_Y, i, false, musicPlaying, enabled ? MUSIC_COL_ICON : (uint16_t)0x7BEF);
-  }
-}
-
-// musicA.104：进度不进 chrome；每旋帧轻量重画。
-// musicA.105：chrome 只含歌名/歌手/胶囊（相对 cover+scrim 差分）；scrim 每旋帧重画。
-//             旧路径把 scrim（叠在旧角封面）打进 chrome，下半带冻结封面 → 撕裂。
-static bool ms5ProgDirty = false;
-
-static void drawMusicFullscreenProgress() {
-  double dur = 0, el = musicElapsedNow(&dur);
-  if (dur > 0) drawMusicProgressBar(MS5_PROG_Y, el, dur);
-}
-
-// 脏帧：封面 → scrim → 快照底 → 文案/胶囊捕获 chrome → 进度（对标原版·冷雾银）。
-static void drawMusicThemeFullscreenSpin() {
-  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
-  gfx->fillScreen(0x0000);
-  if (coverValid && coverImg) drawMusicFullscreenCover(coverAngle);
-  else drawMusicAmbient();
-  drawMusicBottomScrim();
-  static uint16_t *ms5Base = nullptr;
-  const size_t BYTES = (size_t)LCD_WIDTH * LCD_HEIGHT * 2;
-  if (!ms5Base) ms5Base = (uint16_t *)ps_malloc(BYTES);
-  if (ms5Base) memcpy(ms5Base, gfx->getFramebuffer(), BYTES);  // cover+scrim
-  drawMusicMetaCentered(MS5_TITLE_Y, MS5_ARTIST_Y);
-  drawMusicCapsuleTransport();
-  if (ms5Base) musicCaptureChrome(ms5Base);              // 仅 meta/胶囊，不含 scrim
-  drawMusicFullscreenProgress();
-  ms5ProgDirty = false;
-}
-
-// 旋帧：封面 → 重画 scrim（跟新角）→ blit 静态文案/胶囊 → 进度。
-static void drawMusicFullscreenSpinFrame() {
-  onWaitScreen = false;
-  frameIsMap = false;
-  if (coverValid && coverImg) drawMusicFullscreenCover(coverAngle);
-  else drawMusicAmbient();
-  drawMusicBottomScrim();
-  if (musicChromeReady) blitMusicChrome();
-  else {
-    drawMusicMetaCentered(MS5_TITLE_Y, MS5_ARTIST_Y);
-    drawMusicCapsuleTransport();
-  }
-  drawMusicFullscreenProgress();
-  ms5ProgDirty = false;
-  needFlush = true;
-}
-
-// 非旋帧进度-only：fb 上已有上一旋帧的封面+scrim；只叠 chrome+进度。
-static void drawMusicFullscreenProgOnly() {
-  onWaitScreen = false;
-  frameIsMap = false;
-  if (musicChromeReady) blitMusicChrome();
-  drawMusicFullscreenProgress();
-  ms5ProgDirty = false;
-  needFlush = true;
-}
-
-// ================= FO-218 / musicA.71：主题 6「黑胶唱片」 =================
-// 参考 AudioPod 封面：红色底盘（下移）+ 同心沟槽黑胶 + 中心圆封（随 coverAngle 慢旋）
-// + 唱臂（tonearmT 落槽 / 抬起）+ 红盘文字四层。全部逐像素程序化生成，
-// 零资源、零新增 bulk；复用 coverImg / coverAngle / tonearmT / musicElapsedNow。
-#define MS6_VINYL_CY 158
-#define MS6_VINYL_R  152
-#define MS6_LABEL_R  56
-#define MS6_RED_CY   258
-#define MS6_RED_R    178
-// FO-219：drawTextImgC 的 y0 是「顶部」，App 位图高约 39(歌名)/29(歌手)。
-// 旧值 340/362/385/409 三层互相压叠；这里按最坏 s=1 高度重排，层间留 3~6px。
-#define MS6_TITLE_Y  316
-#define MS6_ARTIST_Y 358
-#define MS6_CAP_Y    405
-#define MS6_FOOT_Y   424
-#define MS6_PIVOT_X  392
-#define MS6_PIVOT_Y  236
-
-// FO-219：旋帧只重绘变化区域，静态层存 PSRAM 局部快照（合计约 126 KiB）。
-// 三块矩形互不重叠：label y99..217 / arm y218..298 / text y312..436。
-#define MS6_LB_X (CX - MS6_LABEL_R - 3)
-#define MS6_LB_Y (MS6_VINYL_CY - MS6_LABEL_R - 3)
-#define MS6_LB_W (2 * MS6_LABEL_R + 7)
-#define MS6_LB_H (2 * MS6_LABEL_R + 7)
-#define MS6_AR_X 316
-#define MS6_AR_Y 218
-#define MS6_AR_W 96
-#define MS6_AR_H 80
-#define MS6_TX_X 50
-#define MS6_TX_Y 312
-#define MS6_TX_W 366
-#define MS6_TX_H 124
-static uint16_t *ms6LabelBg = nullptr;
-static uint16_t *ms6ArmBg   = nullptr;
-static uint16_t *ms6TextBg  = nullptr;
-static bool ms6ArmDirty  = false;
-static bool ms6TextDirty = false;
-
-static inline uint16_t ms6RGB(int r, int g, int b) {
-  if (r < 0) r = 0; else if (r > 255) r = 255;
-  if (g < 0) g = 0; else if (g > 255) g = 255;
-  if (b < 0) b = 0; else if (b > 255) b = 255;
-  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
-}
-
-// 背景 + 红盘 + 黑胶沟槽；圆屏外不写（chordHalf）。
-static void ms6Base() {
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const int W = LCD_WIDTH, H = LCD_HEIGHT;
-  for (int y = 0; y < H; y++) {
-    int h = chordHalf[y];
-    if (!h) continue;
-    for (int x = CX - h; x < CX + h; x++) {
-      int d2 = (x - CX) * (x - CX) + (y - CX) * (y - CX);
-      int glow = d2 > 90000 ? 0 : (90000 - d2) * 8 / 90000;
-      fb[(size_t)y * W + x] = ms6RGB(10 + glow, 10 + glow, 18 + glow);
-    }
-  }
-  const int RR = MS6_RED_R, RR2 = RR * RR;
-  for (int y = MS6_RED_CY - RR; y <= MS6_RED_CY + RR; y++) {
-    if ((unsigned)y >= (unsigned)H) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    int dy = y - MS6_RED_CY;
-    for (int x = CX - RR; x <= CX + RR; x++) {
-      int dx = x - CX, d2 = dx * dx + dy * dy;
-      if (d2 > RR2) continue;
-      if (x < CX - h || x >= CX + h) continue;
-      float rr = sqrtf((float)d2);
-      float light = 1.0f - rr / RR;                                     // 中心亮、边缘暗
-      if (light < 0) light = 0;
-      float sheen = (-(float)dx * 0.35f - (float)dy * 0.9f) / RR + 0.52f;
-      if (sheen < 0) sheen = 0; else if (sheen > 1.0f) sheen = 1.0f;
-      int r = 120 + (int)(light * 76) + (int)(sheen * 22);
-      int g = 26  + (int)(light * 34) + (int)(sheen * 12);
-      int b = 23  + (int)(light * 28) + (int)(sheen * 10);
-      float vig = (rr - RR * 0.72f) / (RR * 0.28f);                    // 边缘暗角
-      if (vig < 0) vig = 0; else if (vig > 1.0f) vig = 1.0f;
-      int vd = (int)(vig * 34);
-      r -= vd; g -= vd; b -= vd;
-      if (rr > RR - 3) { r = r * 72 / 100; g = g * 72 / 100; b = b * 72 / 100; }
-      fb[(size_t)y * W + x] = ms6RGB(r, g, b);
-    }
-  }
-  const int VR = MS6_VINYL_R, VR2 = VR * VR, LR2 = (MS6_LABEL_R + 2) * (MS6_LABEL_R + 2);
-  for (int y = MS6_VINYL_CY - VR; y <= MS6_VINYL_CY + VR; y++) {
-    if ((unsigned)y >= (unsigned)H) continue;
-    int h = chordHalf[y];
-    if (!h) continue;
-    int dy = y - MS6_VINYL_CY;
-    for (int x = CX - VR; x <= CX + VR; x++) {
-      int dx = x - CX, d2 = dx * dx + dy * dy;
-      if (d2 > VR2 || d2 < LR2) continue;
-      if (x < CX - h || x >= CX + h) continue;
-      float rr = sqrtf((float)d2);
-      // cos(ang + 135°) 的点积等价式：左上最亮、右下最暗（与确认稿一致）
-      float lit = (-(float)dx - (float)dy) * 0.7071f / rr * 0.5f + 0.5f;
-      if (lit < 0) lit = 0; else if (lit > 1.0f) lit = 1.0f;
-      int v = 13 + (int)(lit * 34);
-      if (((int)rr % 4) == 0) v -= 7;                                    // 细沟槽
-      if (((int)rr % 11) == 0) v -= 5;                                   // 粗沟槽
-      float lift = (rr - 60) / 92.0f;
-      if (lift < 0) lift = 0; else if (lift > 1.0f) lift = 1.0f;
-      v += (int)(lift * 4);
-      if (rr > VR - 2) v += 22;                                           // 外缘亮边
-      fb[(size_t)y * W + x] = ms6RGB(v + 1, v + 1, v + 3);
-    }
-  }
-}
-
-// 中心圆封：反向旋转采样 coverImg；无封面时给占位盘。
-static void ms6Label(float angle) {
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  const int R = MS6_LABEL_R, R2 = R * R;
-  if (!coverValid || !coverImg || coverW <= 0 || coverH <= 0) {
-    gfx->fillCircle(CX, MS6_VINYL_CY, R, ms6RGB(30, 32, 44));
-    printCentered("NO COVER", CX, MS6_VINYL_CY, 2, MS_WHITE);
-  } else {
-    float ca = cosf(angle), sa = sinf(angle);
-    const int sw = coverW, sh = coverH;
-    for (int y = MS6_VINYL_CY - R; y <= MS6_VINYL_CY + R; y++) {
-      if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-      int h = chordHalf[y];
-      if (!h) continue;
-      int dy = y - MS6_VINYL_CY;
-      for (int x = CX - R; x <= CX + R; x++) {
-        int dx = x - CX;
-        if (dx * dx + dy * dy > R2) continue;
-        if (x < CX - h || x >= CX + h) continue;
-        int rx = (int)(dx * ca + dy * sa), ry = (int)(-dx * sa + dy * ca);
-        int ui = (rx + R) * sw / (2 * R), vi = (ry + R) * sh / (2 * R);
-        if ((unsigned)ui >= (unsigned)sw || (unsigned)vi >= (unsigned)sh) continue;
-        fb[(size_t)y * LCD_WIDTH + x] = coverImg[(size_t)vi * sw + ui];
-      }
-    }
-  }
-  gfx->drawCircle(CX, MS6_VINYL_CY, R + 1, ms6RGB(226, 224, 216));
-  gfx->drawCircle(CX, MS6_VINYL_CY, R,     ms6RGB(226, 224, 216));
-  gfx->fillCircle(CX, MS6_VINYL_CY, 3, ms6RGB(8, 8, 12));
-  gfx->fillCircle(CX, MS6_VINYL_CY, 1, ms6RGB(180, 178, 172));
-}
-
-static void ms6Thick(int x0, int y0, int x1, int y1, int w, uint16_t c) {
-  int dx = x1 - x0, dy = y1 - y0;
-  int n = (musicAbs(dx) > musicAbs(dy) ? musicAbs(dx) : musicAbs(dy)) + 1;
-  int r = w / 2;
-  uint16_t *fb = gfx->getFramebuffer();
-  for (int i = 0; i <= n; i++) {
-    int x = x0 + dx * i / n, y = y0 + dy * i / n;
-    for (int oy = -r; oy <= r; oy++) for (int ox = -r; ox <= r; ox++) {
-      if (ox * ox + oy * oy > r * r) continue;
-      int X = x + ox, Y = y + oy;
-      if ((unsigned)X < (unsigned)LCD_WIDTH && (unsigned)Y < (unsigned)LCD_HEIGHT)
-        fb[(size_t)Y * LCD_WIDTH + X] = c;
-    }
-  }
-}
-
-// 唱臂：tonearmT 0=暂停抬离（针尖在盘外、杆更陡）/ 1=播放落进外圈沟槽
-static void ms6Arm() {
-  float tt = tonearmT;
-  if (tt < 0) tt = 0; else if (tt > 1) tt = 1;
-  int tipX = (int)(372 + (330 - 372) * tt);
-  int tipY = (int)(282 + (268 - 282) * tt);
-  int px = MS6_PIVOT_X - 4, py = MS6_PIVOT_Y + 4;
-  ms6Thick(px, py, tipX, tipY, 9, ms6RGB(8, 10, 16));
-  ms6Thick(px, py, tipX, tipY, 5, ms6RGB(178, 190, 204));
-  ms6Thick(px - 2, py - 2, tipX - 2, tipY - 2, 2, ms6RGB(236, 242, 250));
-  gfx->fillCircle(tipX, tipY, 4, ms6RGB(238, 190, 74));
-  gfx->fillCircle(tipX, tipY, 2, ms6RGB(255, 232, 160));
-  gfx->fillCircle(MS6_PIVOT_X, MS6_PIVOT_Y, 12, ms6RGB(12, 14, 22));
-  gfx->fillCircle(MS6_PIVOT_X, MS6_PIVOT_Y, 10, ms6RGB(56, 68, 86));
-  gfx->fillCircle(MS6_PIVOT_X, MS6_PIVOT_Y, 6,  ms6RGB(108, 128, 152));
-  gfx->fillCircle(MS6_PIVOT_X, MS6_PIVOT_Y - 1, 2, ms6RGB(196, 212, 230));
-}
-
-// 红盘文字层：歌名 / 歌手 / 深色时间胶囊 / 状态小字
-static void ms6Text() {
-  drawMusicMetaCentered(MS6_TITLE_Y, MS6_ARTIST_Y);
-  gfx->fillRoundRect(CX - 38, MS6_CAP_Y - 13, 76, 26, 13, ms6RGB(58, 16, 16));
-  gfx->drawRoundRect(CX - 38, MS6_CAP_Y - 13, 76, 26, 13, ms6RGB(150, 58, 48));
-  double dur = 0, el = musicElapsedNow(&dur);
-  char buf[16];
-  if (dur > 0) snprintf(buf, sizeof(buf), "%d:%02d", (int)el / 60, (int)el % 60);
-  else snprintf(buf, sizeof(buf), "--:--");
-  printCentered(buf, CX, MS6_CAP_Y - 8, 2, MS_WHITE);   // size2 字高 16，居中于胶囊
-  char foot[32];
-  if (dur > 0) snprintf(foot, sizeof(foot), "%d:%02d  MOTONAV AUDIO", (int)dur / 60, (int)dur % 60);
-  else snprintf(foot, sizeof(foot), "MOTONAV AUDIO");
-  printCentered(foot, CX, MS6_FOOT_Y, 1, ms6RGB(206, 142, 132));
-}
-
-// FO-219：静态层局部快照 / 恢复。三块矩形互不重叠，恢复一块不会影响另两块。
-static void ms6RectSave(uint16_t *dst, int X, int Y, int W, int H) {
+// 通用矩形快照/恢复（局部刷屏专用）
+static void msRectSave(uint16_t *dst, int X, int Y, int W, int H) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!dst || !fb) return;
   for (int y = 0; y < H; y++) {
@@ -745,7 +56,7 @@ static void ms6RectSave(uint16_t *dst, int X, int Y, int W, int H) {
     memcpy(dst + (size_t)y * W, fb + (size_t)sy * LCD_WIDTH + X, (size_t)W * 2);
   }
 }
-static void ms6RectLoad(const uint16_t *src, int X, int Y, int W, int H) {
+static void msRectLoad(const uint16_t *src, int X, int Y, int W, int H) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!src || !fb) return;
   for (int y = 0; y < H; y++) {
@@ -754,59 +65,764 @@ static void ms6RectLoad(const uint16_t *src, int X, int Y, int W, int H) {
     memcpy(fb + (size_t)sy * LCD_WIDTH + X, src + (size_t)y * W, (size_t)W * 2);
   }
 }
-static void ms6CaptureStatic() {
-  if (!gfx->getFramebuffer()) return;
-  if (!ms6LabelBg) ms6LabelBg = (uint16_t *)ps_malloc(MS6_LB_W * MS6_LB_H * 2);
-  if (!ms6ArmBg)   ms6ArmBg   = (uint16_t *)ps_malloc(MS6_AR_W * MS6_AR_H * 2);
-  if (!ms6TextBg)  ms6TextBg  = (uint16_t *)ps_malloc(MS6_TX_W * MS6_TX_H * 2);
-  if (ms6LabelBg) ms6RectSave(ms6LabelBg, MS6_LB_X, MS6_LB_Y, MS6_LB_W, MS6_LB_H);
-  if (ms6ArmBg)   ms6RectSave(ms6ArmBg,   MS6_AR_X, MS6_AR_Y, MS6_AR_W, MS6_AR_H);
-  if (ms6TextBg)  ms6RectSave(ms6TextBg,  MS6_TX_X, MS6_TX_Y, MS6_TX_W, MS6_TX_H);
-}
 
-static void drawMusicThemeVinyl() {
-  cfReleaseResident();   // 非封面流样式：回收封面流常驻缓冲（无则空转）
-  ms6Base();
-  ms6CaptureStatic();      // 必须在 label/arm/text 之前：存的是纯静态底
-  ms6Label(coverAngle);
-  ms6Arm();
-  ms6Text();
-  ms6ArmDirty = false;
-  ms6TextDirty = false;
-}
-
-// FO-219 旋帧：中心封每帧重画（约 1.4 万像素），唱臂与文字带只在变化时重画。
-// 不再每帧跑 ms6Base() 的两遍 sqrtf 全屏逐像素，帧率从 ~10fps 提到 24fps。
-static void drawMusicThemeVinylSpin() {
-  if (!ms6LabelBg || !ms6ArmBg || !ms6TextBg || !gfx->getFramebuffer()) {
-    drawMusicThemeVinyl();                 // PSRAM 分配失败时退回全量
+// ================= 真 Alpha 抗锯齿中文位图渲染（零黑边，支持任意亮/彩色流光底）=================
+static void drawMusicTextAlphaC(int slot, int y0, uint16_t col, int maxW, int opacity) {
+  if (slot < 0 || slot >= IMG_SLOTS) return;
+  TextImg &im = imgs[slot];
+  if (!im.show || im.showW == 0 || im.showH == 0) return;
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  musicEnsureChords();
+  const int bpr = (im.showW + 1) / 2;
+  float s = 1.0f;
+  if (maxW > 0 && im.showW > maxW) s = (float)maxW / (float)im.showW;
+  // 圆屏安全宽度约束
+  for (int it = 0; it < 3; it++) {
+    float h = im.showH * s;
+    float dy = fmaxf(fabsf(y0 - CX), fabsf(y0 + h - CX));
+    float half = dy < (TEXT_R + 8) ? sqrtf((float)(TEXT_R + 8) * (TEXT_R + 8) - dy * dy) : 0;
+    if (im.showW * s * 0.5f <= half) break;
+    s = (2.0f * half) / (float)im.showW;
+  }
+  if (s < 0.48f) s = 0.48f;
+  const int dw = max(1, (int)(im.showW * s));
+  const int dh = max(1, (int)(im.showH * s));
+  const int x0 = CX - dw / 2;
+  if (s >= 0.995f) {
+    for (int y = 0; y < im.showH; y++) {
+      int py = y0 + y;
+      if ((unsigned)py >= (unsigned)LCD_HEIGHT) continue;
+      int ch = chordHalf[py];
+      if (!ch) continue;
+      uint16_t *row = fb + (size_t)py * LCD_WIDTH;
+      for (int x = 0; x < im.showW; x++) {
+        uint8_t nib = imgNib(im, bpr, x, y);
+        if (!nib) continue;
+        int px = x0 + x;
+        if (px < CX - ch || px >= CX + ch) continue;
+        int a = ((int)nib * 17 * opacity) / 255;
+        row[px] = a >= 250 ? col : blend565(row[px], col, a);
+      }
+    }
     return;
   }
-  ms6RectLoad(ms6LabelBg, MS6_LB_X, MS6_LB_Y, MS6_LB_W, MS6_LB_H);
-  ms6Label(coverAngle);
-  if (ms6ArmDirty) {
-    ms6RectLoad(ms6ArmBg, MS6_AR_X, MS6_AR_Y, MS6_AR_W, MS6_AR_H);
-    ms6Arm();
-    ms6ArmDirty = false;
-  }
-  if (ms6TextDirty) {
-    ms6RectLoad(ms6TextBg, MS6_TX_X, MS6_TX_Y, MS6_TX_W, MS6_TX_H);
-    ms6Text();
-    ms6TextDirty = false;
+  const float inv = 1.0f / s;
+  for (int dy = 0; dy < dh; dy++) {
+    int py = y0 + dy;
+    if ((unsigned)py >= (unsigned)LCD_HEIGHT) continue;
+    int ch = chordHalf[py];
+    if (!ch) continue;
+    int sy0 = (int)(dy * inv), sy1 = max(sy0 + 1, min((int)im.showH, (int)((dy + 1) * inv)));
+    uint16_t *row = fb + (size_t)py * LCD_WIDTH;
+    for (int dx = 0; dx < dw; dx++) {
+      int px = x0 + dx;
+      if (px < CX - ch || px >= CX + ch) continue;
+      int sx0 = (int)(dx * inv), sx1 = max(sx0 + 1, min((int)im.showW, (int)((dx + 1) * inv)));
+      int sum = 0, cnt = 0;
+      for (int y = sy0; y < sy1; y++)
+        for (int x = sx0; x < sx1; x++) { sum += imgNib(im, bpr, x, y); cnt++; }
+      int nib = cnt ? (sum + cnt / 2) / cnt : 0;
+      if (!nib) continue;
+      int a = (nib * 17 * opacity) / 255;
+      row[px] = a >= 250 ? col : blend565(row[px], col, a);
+    }
   }
 }
 
-// ================= FO-225b / musicA.75：主题 7「封面流 Cover Flow」 =================
-// 视觉参数逐像素沿用已确认的 motonav-coverflow-b.png / motonav-gesture-strip.png：
-// 中央 164² @ (233,170)、右一 54×144 @339、左一 36×140 @131、倒影 34px。
-// 3 张真封由 App 经 bulk type 12 预下发，7 个卡位循环复用（远→近绘制）。
-// 逐列 16.16 定点梯形采样：每列只算一次 u / 顶底边 / v 步长，像素内部全是乘加，
-// 无 GPU、无纹理、无逐像素除法；只写 318×220 卡带，静止零重绘。
+static void drawMusicTextAlphaLeft(int slot, int x0, int y0, int maxW, uint16_t col, int opacity) {
+  if (slot < 0 || slot >= IMG_SLOTS) return;
+  TextImg &im = imgs[slot];
+  if (!im.show || im.showW == 0 || im.showH == 0) return;
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  musicEnsureChords();
+  const int bpr = (im.showW + 1) / 2;
+  float s = 1.0f;
+  if (maxW > 0 && im.showW > maxW) s = (float)maxW / (float)im.showW;
+  if (s < 0.52f) s = 0.52f;
+  const int dw = min(maxW > 0 ? maxW : im.showW, max(1, (int)(im.showW * s)));
+  const int dh = max(1, (int)(im.showH * s));
+  const float inv = 1.0f / s;
+  for (int dy = 0; dy < dh; dy++) {
+    int py = y0 + dy;
+    if ((unsigned)py >= (unsigned)LCD_HEIGHT) continue;
+    int ch = chordHalf[py];
+    if (!ch) continue;
+    int sy0 = (int)(dy * inv), sy1 = max(sy0 + 1, min((int)im.showH, (int)((dy + 1) * inv)));
+    uint16_t *row = fb + (size_t)py * LCD_WIDTH;
+    for (int dx = 0; dx < dw; dx++) {
+      int px = x0 + dx;
+      if (px < CX - ch || px >= CX + ch - 4) continue;
+      int nib;
+      if (s >= 0.995f) nib = imgNib(im, bpr, dx, dy);
+      else {
+        int sx0 = (int)(dx * inv), sx1 = max(sx0 + 1, min((int)im.showW, (int)((dx + 1) * inv)));
+        int sum = 0, cnt = 0;
+        for (int y = sy0; y < sy1; y++)
+          for (int x = sx0; x < sx1; x++) { sum += imgNib(im, bpr, x, y); cnt++; }
+        nib = cnt ? (sum + cnt / 2) / cnt : 0;
+      }
+      if (!nib) continue;
+      int a = (nib * 17 * opacity) / 255;
+      row[px] = a >= 250 ? col : blend565(row[px], col, a);
+    }
+  }
+}
+
+// 通用高清旋转圆封（240² 原生 coverImg / 兼容旧 v1 coverHi；定点最近邻 30+fps；支持黑胶轴心）
+static void drawSpinningCoverDisc(int cx, int cy, int R, float angleRad, uint16_t rimCol, bool spindle) {
+  musicEnsureChords();
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const bool hasCov = coverValid && coverImg && coverW > 0 && coverH > 0;
+  const uint16_t *src = (coverHiReady && coverHi && coverW < 180) ? coverHi : coverImg;
+  const int sw = (coverHiReady && coverHi && coverW < 180) ? COVER_HI : coverW;
+  const int sh = (coverHiReady && coverHi && coverW < 180) ? COVER_HI : coverH;
+  const int R2 = R * R, Rrim2 = (R + 1) * (R + 1);
+  const int ca = (int)lroundf(cosf(angleRad) * 65536.0f);
+  const int sa = (int)lroundf(sinf(angleRad) * 65536.0f);
+  const int scale = hasCov ? ((sw << 16) / (2 * R)) : 0;
+  const int cx0 = sw << 15, cy0 = sh << 15;
+  const int y0 = cy - R - 1, y1 = cy + R + 1;
+  for (int y = y0; y <= y1; y++) {
+    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+    int h = chordHalf[y];
+    if (!h) continue;
+    int dy = y - cy;
+    int span2 = Rrim2 - dy * dy;
+    if (span2 < 0) continue;
+    int span = (int)sqrtf((float)span2);
+    int xL = max(max(0, CX - h), cx - span);
+    int xR = min(min(LCD_WIDTH, CX + h), cx + span + 1);
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    const int dyS = dy * scale;
+    for (int x = xL; x < xR; x++) {
+      int dx = x - cx;
+      int d2 = dx * dx + dy * dy;
+      if (d2 > Rrim2) continue;
+      if (d2 > R2) {
+        row[x] = blend565(row[x], rimCol, 150);
+        continue;
+      }
+      if (hasCov) {
+        const int dxS = dx * scale;
+        int u = ((dxS >> 8) * (ca >> 8) + (dyS >> 8) * (sa >> 8)) + cx0;
+        int v = (-(dxS >> 8) * (sa >> 8) + (dyS >> 8) * (ca >> 8)) + cy0;
+        int ui = u >> 16, vi = v >> 16;
+        if ((unsigned)ui < (unsigned)sw && (unsigned)vi < (unsigned)sh)
+          row[x] = src[(size_t)vi * sw + ui];
+      } else {
+        // 无封面时的深海质感唱片中心标
+        int grad = 24 + (R - dy) * 18 / (2 * R + 1);
+        row[x] = msRgb(grad, grad + 6, grad + 18);
+      }
+    }
+  }
+  if (!hasCov && R >= 32) {
+    // 简约音符图标
+    const int sc = R >= 60 ? 1 : 0;
+    const int nw = sc ? 22 : 12, nh = sc ? 26 : 16;
+    gfx->fillCircle(cx - nw / 2, cy + nh / 3, sc ? 6 : 4, MS_SILVER);
+    gfx->fillCircle(cx + nw / 2, cy + nh / 4, sc ? 6 : 4, MS_SILVER);
+    gfx->fillRect(cx - nw / 2 + (sc ? 3 : 2), cy - nh / 2, sc ? 3 : 2, nh * 5 / 6, MS_SILVER);
+    gfx->fillRect(cx + nw / 2 + (sc ? 3 : 2), cy - nh / 2 - 3, sc ? 3 : 2, nh * 5 / 6, MS_SILVER);
+    gfx->fillRect(cx - nw / 2 + (sc ? 3 : 2), cy - nh / 2 - 3, nw + (sc ? 3 : 2), sc ? 5 : 3, MS_SILVER);
+  }
+  if (spindle) {
+    gfx->fillCircle(cx, cy, R >= 60 ? 6 : 4, msRgb(14, 16, 22));
+    gfx->drawCircle(cx, cy, R >= 60 ? 7 : 5, msRgb(120, 128, 140));
+    gfx->fillCircle(cx, cy, R >= 60 ? 2 : 1, msRgb(218, 224, 232));
+  }
+}
+
+// 超细外缘进度弧（12 点起顺时针，r=225..228）
+static void drawMusicOuterProgressArc(float prog, uint16_t col) {
+  if (prog < 0) prog = 0; else if (prog > 1) prog = 1;
+  musicEnsureChords();
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const int litDeg = (int)(prog * 360.0f);
+  for (int i = 0; i < 360; i++) {
+    float ar = (-90.0f + (float)i) * (float)PI / 180.0f;
+    float cs = cosf(ar), sn = sinf(ar);
+    const bool lit = (prog > 0.002f && i <= litDeg);
+    for (int rr = 225; rr <= 227; rr++) {
+      int x = CX + (int)lroundf((float)rr * cs);
+      int y = CX + (int)lroundf((float)rr * sn);
+      if ((unsigned)x >= (unsigned)LCD_WIDTH || (unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+      int h = chordHalf[y];
+      if (!h || x < CX - h || x >= CX + h) continue;
+      uint16_t &px = fb[(size_t)y * LCD_WIDTH + x];
+      if (lit) px = (rr == 226) ? col : blend565(px, col, 170);
+      else px = blend565(px, 0x39E7, 68);
+    }
+  }
+  if (prog > 0.008f) {
+    float ar = (-90.0f + prog * 360.0f) * (float)PI / 180.0f;
+    aaDisc(CX + 226.0f * cosf(ar), CX + 226.0f * sinf(ar), 2.8f, MS_WHITE);
+  }
+}
+
+// 统一居中歌名 + 歌手（抗锯齿 Alpha 混色）
+static void drawMusicMetaAlphaCentered(int titleY, int artistY, int maxW) {
+  bool linked = mediaLinked();
+  if (hidMusicMode && linked && !appleMedia.available) {
+    printCentered("PHONE MEDIA KEYS", CX, titleY + 6, 2, MS_WHITE);
+    printCentered("OPEN MUSIC APP", CX, artistY + 4, 2, MS_SUB);
+  } else if (linked) {
+    if (imgs[5].showW > 0) drawMusicTextAlphaC(5, titleY, MS_WHITE, maxW, 255);
+    else printCentered("READY TO PLAY", CX, titleY + 6, 2, MS_SILVER);
+    if (imgs[6].showW > 0) drawMusicTextAlphaC(6, artistY, 0xC65A, maxW - 18, 224);
+  } else {
+    printCentered("PHONE OFFLINE", CX, titleY + 12, 3, MS_SUB);
+  }
+}
+
+static void drawMusicTimeCentered(int y, uint16_t col) {
+  double dur = 0, el = musicElapsedNow(&dur);
+  char buf[24];
+  if (dur > 0) {
+    int es = (int)el, ds = (int)dur;
+    snprintf(buf, sizeof(buf), "%d:%02d / %d:%02d", es / 60, es % 60, ds / 60, ds % 60);
+  } else {
+    snprintf(buf, sizeof(buf), musicPlaying ? "PLAYING" : "PAUSED");
+  }
+  printCentered(buf, CX, y, 2, col);
+}
+
+// ================= 黑胶唱片底盘（各向异性高光 + 精细微沟槽 + 柔和投影）=================
+static void drawVinylPlatter(int cx, int cy, int vinylR, int coverR) {
+  musicEnsureChords();
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const int shadowR = vinylR + 9;
+  const int shadowR2 = shadowR * shadowR;
+  const int vr2 = vinylR * vinylR;
+  const int cr2 = (coverR - 1) * (coverR - 1);
+  for (int y = cy - shadowR; y <= cy + shadowR + 4; y++) {
+    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+    int ch = chordHalf[y];
+    if (!ch) continue;
+    int dy = y - cy;
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    for (int x = cx - shadowR; x <= cx + shadowR; x++) {
+      if (x < CX - ch || x >= CX + ch) continue;
+      int dx = x - cx;
+      int d2 = dx * dx + dy * dy;
+      if (d2 <= cr2) continue;                         // 内圆留给旋盘
+      if (d2 > vr2) {
+        // 唱片外柔和阴影（微偏下）
+        int sdy = dy - 3;
+        int sd2 = dx * dx + sdy * sdy;
+        if (sd2 <= shadowR2) {
+          int a = (shadowR2 - sd2) * 128 / (shadowR2 - vr2 + 1);
+          if (a > 128) a = 128;
+          if (a > 0) row[x] = blend565(row[x], 0x0000, a);
+        }
+        continue;
+      }
+      float rr = sqrtf((float)d2);
+      // 经典黑胶双瓣对角光泽（135° / 315° 蝴蝶结高光）
+      float diag = (float)(dx + dy) / (rr * 1.4142f);
+      float sheen = 1.0f - fabsf(diag);
+      sheen = sheen * sheen * sheen;
+      int v = 13 + (int)(sheen * 36.0f);
+      int ri = (int)rr;
+      if ((ri % 3) == 0) v -= 5;                       // 精细密沟槽
+      if ((ri % 11) == 0) v += 5;                      // 分轨亮环
+      if (rr > vinylR - 2.2f) v += 24;                 // 外缘高光倒角
+      else if (rr < coverR + 3.0f) v += 14;            // 内圈过渡台阶
+      row[x] = msRgb(v, v + 1, v + 4);
+    }
+  }
+}
+
+// ================= Hi-Fi 唱针 A（用户确认：CNC 双环云台 + 配重块 + 银色 S 臂 + 炭黑唱头）=================
+// 严格落在 x∈[312..390), y∈[44..238) 矩形内，与中心 240² 旋盘框 [154..314) 零重叠！
+#define M0_VINYL_CY 174
+#define M0_VINYL_R  114
+#define M0_COVER_R  77
+#define M0_DISC_X   154
+#define M0_DISC_Y   96
+#define M0_DISC_W   160
+#define M0_DISC_H   158
+#define M0_ARM_X    312
+#define M0_ARM_Y    44
+#define M0_ARM_W    78
+#define M0_ARM_H    194
+#define M0_TIME_X   128
+#define M0_TIME_Y   382
+#define M0_TIME_W   210
+#define M0_TIME_H   26
+
+static uint16_t *m0ArmBg  = nullptr;
+static uint16_t *m0TimeBg = nullptr;
+static bool m0ArmDirty = false;
+
+static inline void msArmPut(int x, int y, uint16_t c, int a) {
+  if ((unsigned)x >= (unsigned)LCD_WIDTH || (unsigned)y >= (unsigned)LCD_HEIGHT) return;
+  int h = chordHalf[y];
+  if (!h || x < CX - h || x >= CX + h) return;
+  uint16_t &px = gfx->getFramebuffer()[(size_t)y * LCD_WIDTH + x];
+  px = (a >= 255) ? c : blend565(px, c, a);
+}
+
+static void msArmDot(float fx, float fy, float r, uint16_t c, int a) {
+  int x0 = (int)floorf(fx - r - 1), x1 = (int)ceilf(fx + r + 1);
+  int y0 = (int)floorf(fy - r - 1), y1 = (int)ceilf(fy + r + 1);
+  for (int y = y0; y <= y1; y++) {
+    for (int x = x0; x <= x1; x++) {
+      float d = sqrtf((x - fx) * (x - fx) + (y - fy) * (y - fy));
+      if (d > r + 0.8f) continue;
+      int aa = d <= r - 0.3f ? a : (int)(a * (r + 0.8f - d) / 1.1f);
+      if (aa > 0) msArmPut(x, y, c, aa);
+    }
+  }
+}
+
+static void drawHiFiTonearmA(float t) {
+  if (t < 0) t = 0; else if (t > 1) t = 1;
+  musicEnsureChords();
+  const float px = 345.0f, py = 82.0f;
+  // 旋转角：t=0 停在黑胶外侧(-0.24 rad)，t=1 优雅落入外圈黑胶沟槽(+0.16 rad，针尖 r≈98px 不压封面)
+  const float rot = -0.24f + 0.40f * t;
+  const float cs = cosf(rot), sn = sinf(rot);
+  // 局部系：u 沿主轴向下，v 垂直向右；转回屏幕系
+  auto toScreen = [&](float u, float v, float &sx, float &sy) {
+    sx = px - u * sn + v * cs;
+    sy = py + u * cs + v * sn;
+  };
+  // S 形唱臂中心曲线（u ∈ [0, 126]）
+  auto sCurveV = [&](float u) -> float {
+    float s = u / 126.0f;
+    if (s < 0.56f) return 10.5f * sinf(s / 0.56f * (float)PI);
+    float q = (s - 0.56f) / 0.44f;
+    return -13.0f * q * q;
+  };
+
+  // 1. 尾部配重块（u ∈ [-24, -10]）
+  for (float u = -23.0f; u <= -11.0f; u += 1.2f) {
+    float sx, sy;
+    toScreen(u, 0, sx, sy);
+    msArmDot(sx + 2.5f, sy + 3.0f, 7.5f, 0x0000, 90);
+    msArmDot(sx, sy, 6.8f, msRgb(56, 62, 72), 255);
+    float hx, hy;
+    toScreen(u, -2.5f, hx, hy);
+    msArmDot(hx, hy, 2.2f, msRgb(176, 186, 198), 220);
+  }
+  // 配重银色环
+  {
+    float sx, sy;
+    toScreen(-17.0f, 0, sx, sy);
+    msArmDot(sx, sy, 7.2f, msRgb(186, 196, 210), 210);
+    msArmDot(sx, sy, 5.2f, msRgb(64, 70, 82), 255);
+  }
+
+  // 2. S 形拉丝银色管体（先投影，再银管主体，再高光脊线）
+  for (int i = 0; i <= 72; i++) {
+    float u = (float)i * (126.0f / 72.0f);
+    float v = sCurveV(u);
+    float sx, sy;
+    toScreen(u, v, sx, sy);
+    msArmDot(sx + 3.0f, sy + 4.0f, 3.3f, 0x0000, 85);
+  }
+  for (int i = 0; i <= 76; i++) {
+    float u = (float)i * (126.0f / 76.0f);
+    float v = sCurveV(u);
+    float sx, sy;
+    toScreen(u, v, sx, sy);
+    msArmDot(sx, sy, 2.6f, msRgb(182, 192, 206), 255);
+  }
+  for (int i = 0; i <= 76; i++) {
+    float u = (float)i * (126.0f / 76.0f);
+    float v = sCurveV(u) - 1.0f;
+    float sx, sy;
+    toScreen(u, v, sx, sy);
+    msArmDot(sx, sy, 1.0f, MS_WHITE, 220);
+  }
+
+  // 3. 炭黑斜切唱头 + 银色锁环 + 拨杆
+  float hx0, hy0, hx1, hy1;
+  toScreen(118.0f, sCurveV(118.0f), hx0, hy0);
+  toScreen(126.0f, sCurveV(126.0f), hx1, hy1);
+  float dtx = hx1 - hx0, dty = hy1 - hy0;
+  float dl = sqrtf(dtx * dtx + dty * dty);
+  if (dl < 0.01f) dl = 1.0f;
+  // 唱头略微再向内切角（拟真循迹角）
+  float angH = atan2f(dty, dtx) + 0.24f;
+  float ch = cosf(angH), sh = sinf(angH);
+  float nhx = -sh, nhy = ch;
+  // 锁紧银环
+  msArmDot(hx1, hy1, 3.8f, msRgb(215, 224, 234), 255);
+  // 唱头投影 + 炭黑壳体
+  for (float a = 0.0f; a <= 18.0f; a += 0.9f) {
+    for (float b = -4.5f; b <= 4.5f; b += 0.9f) {
+      float fx = hx1 + a * ch + b * nhx;
+      float fy = hy1 + a * sh + b * nhy;
+      msArmPut((int)lroundf(fx + 2.5f), (int)lroundf(fy + 3.5f), 0x0000, 75);
+    }
+  }
+  for (float a = 0.0f; a <= 18.0f; a += 0.8f) {
+    for (float b = -4.5f; b <= 4.5f; b += 0.8f) {
+      float fx = hx1 + a * ch + b * nhx;
+      float fy = hy1 + a * sh + b * nhy;
+      uint16_t hc = (b < -2.2f) ? msRgb(86, 94, 108) : (a > 14.0f ? msRgb(38, 42, 52) : msRgb(24, 28, 36));
+      msArmPut((int)lroundf(fx), (int)lroundf(fy), hc, 255);
+    }
+  }
+  // 唱头侧银色拨指（finger lift）
+  for (float k = 0.0f; k <= 8.0f; k += 0.8f) {
+    float fx = hx1 + (7.0f + k * 0.45f) * ch + (-4.5f - k * 0.85f) * nhx;
+    float fy = hy1 + (7.0f + k * 0.45f) * sh + (-4.5f - k * 0.85f) * nhy;
+    msArmDot(fx, fy, 1.0f, msRgb(210, 220, 232), 240);
+  }
+  // 针尖青白微光指示点
+  msArmDot(hx1 + 16.5f * ch, hy1 + 16.5f * sh, 1.7f, t > 0.7f ? MS_CYAN : msRgb(140, 148, 160), 255);
+
+  // 4. CNC 双环云台底座（在枢轴顶层压住）
+  msArmDot(px + 2.0f, py + 3.0f, 19.0f, 0x0000, 110);
+  msArmDot(px, py, 17.5f, msRgb(152, 164, 178), 255);
+  msArmDot(px - 1.5f, py - 1.5f, 15.5f, msRgb(208, 218, 230), 190);
+  msArmDot(px, py, 13.0f, msRgb(26, 30, 38), 255);
+  msArmDot(px, py, 9.2f, msRgb(166, 178, 192), 255);
+  msArmDot(px - 1.0f, py - 1.0f, 7.2f, msRgb(226, 234, 244), 200);
+  msArmDot(px, py, 3.2f, msRgb(48, 54, 66), 255);
+}
+
+// ================= 样式 0：经典黑胶（Hi-Fi 唱针 · 默认 · 无「词·切换」小胶囊）=================
+static void drawMusicStyle0Vinyl() {
+  cfReleaseResident();
+  drawMusicAmbient();
+  double dur = 0, el = musicElapsedNow(&dur);
+  drawMusicOuterProgressArc(dur > 0 ? (float)(el / dur) : 0.0f, coverAccent);
+
+  // 1. 黑胶唱片盘
+  drawVinylPlatter(CX, M0_VINYL_CY, M0_VINYL_R, M0_COVER_R);
+
+  // 2. 捕获纯静态背景块（唱臂区 + 时间区），供 30+fps 局部刷屏与 1Hz 时间更新零整页重画
+  if (!m0ArmBg)  m0ArmBg  = (uint16_t *)ps_malloc((size_t)M0_ARM_W * M0_ARM_H * 2);
+  if (!m0TimeBg) m0TimeBg = (uint16_t *)ps_malloc((size_t)M0_TIME_W * M0_TIME_H * 2);
+  if (m0ArmBg)  msRectSave(m0ArmBg,  M0_ARM_X,  M0_ARM_Y,  M0_ARM_W,  M0_ARM_H);
+  if (m0TimeBg) msRectSave(m0TimeBg, M0_TIME_X, M0_TIME_Y, M0_TIME_W, M0_TIME_H);
+
+  // 3. 高清 240² 旋盘封面 + Hi-Fi 唱针 A
+  drawSpinningCoverDisc(CX, M0_VINYL_CY, M0_COVER_R, coverAngle, 0xCE79, true);
+  drawHiFiTonearmA(tonearmT);
+  m0ArmDirty = false;
+
+  // 4. 左右对称磨砂圆键（|< / >|）
+  const int bx[2] = { 62, 404 };
+  const int by = 248;
+  for (int k = 0; k < 2; k++) {
+    int bi = (k == 0) ? 0 : 2;
+    bool en = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(bi)) : (mediaLinked() && musicHave);
+    drawMusicGlassButton(bx[k], by, 27, en, en && musicPressed == bi);
+    drawMusicControlIcons(bx[k], by, bi, false, musicPlaying, en ? MS_WHITE : 0x7BEF);
+  }
+
+  // 5. 底部歌名 / 歌手 / 时间（整片 y>=288 皆为歌词切换大热区，取消「词·切换」小胶囊）
+  drawMusicMetaAlphaCentered(300, 344, 304);
+  drawMusicTimeCentered(387, MS_SILVER);
+  // 极简底部三点装饰（提示可点按展开歌词，但不破坏画面纯净）
+  aaDisc(CX - 10, 418, 2.0f, musicLyrics ? coverAccent : 0x52AA);
+  aaDisc(CX,      418, 2.0f, musicLyrics ? MS_WHITE    : 0x6B6F);
+  aaDisc(CX + 10, 418, 2.0f, musicLyrics ? coverAccent : 0x52AA);
+
+  musicTimeDirty = false;
+  needFlush = true;
+  musicChromeReady = false;
+}
+
+static void drawMusicStyle0PartialSpin() {
+  drawSpinningCoverDisc(CX, M0_VINYL_CY, M0_COVER_R, coverAngle, 0xCE79, true);
+  flushRect(M0_DISC_X, M0_DISC_Y, M0_DISC_W, M0_DISC_H);
+}
+
+static void drawMusicStyle0PartialTonearm() {
+  if (!m0ArmBg) { drawMusicStyle0Vinyl(); return; }
+  msRectLoad(m0ArmBg, M0_ARM_X, M0_ARM_Y, M0_ARM_W, M0_ARM_H);
+  drawHiFiTonearmA(tonearmT);
+  m0ArmDirty = false;
+  flushRect(M0_ARM_X, M0_ARM_Y, M0_ARM_W, M0_ARM_H);
+}
+
+static void drawMusicStyle0PartialTime() {
+  if (!m0TimeBg) { musicDirty = true; return; }
+  msRectLoad(m0TimeBg, M0_TIME_X, M0_TIME_Y, M0_TIME_W, M0_TIME_H);
+  drawMusicTimeCentered(387, MS_SILVER);
+  musicTimeDirty = false;
+  flushRect(M0_TIME_X, M0_TIME_Y, M0_TIME_W, M0_TIME_H);
+}
+
+// ================= 样式 1：悬浮唱片（无黑胶框 + 单行歌词 + 底部毛玻璃胶囊）=================
+#define M1_DISC_CY  146
+#define M1_DISC_R   90
+#define M1_DISC_X   142
+#define M1_DISC_Y   54
+#define M1_DISC_W   184
+#define M1_DISC_H   184
+#define M1_CAP_Y    388
+#define M1_CAP_W    228
+#define M1_CAP_H    54
+#define M1_TIME_X   128
+#define M1_TIME_Y   322
+#define M1_TIME_W   210
+#define M1_TIME_H   24
+
+static uint16_t *m1TimeBg = nullptr;
+
+static void drawMusicFloatingCapsule(int cy, int w, int h) {
+  musicEnsureChords();
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const int x0 = CX - w / 2, x1 = x0 + w;
+  const int y0 = cy - h / 2, y1 = y0 + h;
+  const int rad = h / 2;
+  for (int y = y0; y < y1; y++) {
+    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+    int ch = chordHalf[y];
+    if (!ch) continue;
+    int dy = y - cy;
+    int xa = max(x0, CX - ch), xb = min(x1, CX + ch);
+    for (int x = xa; x < xb; x++) {
+      int dx = 0;
+      if (x < x0 + rad) dx = (x0 + rad) - x;
+      else if (x > x1 - rad) dx = x - (x1 - rad);
+      int d2 = dx * dx + dy * dy;
+      if (d2 > rad * rad) continue;
+      uint16_t &px = fb[(size_t)y * LCD_WIDTH + x];
+      bool rim = (d2 >= (rad - 1) * (rad - 1)) || y == y0 || y == y1 - 1;
+      if (rim) px = blend565(px, MS_WHITE, y < cy ? 115 : 55);
+      else px = blend565(px, msRgb(20, 26, 38), 145);
+    }
+  }
+  const int xs[3] = { CX - 72, CX, CX + 72 };
+  for (int i = 0; i < 3; i++) {
+    bool en = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : (mediaLinked() && musicHave);
+    if (i == 1) {
+      uint16_t fill = !en ? 0x6B6F : (musicPressed == 1 ? 0xCE79 : MS_WHITE);
+      aaDisc((float)xs[i], (float)cy, 22.0f, fill);
+      drawMusicControlIcons(xs[i], cy, 1, false, musicPlaying, 0x0841);
+    } else {
+      if (en && musicPressed == i) aaDisc((float)xs[i], (float)cy, 20.0f, blend565(0x0841, MS_WHITE, 85));
+      drawMusicControlIcons(xs[i], cy, i, false, musicPlaying, en ? MS_WHITE : 0x6B6F);
+    }
+  }
+}
+
+static void drawMusicStyle1Floating() {
+  cfReleaseResident();
+  drawMusicAmbient();
+  double dur = 0, el = musicElapsedNow(&dur);
+  drawMusicOuterProgressArc(dur > 0 ? (float)(el / dur) : 0.0f, coverAccent);
+
+  // 悬浮唱片柔和底部投影
+  musicEnsureChords();
+  uint16_t *fb = gfx->getFramebuffer();
+  if (fb) {
+    const int sr = M1_DISC_R + 12, sr2 = sr * sr, r2 = M1_DISC_R * M1_DISC_R;
+    for (int y = M1_DISC_CY - sr; y <= M1_DISC_CY + sr + 6; y++) {
+      if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+      int ch = chordHalf[y];
+      if (!ch) continue;
+      int dy = y - (M1_DISC_CY + 5);
+      for (int x = CX - sr; x <= CX + sr; x++) {
+        if (x < CX - ch || x >= CX + ch) continue;
+        int dx = x - CX;
+        int d2 = dx * dx + dy * dy;
+        if (d2 > sr2 || d2 < r2 - 200) continue;
+        int a = (sr2 - d2) * 110 / (sr2 - r2 + 200);
+        if (a > 110) a = 110;
+        if (a > 0) fb[(size_t)y * LCD_WIDTH + x] = blend565(fb[(size_t)y * LCD_WIDTH + x], 0x0000, a);
+      }
+    }
+  }
+
+  // 高清 240² 无黑胶框悬浮旋转封面
+  drawSpinningCoverDisc(CX, M1_DISC_CY, M1_DISC_R, coverAngle, MS_WHITE, false);
+
+  // 歌名 / 歌手 / 单行高亮歌词预览（无歌词时显示时间，保存局部快照）
+  drawMusicMetaAlphaCentered(248, 288, 316);
+  if (!m1TimeBg) m1TimeBg = (uint16_t *)ps_malloc((size_t)M1_TIME_W * M1_TIME_H * 2);
+  if (m1TimeBg) msRectSave(m1TimeBg, M1_TIME_X, M1_TIME_Y, M1_TIME_W, M1_TIME_H);
+  if (mediaLinked() && musicLyricsReady()) {
+    drawMusicTextAlphaC(12, 322, coverAccent, 290, 240);
+  } else {
+    drawMusicTimeCentered(326, MS_SUB);
+  }
+
+  // 底部磨砂胶囊三键
+  drawMusicFloatingCapsule(M1_CAP_Y, M1_CAP_W, M1_CAP_H);
+  musicTimeDirty = false;
+  needFlush = true;
+  musicChromeReady = false;
+}
+
+static void drawMusicStyle1PartialSpin() {
+  drawSpinningCoverDisc(CX, M1_DISC_CY, M1_DISC_R, coverAngle, MS_WHITE, false);
+  flushRect(M1_DISC_X, M1_DISC_Y, M1_DISC_W, M1_DISC_H);
+}
+
+static void drawMusicStyle1PartialTime() {
+  if (mediaLinked() && musicLyricsReady()) { musicTimeDirty = false; return; }
+  if (!m1TimeBg) { musicDirty = true; return; }
+  msRectLoad(m1TimeBg, M1_TIME_X, M1_TIME_Y, M1_TIME_W, M1_TIME_H);
+  drawMusicTimeCentered(326, MS_SUB);
+  musicTimeDirty = false;
+  flushRect(M1_TIME_X, M1_TIME_Y, M1_TIME_W, M1_TIME_H);
+}
+
+// ================= 样式 3（常驻沉浸歌词）& 全风格一键 3 行滚动歌词浮层 =================
+#define M3_MINI_CX 108
+#define M3_MINI_CY 68
+#define M3_MINI_VR 22
+#define M3_MINI_CR 15
+
+static void drawMusicDarkScrim(int alpha) {
+  musicEnsureChords();
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  for (int y = 0; y < LCD_HEIGHT; y++) {
+    int ch = chordHalf[y];
+    if (!ch) continue;
+    int xa = max(0, CX - ch), xb = min(LCD_WIDTH, CX + ch);
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    for (int x = xa; x < xb; x++) row[x] = blend565(row[x], 0x0000, alpha);
+  }
+}
+
+static void drawMusic3LineLyricsBlock(int yLine0, int yLine1, int yLine2) {
+  const bool linked = mediaLinked();
+  if (linked && musicLyricsReady()) {
+    drawMusicTextAlphaC(12, yLine0, MS_WHITE, 376, 255);
+    if (imgs[13].showW > 0) drawMusicTextAlphaC(13, yLine1, 0xBDD8, 344, 205);
+    if (imgs[14].showW > 0) drawMusicTextAlphaC(14, yLine2, 0x7BEF, 308, 148);
+  } else if (!linked) {
+    printCentered("PHONE OFFLINE", CX, yLine1 - 6, 2, MS_SUB);
+  } else if (!musicLyrics) {
+    printCentered("LYRICS OFF", CX, yLine0 + 18, 2, MS_SILVER);
+    printCentered("ENABLE IN APP", CX, yLine1 + 2, 2, MS_DIM);
+  } else {
+    printCentered("MATCHING LYRICS...", CX, yLine0 + 22, 2, MS_SILVER);
+    printCentered("TAP SCREEN TO PLAY/PAUSE", CX, yLine1 + 8, 1, MS_DIM);
+  }
+}
+
+// 样式 0/1/2 一键切入的 3 行滚动歌词浮层（1:1 对齐参考视频结构）
+static void drawMusicLyricOverlay() {
+  drawMusicAmbient();
+  drawMusicDarkScrim(126);
+  double dur = 0, el = musicElapsedNow(&dur);
+  drawMusicOuterProgressArc(dur > 0 ? (float)(el / dur) : 0.0f, coverAccent);
+
+  // 顶部紧凑歌名 + 歌手
+  drawMusicMetaAlphaCentered(48, 88, 274);
+  gfx->drawFastHLine(128, 126, 210, 0x2965);
+
+  // 中央 3 行层级滚动歌词
+  drawMusic3LineLyricsBlock(154, 222, 270);
+
+  // 底部播放态 + 青边高亮「PLAYER」返回大胶囊（整个 y>=326 轻点即回播放器）
+  {
+    const uint16_t stCol = musicPlaying ? 0x262B : 0xFD02;
+    char stBuf[24];
+    if (dur > 0) {
+      int es = (int)el;
+      snprintf(stBuf, sizeof(stBuf), "%s  %d:%02d", musicPlaying ? "PLAYING" : "PAUSED", es / 60, es % 60);
+    } else {
+      snprintf(stBuf, sizeof(stBuf), "%s", musicPlaying ? "PLAYING" : "PAUSED");
+    }
+    int sw = (int)strlen(stBuf) * 12;
+    aaDisc((float)(CX - sw / 2 - 12), 342.0f, 4.0f, stCol);
+    printCentered(stBuf, CX + 4, 335, 2, MS_SILVER);
+  }
+  {
+    const int pw = 176, ph = 46, px0 = CX - pw / 2, py0 = 366, rad = 23;
+    uint16_t *fb = gfx->getFramebuffer();
+    if (fb) {
+      for (int y = py0; y < py0 + ph; y++) {
+        int dy = y - (py0 + rad);
+        for (int x = px0; x < px0 + pw; x++) {
+          int dx = 0;
+          if (x < px0 + rad) dx = (px0 + rad) - x;
+          else if (x > px0 + pw - rad) dx = x - (px0 + pw - rad);
+          int d2 = dx * dx + dy * dy;
+          if (d2 > rad * rad) continue;
+          uint16_t &p = fb[(size_t)y * LCD_WIDTH + x];
+          if (d2 >= (rad - 2) * (rad - 2)) p = blend565(p, MS_CYAN, 225);
+          else p = blend565(p, msRgb(10, 28, 42), 185);
+        }
+      }
+    }
+    // 简约音符 + 返回标签
+    const int nx = CX - 50, ny = py0 + 24;
+    gfx->fillCircle(nx - 5, ny + 4, 3, MS_CYAN);
+    gfx->fillCircle(nx + 4, ny + 2, 3, MS_CYAN);
+    gfx->fillRect(nx - 3, ny - 8, 2, 12, MS_CYAN);
+    gfx->fillRect(nx + 6, ny - 10, 2, 12, MS_CYAN);
+    gfx->fillRect(nx - 3, ny - 10, 11, 3, MS_CYAN);
+    printCentered("PLAYER", CX + 14, py0 + 16, 2, MS_WHITE);
+  }
+
+  musicTimeDirty = false;
+  needFlush = true;
+  musicChromeReady = false;
+}
+
+// 样式 3：常驻沉浸歌词页（顶部迷你旋盘 + 3 行歌词 + 底部三键）
+static void drawMusicStyle3Lyrics() {
+  cfReleaseResident();
+  drawMusicAmbient();
+  drawMusicDarkScrim(118);
+  double dur = 0, el = musicElapsedNow(&dur);
+  drawMusicOuterProgressArc(dur > 0 ? (float)(el / dur) : 0.0f, coverAccent);
+
+  // 顶部迷你黑胶 + 歌名/歌手
+  drawVinylPlatter(M3_MINI_CX, M3_MINI_CY, M3_MINI_VR, M3_MINI_CR);
+  drawSpinningCoverDisc(M3_MINI_CX, M3_MINI_CY, M3_MINI_CR, coverAngle, 0xCE79, true);
+  if (mediaLinked() && !(hidMusicMode && !appleMedia.available)) {
+    if (imgs[5].showW > 0) drawMusicTextAlphaLeft(5, 142, 46, 224, MS_WHITE, 255);
+    else printCentered("READY TO PLAY", CX + 30, 52, 2, MS_SILVER);
+    if (imgs[6].showW > 0) drawMusicTextAlphaLeft(6, 142, 78, 212, 0xC65A, 220);
+  } else if (!mediaLinked()) {
+    printCentered("PHONE OFFLINE", CX + 28, 60, 2, MS_SUB);
+  }
+  gfx->drawFastHLine(108, 108, 250, 0x2965);
+
+  // 中央 3 行歌词
+  drawMusic3LineLyricsBlock(136, 206, 254);
+
+  // 时间 + 底部三磨砂键
+  drawMusicTimeCentered(318, MS_SUB);
+  const int by = 380;
+  const int xs[3] = { CX - 84, CX, CX + 84 };
+  for (int i = 0; i < 3; i++) {
+    int r = (i == 1) ? 30 : 25;
+    bool en = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : (mediaLinked() && musicHave);
+    if (i == 1) {
+      aaDisc((float)xs[i], (float)by, (float)r, !en ? 0x6B6F : (musicPressed == 1 ? 0xCE79 : MS_WHITE));
+      drawMusicControlIcons(xs[i], by, 1, false, musicPlaying, 0x0841);
+    } else {
+      drawMusicGlassButton(xs[i], by, r, en, en && musicPressed == i);
+      drawMusicControlIcons(xs[i], by, i, false, musicPlaying, en ? MS_WHITE : 0x7BEF);
+    }
+  }
+
+  musicTimeDirty = false;
+  needFlush = true;
+  musicChromeReady = false;
+}
+
+static void drawMusicStyle3PartialSpin() {
+  drawSpinningCoverDisc(M3_MINI_CX, M3_MINI_CY, M3_MINI_CR, coverAngle, 0xCE79, true);
+  flushRect(M3_MINI_CX - M3_MINI_CR - 2, M3_MINI_CY - M3_MINI_CR - 2, 36, 36);
+}
+
+// ================= 样式 2：封面流 Cover Flow（128² JPEG 队列 + 240² 中央主卡）=================
 #define CF_CY 170
 struct CFGeom { int xL, xR; int32_t tl16, tr16, bl16, br16; float dim; };
 
-// pos → (w, h, cx, tl, tr, bl, br, dim)；tl/tr/bl/br 是相对 cy±h/2 的收敛偏移，
-// 左右边竖直 + 上下边向远侧收敛 = rotateY 的一阶近似。
 static const float CF_KEYS[7][9] = {
   {-2.0f,  30, 126,  95,  20,  10, -20, -10, 0.40f},
   {-1.0f,  36, 140, 131,  14,   5, -14,  -5, 0.52f},
@@ -838,31 +854,27 @@ static void cfGeom(float pos, CFGeom &g) {
   g.br16 = (int32_t)((CF_CY + h / 2 + br) * 65536.0f);
 }
 
-// 老 App（无 type 12）兜底：3 张不同色调的渐变占位，仍是 3 张不同卡，不崩不闪。
 static uint16_t *cfPlaceholderBuf[CFQ_SLOTS] = {nullptr, nullptr, nullptr};
 static const uint16_t *cfPlaceholder(int slot) {
-  uint16_t **buf = cfPlaceholderBuf;
-  if (!buf[slot]) {
-    buf[slot] = (uint16_t *)ps_malloc(CFQ_RAW);
-    if (!buf[slot]) return nullptr;
+  if (!cfPlaceholderBuf[slot]) {
+    cfPlaceholderBuf[slot] = (uint16_t *)ps_malloc(CFQ_RAW);
+    if (!cfPlaceholderBuf[slot]) return nullptr;
     const uint16_t pal[CFQ_SLOTS] = {0x2A4A, 0xA145, 0x4B2D};
     for (int y = 0; y < CFQ_PX; y++) for (int x = 0; x < CFQ_PX; x++) {
-      int k = 18 + (((x + y) >> 3) & 3) * 5;
-      buf[slot][y * CFQ_PX + x] = musicDim565(pal[slot], (uint32_t)k);
+      int k = 18 + (((x + y) >> 4) & 3) * 5;
+      cfPlaceholderBuf[slot][(size_t)y * CFQ_PX + x] = musicDim565(pal[slot], (uint32_t)k);
     }
   }
-  return buf[slot];
+  return cfPlaceholderBuf[slot];
 }
 
-// FO-225c：type 12 未到位时别让 7 个卡位全 fallback 到同一张 coverImg
-// （实机表现「所有封面都一样」）。按 slot 从当前封派生三张不同裁切 + 冷暖色调的变体。
 static uint16_t *cfFallback[CFQ_SLOTS] = {nullptr, nullptr, nullptr};
 static unsigned long cfFallbackAt = 0;
 static void cfBuildFallback() {
   if (!coverValid || !coverImg || coverW <= 0 || coverH <= 0) return;
   for (int s = 0; s < CFQ_SLOTS; s++) {
     if (!cfFallback[s]) cfFallback[s] = (uint16_t *)ps_malloc(CFQ_RAW);
-    if (!cfFallback[s]) return;                 // 分配不全就不更新时间戳，下次再试
+    if (!cfFallback[s]) return;
   }
   for (int s = 0; s < CFQ_SLOTS; s++) {
     const float u0 = (s == 0) ? 0.02f : (s == 2) ? 0.46f : 0.0f;
@@ -874,22 +886,14 @@ static void cfBuildFallback() {
       if (sy >= coverH) sy = coverH - 1;
       uint16_t c = coverImg[(size_t)sy * coverW + sx];
       int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
-      if (s == 0) {                              // 冷青
-        r = r * 10 / 32; g = min(63, g * 24 / 32 + 8); b = min(31, b * 20 / 32 + 4);
-      } else if (s == 2) {                       // 暖紫
-        r = min(31, r * 26 / 32 + 5); g = g * 16 / 32; b = min(31, b * 22 / 32 + 6);
-      }
-      cfFallback[s][y * CFQ_PX + x] = (uint16_t)((r << 11) | (g << 5) | b);
+      if (s == 0) { r = r * 10 / 32; g = min(63, g * 24 / 32 + 8); b = min(31, b * 20 / 32 + 4); }
+      else if (s == 2) { r = min(31, r * 26 / 32 + 5); g = g * 16 / 32; b = min(31, b * 22 / 32 + 6); }
+      cfFallback[s][(size_t)y * CFQ_PX + x] = (uint16_t)((r << 11) | (g << 5) | b);
     }
   }
   cfFallbackAt = coverSpinAt;
 }
 
-// 离开封面流（musicStyle != 7）释放只进不出的常驻缓冲：cfBandBg 约 139.9KB +
-// cfFallback 3×8KB + 占位图 3×8KB ≈ 188KB，全部懒分配可重建（下次进样式7 自动再申请）。
-// cfCovers/cfPending 的 slot 0/2 由 RasterDecoder releaseCoverQueueExtras 释放，slot 1
-// 保留给音乐背景，不在这里动。调用点：各非 7 主题绘制入口 + cfSnapTick 门控（懒释放，
-// 切样式后下一次画音乐页即回收）；CommandReceiver 切样式处也可直接调（前向声明在 DeviceContext）。
 void cfReleaseResident() {
   bool freed = false;
   if (cfBandBg) { free(cfBandBg); cfBandBg = nullptr; freed = true; }
@@ -902,9 +906,14 @@ void cfReleaseResident() {
                            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 
-static const uint16_t *cfSrcFor(int slot, int &sw, int &sh) {
+static const uint16_t *cfSrcFor(int slot, bool isHeroCenter, int &sw, int &sh) {
+  // 中央主卡且静止对齐当前曲目时，优先使用原生 240×240 高清主封面！
+  if (isHeroCenter && slot == 1 && cfShift == 0 && coverValid && coverImg && coverW >= 160) {
+    sw = coverW; sh = coverH; return coverImg;
+  }
   if (cfSlotOk[slot] && cfCovers[slot]) { sw = CFQ_PX; sh = CFQ_PX; return cfCovers[slot]; }
   if (coverValid && coverImg && coverW > 0 && coverH > 0) {
+    if (slot == 1) { sw = coverW; sh = coverH; return coverImg; }
     if (cfFallbackAt != coverSpinAt || !cfFallback[slot]) cfBuildFallback();
     if (cfFallback[slot]) { sw = CFQ_PX; sh = CFQ_PX; return cfFallback[slot]; }
   }
@@ -912,7 +921,6 @@ static const uint16_t *cfSrcFor(int slot, int &sw, int &sh) {
   return cfPlaceholder(slot);
 }
 
-// 一张透视卡：按列扫描，u 决定该列顶/底边，v 逐行累加；圆角与圆屏都在这里裁掉。
 static void cfCard(const uint16_t *src, int sw, int sh, const CFGeom &g) {
   if (!src || sw <= 0 || sh <= 0 || g.xR <= g.xL) return;
   uint16_t *fb = gfx->getFramebuffer();
@@ -959,7 +967,6 @@ static void cfCard(const uint16_t *src, int sw, int sh, const CFGeom &g) {
   }
 }
 
-// 倒影：取卡底上方若干行，按 j 二次衰减混到卡底下方（无模糊核，零额外缓冲）。
 static void cfMirror(const CFGeom &g, int mh, int strength) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb || mh <= 0) return;
@@ -983,7 +990,6 @@ static void cfMirror(const CFGeom &g, int mh, int strength) {
   }
 }
 
-// 中央卡 1px 亮边（效果图 B 的干净描边），只写卡带内圆内像素。
 static void cfOutline(const CFGeom &g) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
@@ -1000,19 +1006,16 @@ static void cfOutline(const CFGeom &g) {
   for (int y = yt; y <= yb; y++) { put(xa, y); put(xb, y); }
 }
 
-// 远→近铺 7 个卡位；每张都按 phase 重算几何，不是位图平移。
 static void cfDrawDeck(float phase) {
   musicEnsureChords();
   for (int idx = 4; idx >= -2; idx--) {
     const float pos = (float)idx - phase;
     if (pos < -2.0f || pos > 4.0f) continue;
     CFGeom g; cfGeom(pos, g);
-    // FO-225e：App 协议 slot 0=上一首 / 1=当前 / 2=下一首候选。静止（phase=0、shift=0）
-    // 时中央卡 idx=0 必须落在 slot 1；旧写法 idx=0→slot 0 会让中央显示「上一首」、
-    // 而背景用真·当前封，实机看成「背景是下一张」。+1 偏移后左右卡也回到正确语义。
     int slot = ((idx + 1 + cfShift) % CFQ_SLOTS + CFQ_SLOTS) % CFQ_SLOTS;
     int sw = 0, sh = 0;
-    const uint16_t *src = cfSrcFor(slot, sw, sh);
+    const bool isHero = (idx == 0 && fabsf(phase) < 0.05f);
+    const uint16_t *src = cfSrcFor(slot, isHero, sw, sh);
     if (!src) continue;
     cfCard(src, sw, sh, g);
     float a = fabsf(pos); if (a > 1.0f) a = 1.0f;
@@ -1023,9 +1026,6 @@ static void cfDrawDeck(float phase) {
   }
 }
 
-// FO-225e：底栏播控重做。原来左右键只是 12×18 的裸三角 + 3px 竖条，既小又没边界；
-// 现在用一枚淡玻璃胶囊把三键收成一组，左右放大为 r19 磨砂圆钮（亮灰外环 + 双三角
-// 图标），主播放键 r22 加白环 / 内环 / 顶部高光弧，按下时对应键提亮。
 static void cfCtrlPill(int by) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
@@ -1041,17 +1041,14 @@ static void cfCtrlPill(int by) {
       int dx = 0, dy = 0;
       if (x < x0 + rr) dx = x0 + rr - x; else if (x > x1 - rr) dx = x - (x1 - rr);
       if (y < y0 + rr) dy = y0 + rr - y; else if (y > y1 - rr) dy = y - (y1 - rr);
-      if (dx * dx + dy * dy > rr * rr) continue;      // 胶囊圆角
+      if (dx * dx + dy * dy > rr * rr) continue;
       uint16_t *px = &fb[(size_t)y * LCD_WIDTH + x];
-      if (y == y0 + 1 && x > x0 + rr && x < x1 - rr)
-        *px = blend565(*px, 0xBDF8, 70);              // 顶沿一道细高光
-      else
-        *px = blend565(*px, 0x0000, 52);              // 极淡深色玻璃，不盖住封面底
+      if (y == y0 + 1 && x > x0 + rr && x < x1 - rr) *px = blend565(*px, 0xBDF8, 80);
+      else *px = blend565(*px, 0x0000, 96);
     }
   }
 }
 
-// 现代播放器式切歌图标：竖条 + 两枚三角，比原来单三角更饱满、r19 圆钮里不显空。
 static void cfSkipIcon(int cx, int cy, int sign, uint16_t c) {
   for (int k = 0; k < 2; k++) {
     const int ox = sign * (k * 9 - 8);
@@ -1074,37 +1071,28 @@ static void cfCtrlButtons(int by, uint16_t *fb) {
   const bool mainPressed = musicPressed == 1;
   gfx->fillCircle(CX, by, 22, mainPressed ? 0xFFFF : 0xEF7D);
   gfx->drawCircle(CX, by, 23, 0xFFFF);
-  gfx->drawCircle(CX, by, 21, 0xBDF8);
-  for (int ang = 205; ang <= 335; ang += 4) {        // 上半圈柔和高光
-    const float ar = ang * (float)PI / 180.0f;
-    const int hx = CX + (int)lroundf(20.0f * cosf(ar));
-    const int hy = by + (int)lroundf(20.0f * sinf(ar));
-    if ((unsigned)hx >= (unsigned)LCD_WIDTH || (unsigned)hy >= (unsigned)LCD_HEIGHT) continue;
-    uint16_t *px = &fb[(size_t)hy * LCD_WIDTH + hx];
-    *px = blend565(*px, 0xFFFF, 110);
-  }
   drawMusicControlIcons(CX, by, 1, false, musicPlaying, 0x0000);
+  (void)fb;
 }
 
-// 卡带外的静态 chrome：标题 / 歌名 / 作者 / 进度 / 播控，只在整页重绘时画一次。
 static void cfChrome() {
-  printCentered("N O W   P L A Y I N G", CX, 58, 1, 0x73AE);
-  drawMusicMetaCentered(294, 340);
+  printCentered("N O W   P L A Y I N G", CX, 56, 1, MS_SUB);
+  drawMusicMetaAlphaCentered(292, 334, 304);
   double dur = 0, el = musicElapsedNow(&dur);
-  const int x0 = 104, barW = 258, py = 380;
-  gfx->fillRect(x0, py, barW, 3, 0x528A);
+  const int x0 = 104, barW = 258, py = 376;
+  gfx->fillRect(x0, py, barW, 3, 0x4228);
   int fill = 0;
   if (dur > 0) {
     fill = (int)(barW * constrain((float)(el / dur), 0.0f, 1.0f));
-    if (fill > 0) gfx->fillRect(x0, py, fill, 3, 0xEF7D);
+    if (fill > 0) gfx->fillRect(x0, py, fill, 3, coverAccent);
   }
-  gfx->fillCircle(x0 + fill, py + 1, 4, 0xFFFF);
+  gfx->fillCircle(x0 + fill, py + 1, 4, MS_WHITE);
   char lb[8], rb[8];
   int sec = (int)el, total = (int)dur;
   snprintf(lb, sizeof(lb), "%d:%02d", sec / 60, sec % 60);
   snprintf(rb, sizeof(rb), "%d:%02d", total / 60, total % 60);
   gfx->setTextSize(1);
-  gfx->setTextColor(0x73AE);
+  gfx->setTextColor(MS_SUB);
   gfx->setCursor(x0 - 8 - (int)strlen(lb) * 6, py - 4);
   gfx->print(lb);
   gfx->setCursor(x0 + barW + 8, py - 4);
@@ -1114,7 +1102,6 @@ static void cfChrome() {
   cfCtrlButtons(by, gfx->getFramebuffer());
 }
 
-// 卡带快照：整页重绘后保存「没有卡」的干净背景，拖动帧反复恢复它再画卡组。
 static void cfCaptureBand() {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
@@ -1134,7 +1121,6 @@ static void cfRestoreBand() {
            (size_t)CF_BAND_W * 2);
 }
 
-// 只推 318×220 局部脏矩形；旋转状态下 fastPushRect 退化成整屏 flushSync（已知坑）。
 static void cfDrawFrame() {
   if (!cfBandBg) return;
   cfRestoreBand();
@@ -1145,15 +1131,14 @@ static void cfDrawFrame() {
 static void drawMusicThemeCoverFlow() {
   drawMusicAmbient();
   cfChrome();
-  cfCaptureBand();                 // 必须在画卡组之前：存的是纯背景
-  cfDrawDeck(cfPhase);             // 中途被 musicDirty 打断也保持当前相位，不闪回
+  cfCaptureBand();
+  cfDrawDeck(cfPhase);
   needFlush = true;
   musicChromeReady = false;
 }
 
-// 切歌命令：与 musicTap 的 HID / AMS / legacy 三条路径保持一致。
 static void cfSendButton(int button) {
-  if (hidMusicMode) {
+  if (hidMusicMode && !wifi3dMode) {
     bool hidReady = hidMediaReady();
     if (!hidReady && !appleMedia.controlReady(button)) {
       musicAck = 7; musicAckUntil = millis() + 2500; musicDirty = true; return;
@@ -1175,29 +1160,21 @@ static void cfSendButton(int button) {
   musicDirty = true;
 }
 
-// FO-225f：从底栏 prev/next 按钮点按起一格吸附（与拖动松手共用 cfSnapTick 收尾）。
-// 之前点按钮只走 cfSendButton 发命令、卡组完全不滚；HID/AMS 第三方播放器往往不重发
-// 队列，于是封面流像卡死。这里让它和拖动一样先本地滚动一格作为即时反馈。
 static void cfStartSnap(int dir) {
-  if (musicStyle != 7) return;   // 非封面流样式不许起吸附（防切样式后残留状态误发切歌）
+  if (musicStyle != 2) return;
   if (cfSnap || cfGesture) return;
   if (dir != 1 && dir != -1) return;
-  cfSnapFrom = cfPhase;                 // 静止时为 0
+  cfSnapFrom = cfPhase;
   cfSnapTo = cfSnapFrom + (float)dir;
   cfSnapAt = millis(); cfFrameAt = 0;
   cfSnap = true;
-  musicDirty = true;                    // 触发主循环 cfSnapTick 分支
+  musicDirty = true;
   Serial.printf("[CFQ] tap-snap dir=%d\n", dir);
 }
 
-// 松手吸附：7 帧 ease-out ≈315ms，不做惯性甩动；最后一帧滚动队列并真的发切歌。
 static void cfSnapTick() {
-  if (musicStyle != 7) {
-    // 吸附进行中切走样式：整套取消——不提交 pending、不发切歌命令、相位归零，
-    // 并顺手释放封面流常驻缓冲。pending 缓冲内容作废（标志清零，缓冲留待复用/释放）。
-    cfSnap = false;
-    cfGesture = false;
-    cfAdvanceAuto = false;
+  if (musicStyle != 2) {
+    cfSnap = false; cfGesture = false; cfAdvanceAuto = false;
     cfPendingReady = false;
     cfPendingSlotOk[0] = cfPendingSlotOk[1] = cfPendingSlotOk[2] = false;
     cfPhase = 0.0f;
@@ -1205,7 +1182,7 @@ static void cfSnapTick() {
     return;
   }
   unsigned long now = millis();
-  if (now - cfFrameAt < 36) return;                 // musicA.103：≈28fps，与封面旋帧对齐
+  if (now - cfFrameAt < 34) return;
   cfFrameAt = now;
   float t = (now - cfSnapAt) / 315.0f;
   if (t >= 1.0f) t = 1.0f;
@@ -1215,12 +1192,11 @@ static void cfSnapTick() {
   cfSnap = false;
   const int dir = cfSnapTo > 0.5f ? 1 : (cfSnapTo < -0.5f ? -1 : 0);
   cfPhase = 0.0f;
-  // FO-225g：手机自动切歌的吸附——把缓冲的新封面一次性提交到当前队列，不回发切歌命令。
   if (cfAdvanceAuto) {
     if (cfPendingReady) {
       for (int s = 0; s < CFQ_SLOTS; s++) {
         if (cfPendingSlotOk[s] && cfPending[s]) {
-          uint16_t *tmp = cfCovers[s];          // 旧缓冲回收为下一轮 pending，避免反复分配/泄漏
+          uint16_t *tmp = cfCovers[s];
           cfCovers[s] = cfPending[s];
           cfPending[s] = tmp;
           cfSlotOk[s] = true;
@@ -1230,80 +1206,85 @@ static void cfSnapTick() {
       cfPendingReady = false;
     }
     cfAdvanceAuto = false;
-    musicBgDirty = true;                       // 背景绑 slot1，提交后再重建
-    Serial.printf("[CFQ] auto-advance committed ready=%d\n", (int)cfPendingReady);
-    musicDirty = true;                         // 整页重绘：卡组回到静止态（新当前封居中）
+    musicBgDirty = true;
+    musicDirty = true;
     return;
   }
   if (dir) {
-    cfShift += dir;                                // 本地队列先滚一格，手机重发后归零
+    cfShift += dir;
     cfSendButton(dir > 0 ? 2 : 0);
-    cfSelfAdvance = true; cfSelfAdvanceAt = millis();   // FO-225g：本机发过命令，2s 内忽略手机回环 #CFN
-    // 背景刻意不置 musicBgDirty：它固定绑队列 slot 1，等手机重发队列再重建，
-    // 否则吸附瞬间会提前显示成「下一张」的背景。
-    Serial.printf("[CFQ] snap dir=%d shift=%d\n", dir, cfShift);
+    cfSelfAdvance = true; cfSelfAdvanceAt = millis();
   }
-  musicDirty = true;                               // 整页重绘：文字/进度/卡组回到静止态
+  musicDirty = true;
 }
 
-// 按样式命中 prev/play/next（0/1/2）；未命中 -1。
+// 判断点按是否命中「切入/退出 3 行歌词」大热区（坐标已校正为画布系）
+static bool musicHitLyricToggle(int x, int y) {
+  if (musicStyle == 3) return false;                    // 样式 3 常驻歌词页，不叠浮层
+  if (musicLyricOverlay) return y >= 326;               // 歌词页底部大热区一键回播放器
+  if (musicStyle == 0) {
+    // 样式 0 经典黑胶：整个下半歌名/歌手/时间区（y>=288）一键切歌词，无需寻找小胶囊！
+    return y >= 288;
+  }
+  if (musicStyle == 1) {
+    // 样式 1 悬浮唱片：中部歌名/歌手/歌词带（y=244..354）一键切歌词
+    return y >= 244 && y < 354;
+  }
+  if (musicStyle == 2) {
+    // 样式 2 封面流：卡带下方歌名/歌手带（y=286..370）一键切歌词
+    return y >= 286 && y < 370;
+  }
+  return false;
+}
+
+// 按当前样式/歌词态命中 prev/play/next（0/1/2）；未命中 -1
 static int musicButtonAtStyle(int x, int y) {
-  // 封面流：底栏三键 + 点左右侧卡也能切歌（点侧卡是最稳的一档，无需拖动）
-  if (musicStyle == 7) {
-    const int by = 414;
-    if ((x - CX) * (x - CX) + (y - by) * (y - by) <= 26 * 26) return 1;
-    if (musicAbs(x - (CX - 64)) <= 26 && musicAbs(y - by) <= 26) return 0;
-    if (musicAbs(x - (CX + 64)) <= 26 && musicAbs(y - by) <= 26) return 2;
-    if (y >= CF_HOT_Y0 && y <= CF_HOT_Y1) {
-      if (x >= CF_BAND_X && x < CX - 90) return 0;
-      if (x <= CF_BAND_X + CF_BAND_W && x > CX + 90) return 2;
+  if (musicLyricOverlay && musicStyle != 3) {
+    if (y >= 326) return -1;                            // 留给退出歌词浮层
+    if (y >= 110) {
+      if (x < 78) return 0;
+      if (x > 388) return 2;
+      return 1;                                         // 中央轻点播/停
     }
     return -1;
   }
-  // 黑胶：点中心封面播放/暂停，左右红耳与文字带切歌（无可见按键，保持参考图纯净）
-  if (musicStyle == 6) {
-    int dx = x - CX, dy = y - MS6_VINYL_CY;
-    if (dx * dx + dy * dy <= 62 * 62) return 1;
-    if (y > 180 && y < MS6_FOOT_Y + 18) {
-      if (x < CX - 62) return 0;
-      if (x > CX + 62) return 2;
-      return 1;
-    }
-    return -1;
-  }
-  // 触摸坐标已在 musicButtonAt 里校正到画布系
-  if (musicStyle == 5) {
-    const int x0 = CX - MS5_CAP_W / 2, y0 = MS5_CAP_Y - MS5_CAP_H / 2;
-    if (x >= x0 && x < x0 + MS5_CAP_W && y >= y0 && y < y0 + MS5_CAP_H) {
-      int slot = (x - x0) * 3 / MS5_CAP_W;
-      if (slot < 0) slot = 0;
-      if (slot > 2) slot = 2;
-      return slot;
-    }
+  if (musicStyle == 0) {
+    // 左右对称磨砂圆键（扩大命中半径至 44px 防误触）
+    if ((x - 62) * (x - 62) + (y - 248) * (y - 248) <= 44 * 44) return 0;
+    if ((x - 404) * (x - 404) + (y - 248) * (y - 248) <= 44 * 44) return 2;
+    // 唱片上半区轻点即播/停（底部 y>=288 归歌词切换）
+    if (y < 288 && (x - CX) * (x - CX) + (y - M0_VINYL_CY) * (y - M0_VINYL_CY) <= (M0_VINYL_R + 12) * (M0_VINYL_R + 12)) return 1;
     return -1;
   }
   if (musicStyle == 1) {
-    // 封面轮播：中心播控 + 左右三角
-    int cy = 130, pr = 40;
-    if ((x - CX) * (x - CX) + (y - cy) * (y - cy) <= pr * pr) return 1;
-    if (x < 70 && musicAbs(y - cy) < 40) return 0;
-    if (x > LCD_WIDTH - 70 && musicAbs(y - cy) < 40) return 2;
+    // 底部胶囊三键
+    if (y >= 354) {
+      if (x < CX - 36) return 0;
+      if (x > CX + 36) return 2;
+      return 1;
+    }
+    // 悬浮封面圆盘轻点播/停
+    if ((x - CX) * (x - CX) + (y - M1_DISC_CY) * (y - M1_DISC_CY) <= (M1_DISC_R + 12) * (M1_DISC_R + 12)) return 1;
     return -1;
   }
   if (musicStyle == 2) {
-    int cy = 128;
-    if ((x - CX) * (x - CX) + (y - cy) * (y - cy) <= 54 * 54) return 1;
-    if ((x - (CX - 90)) * (x - (CX - 90)) + (y - 400) * (y - 400) <= 40 * 40) return 0;
-    if ((x - (CX + 90)) * (x - (CX + 90)) + (y - 400) * (y - 400) <= 40 * 40) return 2;
+    const int by = 414;
+    if ((x - CX) * (x - CX) + (y - by) * (y - by) <= 28 * 28) return 1;
+    if (musicAbs(x - (CX - 64)) <= 30 && musicAbs(y - by) <= 30) return 0;
+    if (musicAbs(x - (CX + 64)) <= 30 && musicAbs(y - by) <= 30) return 2;
+    if (y >= CF_HOT_Y0 && y <= CF_HOT_Y1) {
+      if (x >= CF_BAND_X && x < CX - 86) return 0;
+      if (x <= CF_BAND_X + CF_BAND_W && x > CX + 86) return 2;
+      if (musicAbs(x - CX) <= 84) return 1;
+    }
     return -1;
   }
-  // 0 / 3 / 4：底栏三键
-  for (int i = 0; i < 3; i++) {
-    int bx = CX + (i - 1) * MUSIC_BTN_GAP;
-    int br = (i == 1) ? MUSIC_BTN_R_MAIN + 12 : MUSIC_BTN_R_SIDE + 12;
-    if (musicStyle == 4 && i == 1) br = 48;
-    int by = MUSIC_BTN_Y;
-    if ((x - bx) * (x - bx) + (y - by) * (y - by) <= br * br) return i;
+  // 样式 3：沉浸歌词底部三键 + 中央播/停
+  if (y >= 344) {
+    if (x < CX - 42) return 0;
+    if (x > CX + 42) return 2;
+    return 1;
   }
+  if (y >= 112 && y < 344) return 1;
   return -1;
 }

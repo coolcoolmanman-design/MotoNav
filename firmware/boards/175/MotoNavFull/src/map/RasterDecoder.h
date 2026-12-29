@@ -1,4 +1,6 @@
 #pragma once
+#include <JPEGDEC.h>
+#include <new>
 #include "../../RasterBuildingCarry.h"
 bool rasterBuildingCarryOn=false; // Explicit App opt-in; old clients keep prior behaviour.
 bool rasterCarriesBuildings=false;
@@ -384,13 +386,134 @@ static void badgeRecomputeCount(int reported) {
   if (!badgeSlotOk[badgeIndex]) badgeIndex = 0;
 }
 
-// ===== v7.12.10-cover 音乐封面（bulk type 5）=====
-// 载荷：'C''V''R' 版本(1)=1 宽(1) 高(1) + zlib 压缩的 RGB565（小端）。宽高 0 表示清除封面。
+// ===== musicA.237：音乐封面 bulk type 5（CVR v1 128² zlib + CVR v2 240² 高清 JPEG）=====
 tinfl_decompressor *coverInflater = nullptr;
 
-// musicA.5：128→COVER_HI 双线性一次 + 轻 unsharp；旋帧只最近邻采样此缓存。
-// musicA.10：顺带采样封面平均色作氛围底（加深后填圆屏）。
-// musicA.103：COVER_HI 452；若旧尺寸缓冲仍在则释放重分配。
+static inline uint16_t cvrRgb565(int r, int g, int b) {
+  if (r < 0) r = 0; else if (r > 255) r = 255;
+  if (g < 0) g = 0; else if (g > 255) g = 255;
+  if (b < 0) b = 0; else if (b > 255) b = 255;
+  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+// 从解码后的封面提取 4 个调色板槽：主饱和色 / 辅色 / 亮强调色 / 暗底均值
+static void cvrExtractColors(const uint16_t *src, int w, int h) {
+  if (!src || w <= 0 || h <= 0) return;
+  uint32_t rs = 0, gs = 0, bs = 0, n = 0;
+  int pR = 56, pG = 160, pB = 228;
+  long bestPrimary = -1;
+  const int stepX = max(1, w / 16), stepY = max(1, h / 16);
+  for (int y = stepY / 2; y < h; y += stepY) {
+    const uint16_t *row = src + (size_t)y * w;
+    for (int x = stepX / 2; x < w; x += stepX) {
+      uint16_t c = row[x];
+      int r = ((c >> 11) & 31) * 255 / 31;
+      int g = ((c >> 5) & 63) * 255 / 63;
+      int b = (c & 31) * 255 / 31;
+      rs += r; gs += g; bs += b; n++;
+      int mx = max(r, max(g, b));
+      int mn = min(r, min(g, b));
+      int sat = mx - mn;
+      int lum = (r * 77 + g * 150 + b * 29) >> 8;
+      if (lum >= 36 && lum <= 232) {
+        long score = (long)sat * sat + (long)sat * 48 + (lum > 70 && lum < 200 ? 6000L : 0L);
+        if (score > bestPrimary) { bestPrimary = score; pR = r; pG = g; pB = b; }
+      }
+    }
+  }
+  if (n) {
+    int mr = (int)(rs / n), mg = (int)(gs / n), mb = (int)(bs / n);
+    coverAmbient = cvrRgb565(mr * 38 / 100, mg * 38 / 100, mb * 38 / 100);
+    if (bestPrimary < 2500) {
+      // 极低饱和封面（黑白/灰调）：保留柔和冷蓝灰光晕
+      pR = max(56, mr * 85 / 100);
+      pG = max(72, mg * 92 / 100);
+      pB = max(108, min(220, mb + 44));
+    }
+  }
+  // 找与主色有明显色差的辅色
+  int sR = max(18, pR * 45 / 100), sG = max(24, pG * 45 / 100), sB = min(220, max(48, pB * 65 / 100 + 28));
+  long bestSec = -1;
+  for (int y = stepY / 2; y < h; y += stepY) {
+    const uint16_t *row = src + (size_t)y * w;
+    for (int x = stepX / 2; x < w; x += stepX) {
+      uint16_t c = row[x];
+      int r = ((c >> 11) & 31) * 255 / 31;
+      int g = ((c >> 5) & 63) * 255 / 63;
+      int b = (c & 31) * 255 / 31;
+      int lum = (r * 77 + g * 150 + b * 29) >> 8;
+      if (lum < 28 || lum > 224) continue;
+      int dist = abs(r - pR) + abs(g - pG) + abs(b - pB);
+      if (dist < 110) continue;
+      int sat = max(r, max(g, b)) - min(r, min(g, b));
+      long score = (long)dist * (sat + 40);
+      if (score > bestSec) { bestSec = score; sR = r; sG = g; sB = b; }
+    }
+  }
+  // 主色亮度归一化到理想光晕区间，避免过暗或死白
+  int pLum = (pR * 77 + pG * 150 + pB * 29) >> 8;
+  if (pLum > 0 && pLum < 96) {
+    int k = 116 * 256 / max(pLum, 24);
+    pR = min(240, (pR * k) >> 8); pG = min(240, (pG * k) >> 8); pB = min(245, (pB * k) >> 8);
+  } else if (pLum > 205) {
+    pR = pR * 82 / 100; pG = pG * 82 / 100; pB = pB * 82 / 100;
+  }
+  coverPrimary = cvrRgb565(pR, pG, pB);
+  coverSecondary = cvrRgb565(sR * 78 / 100, sG * 78 / 100, sB * 78 / 100);
+  coverAccent = cvrRgb565((pR * 68 + 255 * 32) / 100, (pG * 68 + 255 * 32) / 100, (pB * 68 + 255 * 32) / 100);
+}
+
+// 共享 PSRAM JPEGDEC（零内部 RAM 占用）供 CVR v2 (240²) 与 CFQ v2 (128²) 解码
+static JPEGDEC *cvrJpeg = nullptr;
+static uint16_t *cvrJpegDst = nullptr;
+static int cvrJpegStride = 0;
+static int cvrJpegMaxW = 0, cvrJpegMaxH = 0;
+
+static int cvrJpegCb(JPEGDRAW *pDraw) {
+  if (!cvrJpegDst) return 0;
+  const int x0 = pDraw->x, y0 = pDraw->y, w = pDraw->iWidth, h = pDraw->iHeight;
+  if (x0 >= cvrJpegMaxW || y0 >= cvrJpegMaxH) return 1;
+  const int cw = (x0 + w > cvrJpegMaxW) ? (cvrJpegMaxW - x0) : w;
+  const int ch = (y0 + h > cvrJpegMaxH) ? (cvrJpegMaxH - y0) : h;
+  if (cw <= 0 || ch <= 0) return 1;
+  const uint16_t *src = pDraw->pPixels;
+  uint16_t *dst = cvrJpegDst + (size_t)y0 * cvrJpegStride + x0;
+  for (int r = 0; r < ch; r++) {
+    memcpy(dst, src, (size_t)cw * 2);
+    dst += cvrJpegStride;
+    src += w;
+  }
+  return 1;
+}
+
+static bool cvrJpegDecode(const uint8_t *jpg, uint32_t jpgLen, uint16_t *dst,
+                          int maxW, int maxH, int &outW, int &outH) {
+  if (!jpg || jpgLen < 16 || !dst) return false;
+  if (!cvrJpeg) {
+    void *mem = ps_malloc(sizeof(JPEGDEC));
+    if (!mem) mem = malloc(sizeof(JPEGDEC));
+    if (!mem) return false;
+    cvrJpeg = new (mem) JPEGDEC();
+  }
+  if (!cvrJpeg->openRAM((uint8_t *)jpg, (int)jpgLen, cvrJpegCb)) return false;
+  int jw = cvrJpeg->getWidth(), jh = cvrJpeg->getHeight();
+  if (jw <= 0 || jh <= 0 || jw > maxW || jh > maxH) {
+    cvrJpeg->close();
+    return false;
+  }
+  cvrJpegDst = dst;
+  cvrJpegStride = jw;
+  cvrJpegMaxW = jw;
+  cvrJpegMaxH = jh;
+  cvrJpeg->setPixelType(RGB565_LITTLE_ENDIAN);
+  bool ok = (cvrJpeg->decode(0, 0, 0) == 1);
+  cvrJpeg->close();
+  cvrJpegDst = nullptr;
+  if (ok) { outW = jw; outH = jh; }
+  return ok;
+}
+
+// 仅旧 App CVR v1 (128²) 兜底上采样；新版 v2 (240²) 直采 coverImg 跳过此步并省 408KB PSRAM
 static void coverBuildHi() {
   coverHiReady = false;
   if (!coverValid || !coverImg || coverW <= 0 || coverH <= 0) return;
@@ -402,26 +525,7 @@ static void coverBuildHi() {
     if (coverHi) coverHiCap = need;
   }
   if (!coverHi) return;
-  // 稀疏采样原图均值 → 压暗作氛围
-  {
-    uint32_t rs = 0, gs = 0, bs = 0, n = 0;
-    const int step = coverW > 16 ? coverW / 16 : 1;
-    for (int y = 0; y < coverH; y += step) {
-      const uint16_t *row = coverImg + (size_t)y * coverW;
-      for (int x = 0; x < coverW; x += step) {
-        uint16_t c = row[x];
-        rs += (c >> 11) & 31; gs += (c >> 5) & 63; bs += c & 31;
-        n++;
-      }
-    }
-    if (n) {
-      int r = (int)((rs / n) * 5 / 12);   // ~40% 亮度
-      int g = (int)((gs / n) * 5 / 12);
-      int b = (int)((bs / n) * 5 / 12);
-      if (r > 31) r = 31; if (g > 63) g = 63; if (b > 31) b = 31;
-      coverAmbient = (uint16_t)((r << 11) | (g << 5) | b);
-    }
-  }
+  cvrExtractColors(coverImg, coverW, coverH);
   const int dw = COVER_HI, dh = COVER_HI;
   for (int y = 0; y < dh; y++) {
     float v = ((float)y + 0.5f) * coverH / (float)dh - 0.5f;
@@ -485,32 +589,58 @@ static void coverBuildHi() {
 }
 
 void parseCover(const uint8_t *p, uint32_t len) {
-  // musicA.39：换封面前进历史，给「封面轮播」左邻用上一首真图（若有）
-  bool had = coverValid && coverImg && coverW > 0 && coverH > 0;
-  int oldW = coverW, oldH = coverH;
-  coverValid = false;
-  coverHiReady = false;
   musicChromeReady = false;
-  musicDirty = true;                                    // 无论成败都让音乐页刷新一次
-  musicBgDirty = true;                                  // ui.6：换封面时重建风格化背景
-  if (len < 6 || p[0] != 'C' || p[1] != 'V' || p[2] != 'R' || p[3] != 1) return;
-  int w = p[4], h = p[5];
-  if (w == 0 || h == 0) { coverW = 0; coverH = 0; return; }   // 清封面
+  musicDirty = true;
+  musicBgDirty = true;
+  if (len < 6 || p[0] != 'C' || p[1] != 'V' || p[2] != 'R') return;
+  const uint8_t ver = p[3];
+  const int w = p[4], h = p[5];
+  if (w == 0 || h == 0) {
+    coverValid = false; coverHiReady = false; coverW = 0; coverH = 0;
+    coverAmbient = 0x1082; coverPrimary = 0x35DF; coverSecondary = 0x1127; coverAccent = 0x5EBF;
+    return;
+  }
+  const size_t capBytes = (size_t)COVER_DEC_PX * COVER_DEC_PX * 2;
+  if (!coverImg) coverImg = (uint16_t *)ps_malloc(capBytes);
+  if (!coverImg) return;
+
+  if (ver == 2) {
+    // musicA.237：CVR v2 原生 240×240 高清 JPEG，约 8ms 硬件级软解，释放 408KB coverHi
+    if (w > COVER_DEC_PX || h > COVER_DEC_PX || len <= 6) return;
+    uint16_t *scratch = (uint16_t *)ps_malloc(capBytes);
+    uint16_t *dst = scratch ? scratch : coverImg;
+    if (!scratch) { coverValid = false; coverHiReady = false; }
+    int jw = 0, jh = 0;
+    bool ok = cvrJpegDecode(p + 6, len - 6, dst, COVER_DEC_PX, COVER_DEC_PX, jw, jh);
+    if (!ok) {
+      Serial.printf("[CVR] v2 JPEG decode FAIL len=%u\n", (unsigned)len);
+      if (scratch) free(scratch);
+      return;
+    }
+    if (scratch) {
+      memcpy(coverImg, scratch, (size_t)jw * jh * 2);
+      free(scratch);
+    }
+    if (coverHi) { free(coverHi); coverHi = nullptr; }  // 省回 408KB PSRAM
+    coverW = jw; coverH = jh;
+    coverValid = true;
+    coverHiReady = false;
+    coverSpinAt = millis();
+    cvrExtractColors(coverImg, coverW, coverH);
+    Serial.printf("[CVR] v2 JPEG ok %dx%d (%uB) pri=0x%04X sec=0x%04X\n",
+                  coverW, coverH, (unsigned)(len - 6), coverPrimary, coverSecondary);
+    return;
+  }
+
+  if (ver != 1) return;
+  // 兼容旧版 CVR v1：128×128 store-zlib
   if (w > COVER_PX || h > COVER_PX) return;
   size_t need = (size_t)w * h * 2;
-  // 固件门闸：压缩流不得短于原始长度（iOS CoverPacket 用 store zlib 满足）
   if (len < 6 + need) return;
-  if (!coverImg) coverImg = (uint16_t *)ps_malloc(COVER_PX * COVER_PX * 2);
-  if (!coverInflater) coverInflater = motonavSharedInflater();   // musicA.114 共享解压器
-  if (!coverImg || !coverInflater) return;
-  // 先把旧封面拷到 prev（尺寸可能不同，按 COVER_PX 缓冲拷）
-  if (had) {
-    if (!coverPrevImg) coverPrevImg = (uint16_t *)ps_malloc(COVER_PX * COVER_PX * 2);
-    if (coverPrevImg) {
-      memcpy(coverPrevImg, coverImg, (size_t)oldW * oldH * 2);
-      coverPrevW = oldW; coverPrevH = oldH; coverPrevValid = true;
-    }
-  }
+  if (!coverInflater) coverInflater = motonavSharedInflater();
+  if (!coverInflater) return;
+  coverValid = false;
+  coverHiReady = false;
   tinfl_init(coverInflater);
   size_t inBytes = len - 6, outBytes = need;
   tinfl_status st = tinfl_decompress(coverInflater, p + 6, &inBytes,
@@ -696,31 +826,26 @@ void parseCsp(const uint8_t *p, uint32_t len) {
   if (!mediaFlashLoading) MediaFlash::saveCspWire(role, p, len);
 }
 
-// ===== FO-225b / musicA.75：封面流队列 bulk type 12 =====
-// 'C''F''Q' ver=1 count + count×{ slot(u8), zlen(u16 LE), zlib(RGB565 LE 64²) }
-// 允许只发 1~2 个 slot（切歌后增量刷新，省 BLE）。
-// 审核 #12：先完整校验全部条目、逐槽解备用缓冲，全部成功才原子提交；
-// 任一槽失败不改任何显示状态，cfqLastOk=false，BulkReceiver 据此回 NACK 不 ACK。
+// ===== musicA.237：封面流队列 bulk type 12（兼容 CFQ v1 64² zlib 与 CFQ v2 128² JPEG）=====
 bool cfqLastOk = false;
 void parseCoverQueue(const uint8_t *p, uint32_t len) {
   cfqLastOk = false;
-  if (len < CFQ_HDR || p[0] != 'C' || p[1] != 'F' || p[2] != 'Q' || p[3] != 1) {
+  if (len < CFQ_HDR || p[0] != 'C' || p[1] != 'F' || p[2] != 'Q' || (p[3] != 1 && p[3] != 2)) {
     Serial.printf("[CFQ] bad header len=%u\n", (unsigned)len);
     return;
   }
+  const uint8_t ver = p[3];
   int count = (int)p[4];
-  Serial.printf("[CFQ] rx len=%u count=%d\n", (unsigned)len, count);
+  Serial.printf("[CFQ] rx v%d len=%u count=%d\n", (int)ver, (unsigned)len, count);
   if (count < 1 || count > CFQ_SLOTS) return;
-  // FO-225g：手机自动切歌（#CFN 已起前进吸附）时解进 cfPending 缓冲、保持现状继续滑动；
-  // 普通队列（含手动切歌后手机重发）解进 cfCovers 并做硬归位（原有行为）。
-  // 审核 #11：autoMode 必须仍在样式 7，离开样式后残留的吸附状态不得再缓冲/提交。
-  bool autoMode = cfAdvanceAuto && cfSnap && musicStyle == 7;
+  bool autoMode = cfAdvanceAuto && cfSnap && musicStyle == 2;
   uint16_t **dstCov = autoMode ? cfPending : cfCovers;
   bool *dstOk = autoMode ? cfPendingSlotOk : cfSlotOk;
   static tinfl_decompressor *cfqInflater = nullptr;
-  if (!cfqInflater) cfqInflater = motonavSharedInflater();   // musicA.114 共享解压器
-  if (!cfqInflater) return;
-  // 第一遍：完整校验条目边界与槽位，不动任何显示状态。
+  if (ver == 1 && !cfqInflater) {
+    cfqInflater = motonavSharedInflater();
+    if (!cfqInflater) return;
+  }
   struct CfqEntry { int slot; uint32_t off; uint32_t zlen; bool skip; };
   CfqEntry entries[CFQ_SLOTS];
   uint32_t off = CFQ_HDR;
@@ -730,23 +855,18 @@ void parseCoverQueue(const uint8_t *p, uint32_t len) {
     uint32_t zlen = (uint32_t)(p[off + 1] | (p[off + 2] << 8));
     off += CFQ_ENTRY;
     if (slot < 0 || slot >= CFQ_SLOTS) { Serial.printf("[CFQ] bad slot=%d\n", slot); return; }
-    // FO-225c：不再限制 zlen <= CFQ_RAW+64（真 zlib 对复杂封面会膨胀）；
-    // 只校验不越过整包边界，输出缓冲固定 CFQ_RAW 兜住越界。
     if (zlen == 0 || off + zlen > len) {
       Serial.printf("[CFQ] bad zlen slot=%d zlen=%u off=%u len=%u\n",
                     slot, (unsigned)zlen, (unsigned)off, (unsigned)len);
       return;
     }
-    // musicA.210：只有封面流（样式 7）用 slot 0/2 的「上一首/下一张」；其它样式只用 slot 1 的当前封。
-    // 每张 64×64 RGB565 = 8 KB，三张 24 KB；PSRAM 只剩 ~11 KB 时会把 M04 帧解码的余量吃光。
-    // 切回样式 7 时手机端 Settings 会主动重发整包（CoverQueueBridge.resend），不会丢封面。
-    entries[i] = {slot, off, zlen, (musicStyle != 7 && slot != 1)};
+    entries[i] = {slot, off, zlen, (musicStyle != 2 && slot != 1)};
     off += zlen;
   }
-  // 第二遍：逐槽解备用缓冲；任一失败整包放弃，旧封面与槽位标志原样保留。
   uint16_t *scratch[CFQ_SLOTS] = {nullptr, nullptr, nullptr};
   bool present[CFQ_SLOTS] = {false, false, false};
   bool ok = true;
+  uint16_t *v1Tmp = nullptr;
   for (int i = 0; i < count && ok; i++) {
     if (entries[i].skip) continue;
     int slot = entries[i].slot;
@@ -754,28 +874,53 @@ void parseCoverQueue(const uint8_t *p, uint32_t len) {
     if (!scratch[slot]) { ok = false; break; }
     if (!dstCov[slot]) dstCov[slot] = (uint16_t *)ps_malloc(CFQ_RAW);
     if (!dstCov[slot]) { ok = false; break; }
-    tinfl_init(cfqInflater);
-    size_t inBytes = entries[i].zlen, outBytes = CFQ_RAW;
-    uint8_t *dst = (uint8_t *)scratch[slot];
-    tinfl_status st = tinfl_decompress(cfqInflater, p + entries[i].off, &inBytes,
-        dst, dst, &outBytes,
-        TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-    // FO-225c：inBytes 不再要求等于 zlen（tinfl 可能在读完 adler32 前就 DONE），
-    // 只认 DONE + 恰好 8192B，避免真 zlib 流被误判失败而整包静默丢弃。
-    if (st != TINFL_STATUS_DONE || outBytes != CFQ_RAW) {
-      Serial.printf("[CFQ] slot=%d FAIL zlen=%u st=%d in=%u out=%u\n",
-                    slot, (unsigned)entries[i].zlen, (int)st, (unsigned)inBytes, (unsigned)outBytes);
-      ok = false;
-      break;
+    if (ver == 2) {
+      int jw = 0, jh = 0;
+      if (!cvrJpegDecode(p + entries[i].off, entries[i].zlen, scratch[slot], CFQ_PX, CFQ_PX, jw, jh)) {
+        Serial.printf("[CFQ] v2 slot=%d JPEG FAIL len=%u\n", slot, (unsigned)entries[i].zlen);
+        ok = false; break;
+      }
+      if (jw != CFQ_PX || jh != CFQ_PX) {
+        // 非 128² 时最近邻放大至 CFQ_PX×CFQ_PX
+        uint16_t *rs = (uint16_t *)ps_malloc(CFQ_RAW);
+        if (rs) {
+          for (int y = 0; y < CFQ_PX; y++) {
+            int sy = y * jh / CFQ_PX;
+            for (int x = 0; x < CFQ_PX; x++) rs[(size_t)y * CFQ_PX + x] = scratch[slot][(size_t)sy * jw + (x * jw / CFQ_PX)];
+          }
+          memcpy(scratch[slot], rs, CFQ_RAW);
+          free(rs);
+        }
+      }
+    } else {
+      // 兼容旧 CFQ v1：64×64 zlib → 2× 放大至 128×128
+      const size_t V1_RAW = 64 * 64 * 2;
+      if (!v1Tmp) v1Tmp = (uint16_t *)ps_malloc(V1_RAW);
+      if (!v1Tmp) { ok = false; break; }
+      tinfl_init(cfqInflater);
+      size_t inBytes = entries[i].zlen, outBytes = V1_RAW;
+      tinfl_status st = tinfl_decompress(cfqInflater, p + entries[i].off, &inBytes,
+          (uint8_t *)v1Tmp, (uint8_t *)v1Tmp, &outBytes,
+          TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+      if (st != TINFL_STATUS_DONE || outBytes != V1_RAW) {
+        Serial.printf("[CFQ] v1 slot=%d FAIL zlen=%u st=%d out=%u\n",
+                      slot, (unsigned)entries[i].zlen, (int)st, (unsigned)outBytes);
+        ok = false; break;
+      }
+      for (int y = 0; y < CFQ_PX; y++) {
+        const uint16_t *sr = v1Tmp + (size_t)(y >> 1) * 64;
+        uint16_t *dr = scratch[slot] + (size_t)y * CFQ_PX;
+        for (int x = 0; x < CFQ_PX; x++) dr[x] = sr[x >> 1];
+      }
     }
     present[slot] = true;
-    Serial.printf("[CFQ] slot=%d ok zlen=%u\n", slot, (unsigned)entries[i].zlen);
+    Serial.printf("[CFQ] v%d slot=%d ok len=%u\n", (int)ver, slot, (unsigned)entries[i].zlen);
   }
+  if (v1Tmp) free(v1Tmp);
   if (!ok) {
     for (int s2 = 0; s2 < CFQ_SLOTS; s2++) if (scratch[s2]) free(scratch[s2]);
     return;
   }
-  // 全部成功：原子提交（主循环内顺序执行，渲染不会看到半提交状态）。
   bool changed = false;
   for (int s2 = 0; s2 < CFQ_SLOTS; s2++) {
     if (!present[s2]) continue;
@@ -785,16 +930,16 @@ void parseCoverQueue(const uint8_t *p, uint32_t len) {
   }
   for (int s2 = 0; s2 < CFQ_SLOTS; s2++) if (scratch[s2]) free(scratch[s2]);
   cfqLastOk = true;
-  if (!changed) return;                 // 全部槽位被样式门控跳过：算成功，无需重绘
-  if (autoMode) {                       // FO-225g：缓冲进 pending，等吸附收尾整体提交
+  if (!changed) return;
+  if (autoMode) {
     cfPendingReady = true;
     Serial.printf("[CFQ] buffered auto-advance slots ok=%d%d%d\n",
                   (int)cfPendingSlotOk[0], (int)cfPendingSlotOk[1], (int)cfPendingSlotOk[2]);
-    return;                             // 不重置 phase/shift，让滑动动画继续
+    return;
   }
-  cfShift = 0;                          // 手机队列到位，本地滚动归位
+  cfShift = 0;
   cfPhase = 0.0f;
-  musicBgDirty = true;                 // FO-225c：队列当前封也参与风格化背景
+  musicBgDirty = true;
   musicDirty = true;
   Serial.printf("[CFQ] slots=%d ok=%d%d%d shift=0\n", count,
                 (int)cfSlotOk[0], (int)cfSlotOk[1], (int)cfSlotOk[2]);

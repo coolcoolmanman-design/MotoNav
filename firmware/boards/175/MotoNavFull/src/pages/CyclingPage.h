@@ -48,10 +48,12 @@ struct CycState {
 };
 
 CycState cyc;
-int cycPage = 0;                // 0=主码表盘, 1=心率与海拔曲线, 2=骑行小地图
+int cycPage = 0;                // 0=主码表盘, 1=心率与海拔曲线, 2=骑行小地图, 3=骑行音乐控
 bool cycDirty = false;
 static unsigned long cycLastTapAt = 0;
 static bool cycLongFired = false;
+static int cycMusicPressed = -1;
+static unsigned long cycMusicPressUntil = 0;
 
 bool cycActive() {
   return cyc.mode > 0 && bleConnected && cyc.lastRxAt && (millis() - cyc.lastRxAt < 25000UL);
@@ -183,7 +185,8 @@ void cycHandleHltCmd(const String &m) {
 void cycHandlePageCmd(const String &m) {
   int p = 0;
   if (sscanf(m.c_str(), "#CYC_PG,%d", &p) == 1) {
-    cycPage = constrain(p, 0, 2);
+    cycPage = constrain(p, 0, 3);
+    if (cycPage == 3 && !musicHave) pendingEvt = "T,M,Q";
     cycDirty = true;
   }
 }
@@ -197,14 +200,46 @@ static void cycDrawHeart(int cx, int cy, int r, uint16_t col) {
 
 static void cycDrawPageDots(int activeIdx) {
   const int y = 434;
-  for (int i = 0; i < 3; i++) {
-    int x = CX + (i - 1) * 18;
+  for (int i = 0; i < 4; i++) {
+    int x = CX - 27 + i * 18;
     if (i == activeIdx) {
-      gfx->fillRoundRect(x - 7, y - 3, 14, 6, 3, 0x262B);
+      uint16_t col = (i == 3) ? 0x35DF : 0x262B;
+      gfx->fillRoundRect(x - 7, y - 3, 14, 6, 3, col);
     } else {
       aaDisc((float)x, (float)y, 3.0f, 0x4228);
     }
   }
+}
+
+// 复用外圈 5 区间心率彩弧 + 平滑游标（主码表盘 & 第 4 页骑行音乐控共用）
+static void cycDrawHrArc(bool hrOk, float spd) {
+  static const float zA0[5] = { 230.0f, 282.0f, 334.0f,  26.0f,  78.0f };
+  static const float zA1[5] = { 278.0f, 330.0f,  22.0f,  74.0f, 128.0f };
+  const int activeZ = hrOk ? cyc.zone : constrain(1 + (int)(spd / 10.0f), 1, 5);
+  for (int i = 0; i < 5; i++) {
+    const uint16_t zc = cycZoneColor(i + 1);
+    const bool act = (i + 1 == activeZ);
+    const float rIn = act ? 215.0f : 218.0f;
+    const float rOut = act ? 228.0f : 226.0f;
+    const int alpha = act ? 255 : 95;
+    if (zA0[i] > zA1[i]) {
+      arcBand(zA0[i], 359.9f, rIn, rOut, zc, alpha);
+      arcBand(0.0f, zA1[i], rIn, rOut, zc, alpha);
+    } else {
+      arcBand(zA0[i], zA1[i], rIn, rOut, zc, alpha);
+    }
+  }
+  float targetNorm = hrOk
+      ? constrain(((float)cyc.hr - 95.0f) / 95.0f, 0.0f, 1.0f)
+      : constrain(spd / 48.0f, 0.0f, 1.0f);
+  if (cyc.hrAnim <= 0.001f) cyc.hrAnim = targetNorm;
+  else cyc.hrAnim += (targetNorm - cyc.hrAnim) * 0.35f;
+  float angDeg = 230.0f + cyc.hrAnim * 258.0f;
+  if (angDeg >= 360.0f) angDeg -= 360.0f;
+  float rad = angDeg * (float)PI / 180.0f;
+  float nx = CX + 221.5f * sinf(rad), ny = CX - 221.5f * cosf(rad);
+  aaDisc(nx, ny, 9.0f, cycZoneColor(activeZ));
+  aaDisc(nx, ny, 5.5f, C_WHITE);
 }
 
 static String cycFmtDur(int32_t sec) {
@@ -250,35 +285,7 @@ void drawCycMainDial() {
   const float spd = speedKmh >= 0 ? (float)speedKmh : (cyc.avgKmh10 / 10.0f);
 
   // 1. 外圈 5 区间心率彩弧（-130° 到 +130°，顺时针 0=正上）
-  static const float zA0[5] = { 230.0f, 282.0f, 334.0f,  26.0f,  78.0f };
-  static const float zA1[5] = { 278.0f, 330.0f,  22.0f,  74.0f, 128.0f };
-  const int activeZ = hrOk ? cyc.zone : constrain(1 + (int)(spd / 10.0f), 1, 5);
-  for (int i = 0; i < 5; i++) {
-    const uint16_t zc = cycZoneColor(i + 1);
-    const bool act = (i + 1 == activeZ);
-    const float rIn = act ? 215.0f : 218.0f;
-    const float rOut = act ? 228.0f : 226.0f;
-    const int alpha = act ? 255 : 95;
-    if (zA0[i] > zA1[i]) {
-      // 跨 0° 的 Z3 顶部段拆两段
-      arcBand(zA0[i], 359.9f, rIn, rOut, zc, alpha);
-      arcBand(0.0f, zA1[i], rIn, rOut, zc, alpha);
-    } else {
-      arcBand(zA0[i], zA1[i], rIn, rOut, zc, alpha);
-    }
-  }
-  // 顺滑插值外圈游标光点
-  float targetNorm = hrOk
-      ? constrain(((float)cyc.hr - 95.0f) / 95.0f, 0.0f, 1.0f)
-      : constrain(spd / 48.0f, 0.0f, 1.0f);
-  if (cyc.hrAnim <= 0.001f) cyc.hrAnim = targetNorm;
-  else cyc.hrAnim += (targetNorm - cyc.hrAnim) * 0.35f;
-  float angDeg = 230.0f + cyc.hrAnim * 258.0f;
-  if (angDeg >= 360.0f) angDeg -= 360.0f;
-  float rad = angDeg * (float)PI / 180.0f;
-  float nx = CX + 221.5f * sinf(rad), ny = CX - 221.5f * cosf(rad);
-  aaDisc(nx, ny, 9.0f, cycZoneColor(activeZ));
-  aaDisc(nx, ny, 5.5f, C_WHITE);
+  cycDrawHrArc(hrOk, spd);
 
   // 2. 顶部时钟 + 暂停/转向简标胶囊
   String clk = cycClockStr();
@@ -514,26 +521,186 @@ void drawCycMapCapsule() {
   cycDrawLapToast();
 }
 
+// ================= ④ 骑行音乐控（方案 1：外圈实时心率弧 + 顶部骑行实况条 + 戴手套超大播控键）=================
+#define CYC_M_VCX 124
+#define CYC_M_VCY 182
+#define CYC_M_VR  50
+#define CYC_M_CR  35
+#define CYC_M_BY  316
+
+void drawCycMusicPage() {
+  const bool hrOk = cyc.hr > 0 && cyc.hltAt && (millis() - cyc.hltAt < 28000UL);
+  const float spd = speedKmh >= 0 ? (float)speedKmh : (cyc.avgKmh10 / 10.0f);
+
+  // 1. 深邃封面微光背景（高对比，烈日骑行读数不糊）
+  musicEnsureChords();
+  uint16_t *fb = gfx->getFramebuffer();
+  if (fb) {
+    int pR = ((coverPrimary >> 11) & 31) * 255 / 31;
+    int pG = ((coverPrimary >> 5) & 63) * 255 / 63;
+    int pB = (coverPrimary & 31) * 255 / 31;
+    const int R2 = 233 * 233;
+    for (int y = 0; y < LCD_HEIGHT; y++) {
+      int dy = y - CX, dy2 = dy * dy;
+      int dyP = y - CYC_M_VCY, dyP2 = dyP * dyP;
+      uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+      for (int x = 0; x < LCD_WIDTH; x++) {
+        int dx = x - CX;
+        if (dx * dx + dy2 > R2) { row[x] = 0; continue; }
+        int dxP = x - CYC_M_VCX;
+        int d2 = dxP * dxP + dyP2;
+        int w = (d2 < 62000) ? (62000 - d2) * 58 / 62000 : 0;
+        int r = 5 + ((pR * w) >> 8);
+        int g = 7 + ((pG * w) >> 8);
+        int b = 12 + ((pB * w) >> 8);
+        row[x] = msRgb(r, g, b);
+      }
+    }
+  } else {
+    gfx->fillScreen(C_BLACK);
+  }
+
+  // 2. 外圈 5 区间心率实时彩弧（余光时刻掌握心率区间）
+  cycDrawHrArc(hrOk, spd);
+
+  // 3. 顶部骑行实况胶囊（实时车速 | ♥ 心率 | 转向提示/圈数/暂停）
+  {
+    const int pw = 256, ph = 34, px = CX - pw / 2, py = 62;
+    gfx->fillRoundRect(px, py, pw, ph, 17, 0x0884);
+    gfx->drawRoundRect(px, py, pw, ph, 17, 0x29C7);
+    char spTxt[16];
+    snprintf(spTxt, sizeof(spTxt), "%.1f", spd);
+    printCentered(String(spTxt), px + 42, py + 10, 2, C_WHITE);
+    printCentered("km/h", px + 84, py + 14, 1, 0x8430);
+    gfx->drawFastVLine(px + 104, py + 8, 18, 0x31A6);
+
+    cycDrawHeart(px + 120, py + 17, 4, hrOk ? 0xF9CC : 0x52AA);
+    printCentered(hrOk ? String(cyc.hr) : "--", px + 148, py + 10, 2, hrOk ? cycZoneColor(cyc.zone) : 0x7BEF);
+    gfx->drawFastVLine(px + 174, py + 8, 18, 0x31A6);
+
+    if (cyc.paused) {
+      printCentered("PAUSED", px + 215, py + 10, 2, 0xFD02);
+    } else if (inNav && navDir.length()) {
+      String hint = navDir + " " + distText(navDist);
+      printCentered(hint, px + 215, py + 10, 2, 0x35DF);
+    } else {
+      char lb[12];
+      snprintf(lb, sizeof(lb), "LAP %d", cyc.lapN + 1);
+      printCentered(String(lb), px + 215, py + 10, 2, 0x262B);
+    }
+  }
+
+  // 4. 中部：左迷你黑胶旋盘 + 右歌名/歌手/播放状态
+  drawVinylPlatter(CYC_M_VCX, CYC_M_VCY, CYC_M_VR, CYC_M_CR);
+  drawSpinningCoverDisc(CYC_M_VCX, CYC_M_VCY, CYC_M_CR, coverAngle, 0xCE79, true);
+
+  const bool linked = mediaLinked();
+  const int tx = 186;
+  if (!linked) {
+    aaDisc((float)(tx + 5), 146.0f, 4.0f, 0x7BEF);
+    printCentered("PHONE OFFLINE", tx + 92, 168, 2, 0x94B2);
+  } else {
+    aaDisc((float)(tx + 5), 141.0f, 4.0f, musicPlaying ? 0x262B : 0xFD02);
+    gfx->setTextSize(1);
+    gfx->setTextColor(musicPlaying ? 0x262B : 0xFD02);
+    gfx->setCursor(tx + 15, 137);
+    gfx->print(musicPlaying ? "NOW PLAYING" : "PAUSED");
+    if (hidMusicMode && !appleMedia.available) {
+      gfx->setTextSize(2);
+      gfx->setTextColor(C_WHITE);
+      gfx->setCursor(tx, 162);
+      gfx->print("MEDIA KEYS");
+      gfx->setTextSize(1);
+      gfx->setTextColor(0x94B2);
+      gfx->setCursor(tx, 192);
+      gfx->print("OPEN MUSIC APP");
+    } else {
+      if (imgs[5].showW > 0) drawMusicTextAlphaLeft(5, tx, 154, 212, C_WHITE, 255);
+      else {
+        gfx->setTextSize(2); gfx->setTextColor(0xCE79);
+        gfx->setCursor(tx, 160); gfx->print("READY");
+      }
+      if (imgs[6].showW > 0) drawMusicTextAlphaLeft(6, tx, 196, 198, 0xBDD8, 224);
+    }
+  }
+
+  // 5. 底部戴手套防误触超大三键（Prev r=38 / Play r=48 / Next r=38）
+  const int bx[3] = { 119, CX, 347 };
+  const int br[3] = { 38, 48, 38 };
+  for (int i = 0; i < 3; i++) {
+    const bool en = hidMusicMode ? (hidMediaReady() || appleMedia.controlReady(i)) : (linked && musicHave);
+    const bool pr = (cycMusicPressed == i);
+    if (i == 1) {
+      if (musicPlaying && en) {
+        aaDisc((float)bx[i], (float)CYC_M_BY, (float)(br[i] + 5), blend565(0x0841, 0x35DF, 115));
+      }
+      uint16_t fill = !en ? 0x4228 : (pr ? 0xBDF8 : C_WHITE);
+      aaDisc((float)bx[i], (float)CYC_M_BY, (float)br[i], fill);
+      // 放大居中播/停图标
+      const uint16_t ic = en ? 0x0841 : 0x8410;
+      if (musicPlaying) {
+        gfx->fillRoundRect(bx[i] - 13, CYC_M_BY - 16, 9, 32, 3, ic);
+        gfx->fillRoundRect(bx[i] + 4,  CYC_M_BY - 16, 9, 32, 3, ic);
+      } else {
+        gfx->fillTriangle(bx[i] - 10, CYC_M_BY - 18, bx[i] - 10, CYC_M_BY + 18, bx[i] + 18, CYC_M_BY, ic);
+      }
+    } else {
+      uint16_t fill = pr ? 0x2A6E : 0x10A4;
+      uint16_t rim  = pr ? 0x35DF : (en ? 0x4A8C : 0x2965);
+      aaDisc((float)bx[i], (float)CYC_M_BY, (float)br[i], rim);
+      aaDisc((float)bx[i], (float)CYC_M_BY, (float)(br[i] - 2), fill);
+      const int sign = (i == 0) ? -1 : 1;
+      const uint16_t ic = en ? C_WHITE : 0x6B4D;
+      gfx->fillTriangle(bx[i] - sign * 11, CYC_M_BY - 13, bx[i] - sign * 11, CYC_M_BY + 13, bx[i] + sign * 9, CYC_M_BY, ic);
+      gfx->fillRect(bx[i] + sign * 11 - 2, CYC_M_BY - 13, 5, 26, ic);
+    }
+  }
+
+  cycDrawPageDots(3);
+  cycDrawLapToast();
+  needFlush = true;
+  frameIsMap = false;
+}
+
 void drawCycCurrentPage() {
   if (cycPage == 0) drawCycMainDial();
   else if (cycPage == 1) drawCycChartsPage();
-  else drawMapFrame();
+  else if (cycPage == 2) drawMapFrame();
+  else drawCycMusicPage();
 }
 
 bool cycHandleSwipe(int dx) {
   if (!cycActive() || page != 0) return false;
-  if (dx <= -32) cycPage = (cycPage + 1) % 3;
-  else if (dx >= 32) cycPage = (cycPage + 2) % 3;
+  if (dx <= -32) cycPage = (cycPage + 1) % 4;
+  else if (dx >= 32) cycPage = (cycPage + 3) % 4;
   else return false;
+  if (cycPage == 3 && !musicHave) pendingEvt = "T,M,Q";
   cycDirty = true;
   drawCycCurrentPage();
   return true;
 }
 
 // 骑行态触摸与手势处理（返回 true 表示已消费）
-bool cycHandleTap(unsigned long now) {
+bool cycHandleTap(int rawX, int rawY, unsigned long now) {
   if (!cycActive() || page != 0) return false;
   if (cycLongFired) { cycLongFired = false; return true; }
+  if (cycPage == 3) {
+    float dx = (float)rawX - CX, dy = (float)rawY - CX;
+    touchVectorToCanvas(dx, dy);
+    const int cx = (int)lroundf(CX + dx), cy = (int)lroundf(CX + dy);
+    int btn = -1;
+    if ((cx - 119) * (cx - 119) + (cy - CYC_M_BY) * (cy - CYC_M_BY) <= 50 * 50) btn = 0;
+    else if ((cx - CX) * (cx - CX) + (cy - CYC_M_BY) * (cy - CYC_M_BY) <= 58 * 58) btn = 1;
+    else if ((cx - 347) * (cx - 347) + (cy - CYC_M_BY) * (cy - CYC_M_BY) <= 50 * 50) btn = 2;
+    else if ((cx - CYC_M_VCX) * (cx - CYC_M_VCX) + (cy - CYC_M_VCY) * (cy - CYC_M_VCY) <= 54 * 54) btn = 1;
+    if (btn >= 0) {
+      musicSendControl(btn, rawX, rawY);
+      cycMusicPressed = btn;
+      cycMusicPressUntil = now + 180UL;
+      cycDirty = true;
+    }
+    return true;
+  }
   if (cycPage == 0 || cycPage == 1) {
     if (cycLastTapAt && now - cycLastTapAt < 400UL) {
       cycLastTapAt = 0;
@@ -570,11 +737,38 @@ void cycTick() {
   static unsigned long lastDrawAt = 0;
   unsigned long now = millis();
   if (cycPage == 2) {
-    // 骑行小地图页：复用高速导航小地图渲染，每帧叠加骑行胶囊
     if (cycDirty || now - lastDrawAt >= 60UL) {
       cycDirty = false;
       lastDrawAt = now;
       drawMapFrame();
+    }
+    return;
+  }
+  if (cycPage == 3) {
+    if (cycMusicPressed >= 0 && (long)(now - cycMusicPressUntil) >= 0) {
+      cycMusicPressed = -1;
+      cycDirty = true;
+    }
+    if (cycDirty || musicDirty || now - lastDrawAt >= 1000UL) {
+      cycDirty = false;
+      musicDirty = false;
+      lastDrawAt = now;
+      drawCycMusicPage();
+      return;
+    }
+    // 骑行音乐页 30fps 局部旋盘（不触发整屏重绘，仅刷 76×76 迷你黑胶）
+    if (coverSpinEnabled && coverValid && coverImg && musicPlaying) {
+      if (!coverSpinAt) coverSpinAt = now;
+      unsigned long dt = now - coverSpinAt;
+      if (dt >= 33UL) {
+        coverAngle += (float)dt * (2.0f * (float)PI / 9500.0f);
+        if (coverAngle > 2.0f * (float)PI) coverAngle -= 2.0f * (float)PI;
+        coverSpinAt = now;
+        drawSpinningCoverDisc(CYC_M_VCX, CYC_M_VCY, CYC_M_CR, coverAngle, 0xCE79, true);
+        flushRect(CYC_M_VCX - CYC_M_CR - 2, CYC_M_VCY - CYC_M_CR - 2, 74, 74);
+      }
+    } else {
+      coverSpinAt = now;
     }
     return;
   }

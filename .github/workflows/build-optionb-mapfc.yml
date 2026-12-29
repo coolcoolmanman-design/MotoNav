@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.236-TLGlass-M04)
+name: Build OptionB Dual-Mode Firmware (musicA.237-MusicRedesign-CycMusic)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.236-TLGlass-M04)
+      - name: Compile MotoNavFull OptionB (musicA.237)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,31 +49,35 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-esp32s3-0x10000-musicA.236.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-TLGlass-M04-firmware-source-musicA.236.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-MusicRedesign-esp32s3-0x10000-musicA.237.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-MusicRedesign-firmware-source-musicA.237.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA236
+          name: optionb-firmware-musicA237
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.236)
+      - name: Publish Draft Release (musicA.237)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.236"
-          TITLE="MotoNav 双模圆屏固件 musicA.236 (Draft — 方案 A 高对比毛玻璃胶囊车道条 + 组合车道高亮区分)"
+          TAG="fw-dualmode-musicA.237"
+          TITLE="MotoNav 双模圆屏固件 musicA.237 (Draft — 音乐控全面重构 + Hi-Fi 唱针 A + 240² 高清封面 + 骑行第 4 页音乐控)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.236 (Draft)
-          - 基于 `musicA.235`（完整保留 `#mfc,2` 防海外 M04 残留、高清 2m/px 卫星图适配、骑行第 3 页顶部转向栏）。
-          - **圆屏车道条全面升级为方案 A（覆盖样式 16/17 昼夜通透、2D 小地图及路口放大图浮窗）**：
-            - 整条车道栏增加高对比深海蓝黑毛玻璃大胶囊（84%~89% 不透明 + 1px 冰白/浅蓝描边），彻底解决非推荐白色箭头在白路/亮底图上看不清的问题；
-            - 非推荐车道采用柔和浅银白箭头 + 相邻非推荐格间半透明细竖虚线分隔；
-            - 推荐车道采用青绿渐变高亮圆角块（带亮薄荷细边）+ 纯白加粗推荐方向箭头，组合车道（如直行+左转）未推荐分支自动降为柔和薄荷绿，一眼分清推荐方向。
+          ## MotoNav 双模圆屏固件 musicA.237 (Draft)
+          基于 `musicA.236`（完整保留方案 A 毛玻璃胶囊车道条、M04 3D 语义帧、高清卫星图与双模 Wi-Fi 3D 推流），配套 iOS `0.16.2.251`：
+          - **音乐控制界面全面重构（4 套旗舰风格）**：
+            - `0 经典黑胶（默认）`：真实各向异性黑胶微沟槽 + 240×240 高清旋盘 + **Hi-Fi 唱针 A**（CNC 双环云台 + 尾部配重块 + 银色 S 形唱臂 + 炭黑斜切唱头，播放落槽/暂停抬离）+ 左右对称磨砂圆键；取消小胶囊，底部整片歌名/歌手/时间区轻点即可一键切换 3 行滚动歌词。
+            - `1 悬浮唱片`：无黑胶框悬浮圆盘 + 单行高亮歌词预览 + 底部毛玻璃胶囊播控条。
+            - `2 封面流 Cover Flow`：升级 128×128 JPEG 队列 + 中央主卡直用 240×240 高清主封面 + 完整支持全部封面背景。
+            - `3 沉浸歌词`：顶部迷你黑胶旋盘 + 3 行层级滚动歌词（当前句纯白高亮 / 下一句浅灰 / 第三句暗灰）+ 底部三键。
+          - **240×240 高清封面 & 30+fps 局部刷屏旋转**：新增 `CVR v2` (240² JPEG) 与 `CFQ v2` (128² JPEG) 解码（兼容旧版 v1），省回 408KB PSRAM；旋盘、唱针缓动与 1Hz 时间更新全部改为 `flushRect` 局部 QSPI DMA 推屏，彻底消除旋盘掉帧与每秒卡顿。
+          - **4 种封面背景全覆盖**：`纯净深黑` / `氛围流光（推荐）` / `封面柔焦` / `复古双色`，全部 4 套风格及歌词页 100% 生效。
+          - **健身骑行模式新增第 4 页「骑行音乐控」（方案 1）**：骑行页面扩展为 4 页循环（主码表盘 / 心率海拔曲线 / 骑行小地图 / **骑行音乐控**），在主码表右滑一步即达；保留外圈 5 区间实时心率弧、顶部实况状态条（车速 / 心率 / 转向或圈数），底部配备戴手套防误触超大播控键与 30fps 迷你黑胶旋盘。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

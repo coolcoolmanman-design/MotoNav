@@ -83,14 +83,14 @@ void handleText(const String &m) {
     if (sscanf(m.c_str(), "#LY,%lu,%u,%u", &gen, &title, &artist) == 3 && gen == appleMedia.generation &&
         title == appleMedia.values[0].revision && artist == appleMedia.values[1].revision) {
       lyricImageGeneration = gen; lyricImageTitleRevision = title; lyricImageArtistRevision = artist;
-    } else { lyricImageGeneration = 0; imgs[12].showW = 0; imgs[12].showH = 0; imgs[12].recvId = -1; }
+    } else { lyricImageGeneration = 0; clearLyricSlots(); }
     return;
   }
   if (m == "#ML,0" || m == "#ML,1") {
     bool wasEnabled = musicLyrics;
     musicLyrics = m == "#ML,1";
     if (!musicLyrics) {
-      lyricImageGeneration = 0; imgs[12].showW = 0; imgs[12].showH = 0; imgs[12].recvId = -1; imgs[12].recvMask = 0; imgs[12].recvParts = 0;
+      lyricImageGeneration = 0; clearLyricSlots();
       // Older companion renderers may have put lyrics in the artist bitmap.
       // Ask for a fresh title/artist once per connection or on an actual OFF transition.
       static uint32_t refreshedEpoch = 0xffffffff;
@@ -109,7 +109,7 @@ void handleText(const String &m) {
       hidMusicMode = enabled; hidPulses.cancelQueued();
       Preferences pr; pr.begin("motonav", false); pr.putBool("mediahid", enabled); pr.end();
     }
-    if (!hidMusicMode) { musicLyrics = false; imgs[12].showW = 0; imgs[12].showH = 0; imgs[12].recvId = -1; }
+    if (!hidMusicMode) { musicLyrics = false; clearLyricSlots(); }
     musicAck = 0; musicAckUntil = 0; musicDirty = true;
     pendingHidStatus = String("HID,") + (hidMusicMode ? 1 : 0) + "," + (hidMediaReady() ? 1 : 0);
     return;
@@ -525,10 +525,10 @@ void handleText(const String &m) {
     pendingVehAck = "MBG," + String(saved ? (int)musicBgMode : -1);
     return;
   }
-  // musicA.38/61/FO-218/FO-225b 音乐样式：#MS,<0..7>（… / 6 黑胶唱片 / 7 封面流 Cover Flow）
-  // 存 NVS "mstyle"，回执 MS,<id>；切样式立刻重画左划音乐页。
+  // musicA.237：4 套旗舰音乐风格：#MS,<0..3>（0 经典黑胶 / 1 悬浮唱片 / 2 封面流 / 3 沉浸歌词；兼容旧 0..7 迁移）
   if (m.startsWith("#MS,")) {
-    int id = constrain(m.substring(4).toInt(), 0, 7);
+    int rawId = constrain(m.substring(4).toInt(), 0, 7);
+    int id = (rawId <= 3) ? rawId : (int)normalizeMusicStyle((uint8_t)rawId);
     bool saved = true;
     if ((uint8_t)id != musicStyle) {
       Preferences pr;
@@ -536,27 +536,25 @@ void handleText(const String &m) {
       if (saved) { saved = pr.putUChar("mstyle", (uint8_t)id) == 1; pr.end(); }
       if (saved) {
         musicStyle = (uint8_t)id;
+        musicLyricOverlay = false;
+        musicBgDirty = true;
         musicChromeReady = false;
         musicDirty = true;
-        // 审核 #11：切样式（进/出封面流）统一取消手势/吸附/自动前进，
-        // 防吸附在新样式上继续画、收尾误发切歌命令。
         cfSnap = false; cfGesture = false; cfAdvanceAuto = false;
         cfPendingReady = false;
         cfPendingSlotOk[0] = cfPendingSlotOk[1] = cfPendingSlotOk[2] = false;
         cfPhase = 0.0f; cfShift = 0; cfSwallowTap = false;
-        if (musicStyle != 7) { releaseCoverQueueExtras(); cfReleaseResident(); }   // 离开封面流释放 slot 0/2 + 常驻缓冲
-        Serial.printf("[MS] style=%d\n", id);
+        if (musicStyle != 2) { releaseCoverQueueExtras(); cfReleaseResident(); }   // 离开封面流释放 slot 0/2 + 常驻缓冲
+        Serial.printf("[MS] style=%d (raw=%d)\n", id, rawId);
       }
     }
     pendingVehAck = "MS," + String(saved ? (int)musicStyle : -1);
     return;
   }
-  // FO-225g：手机自动跳下一首时先发 #CFN，让封面流卡组播放一次前进吸附，而不是瞬间硬切。
-  // 仅主题 7 静止时触发；本机自己点 prev/next 发出的切歌命令在 2s 回环窗口内会让手机重发队列，
-  // 此时忽略 #CFN 避免与手动吸附重复触发（手动吸附收尾已发过切歌命令）。
+  // 手机自动跳下一首时先发 #CFN，让封面流（样式 2）卡组播放一次前进吸附
   if (m == "#CFN") {
     bool inSelfWindow = cfSelfAdvance && (millis() - cfSelfAdvanceAt < 2000UL);
-    if (musicStyle == 7 && !cfSnap && !cfGesture && !inSelfWindow) {
+    if (musicStyle == 2 && !cfSnap && !cfGesture && !inSelfWindow) {
       cfPendingReady = false;
       cfPendingSlotOk[0] = cfPendingSlotOk[1] = cfPendingSlotOk[2] = false;
       cfAdvanceAuto = true;

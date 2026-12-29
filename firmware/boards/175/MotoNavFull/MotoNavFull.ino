@@ -155,8 +155,8 @@ void setup() {
     dynBgStyle = pr.getUChar("bg_sty", 0) % 9;       // musicA.90：style 8 申花体育场白天
     dynBgSpeed = pr.getUChar("bg_spd", 18);
     dynBgAuto  = false;                                  // musicA.40：始终深色，忽略旧 bg_auto
-    musicStyle = pr.getUChar("mstyle", 0) % 8;           // FO-225b 音乐样式 0..7（默认原版）
-    musicBgMode = pr.getUChar("mbg", 1) % (MBG_MODE_MAX + 1);  // ui.6 封面风格化背景（默认放大虚化）
+    musicStyle = normalizeMusicStyle(pr.getUChar("mstyle", 0));  // musicA.237：0..3（旧 6→0, 7→2）
+    musicBgMode = pr.getUChar("mbg", 1) % (MBG_MODE_MAX + 1);  // 0 深黑 / 1 氛围流光(默认) / 2 封面柔焦 / 3 复古双色
     pr.end();
     // musicA.80：开机品牌插入申花(=19)，旧「关闭」(=19) 迁到 20（只写块）
     if (needBootShMigrate) {
@@ -342,7 +342,7 @@ void loop() {
   static uint32_t lyricConnectionEpoch = 0;
   if (lyricConnectionEpoch != mediaConnectionEpoch) {
     lyricConnectionEpoch = mediaConnectionEpoch; musicLyrics = false; lyricImageGeneration = 0;
-    imgs[12].showW = 0; imgs[12].showH = 0; imgs[12].recvId = -1; musicDirty = true;
+    clearLyricSlots(); musicDirty = true;
   }
   appleMedia.tick(bleConnected && bleAuthed && hidMusicMode, bleConnHandle, mediaConnectionEpoch, millis());
   static int lastControlMask = -1;
@@ -355,14 +355,14 @@ void loop() {
     if (lyricGeneration != appleMedia.generation || lyricTitleRevision != appleMedia.values[0].revision || lyricArtistRevision != appleMedia.values[1].revision) {
       lyricImageGeneration = 0;
       lyricGeneration = appleMedia.generation; lyricTitleRevision = appleMedia.values[0].revision; lyricArtistRevision = appleMedia.values[1].revision;
-      imgs[12].showW = 0; imgs[12].showH = 0; imgs[12].recvId = -1;
+      clearLyricSlots();
     }
     if (hidMusicMode) { musicHave = appleMedia.available && appleMedia.values[0].text.length(); musicPlaying = appleMedia.playback.known && appleMedia.playback.state == 1; }
   }
   static unsigned long mediaDrawAt = 0;
   if (hidMusicMode && appleMedia.available && millis() - mediaDrawAt >= 1000) {
     mediaDrawAt = millis();
-    if (musicStyle == 6) ms6TextDirty = true;            // FO-219：只刷新时间胶囊，避免每秒全量重画
+    if ((musicStyle == 0 || musicStyle == 1) && !musicLyricOverlay) musicTimeDirty = true;
     else musicDirty = true;
   }
   saveRotIfDue();                                      // v6.4

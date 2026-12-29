@@ -98,7 +98,7 @@ void touchPoll() {
     } else if (callOn || pairOn || touchEat || fxOn) dragAbort();
     else {
       if (page == 0 && cycActive() && !dragSwallow && abs(touchX1 - touchX0) < 30 && abs(touchY1 - touchY0) < 30) {
-        cycHandleTap(now);
+        cycHandleTap(touchX0, touchY0, now);
       } else if (page == 0 && !cycActive() && !mapZoomGesture && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) mapTouchZoomTap(touchX0, touchY0, now);
       if (page == 2 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) musicTap(touchX0, touchY0);
       if (page == 1 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) weatherTap();

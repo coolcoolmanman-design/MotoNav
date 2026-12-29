@@ -120,6 +120,7 @@ bool drawWeatherExtra();
 void drawWeather();
 void parseWeather(const String &m);
 void drawMusic();
+void musicSendControl(int button, int rawX, int rawY);
 uint16_t* shownFrame();
 static uint16_t dim565(uint16_t c, uint32_t k);
 void renderPage(int p);
@@ -199,15 +200,16 @@ void drawTrafficLight(float cx, float cy, float h);
 void drawTripLine(int y);
 void drawMapLanes();
 void drawCrossLanes();                       // musicA.33 浮窗下方的车道胶囊
-extern int cycPage;                          // musicA.233 骑行三页索引（0码表/1曲线/2小地图）
-bool cycActive();                            // musicA.232 自行车健身三页码表
+extern int cycPage;                          // musicA.237 骑行四页索引（0码表/1曲线/2小地图/3音乐控）
+bool cycActive();                            // musicA.237 自行车健身四页码表
 void cycReset();
 void cycHandleCycCmd(const String &m);
 void cycHandleHltCmd(const String &m);
 void cycHandlePageCmd(const String &m);
 void drawCycMapCapsule();
+void drawCycMusicPage();
 void drawCycCurrentPage();
-bool cycHandleTap(unsigned long now);
+bool cycHandleTap(int rawX, int rawY, unsigned long now);
 void cycPollHold(unsigned long now, bool still);
 bool cycHandleSwipe(int dx);
 void cycTick();

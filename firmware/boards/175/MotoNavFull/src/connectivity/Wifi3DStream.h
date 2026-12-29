@@ -620,7 +620,7 @@ static bool wifi3dLoopTick() {
               im.showW = w; im.showH = h; im.recvId = -1;
             }
           }
-          if (imgSlot == 5 || imgSlot == 6 || imgSlot == 12) musicDirty = true;
+          if (imgSlot == 5 || imgSlot == 6 || (imgSlot >= 12 && imgSlot <= 14)) musicDirty = true;
         }
       }
       portENTER_CRITICAL(&w3dMux);
