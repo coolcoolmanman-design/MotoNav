@@ -97,15 +97,28 @@ void touchPoll() {
       dragAbort();
     } else if (callOn || pairOn || touchEat || fxOn) dragAbort();
     else {
-      if (page == 0 && cycActive() && !dragSwallow && abs(touchX1 - touchX0) < 30 && abs(touchY1 - touchY0) < 30) {
+      // musicA.243：先锁定松手前所在页并互斥分发，防止表盘点音乐/倾角插件切页后同一点击穿透触发 musicTap（误暂停）/ gTap
+      const int tapPage = page;
+      const bool isTap = abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36;
+      bool pageJumped = false;
+      if (tapPage == 0 && cycActive() && !dragSwallow && abs(touchX1 - touchX0) < 30 && abs(touchY1 - touchY0) < 30) {
         cycHandleTap(touchX0, touchY0, now);
-      } else if (page == 0 && !cycActive() && !inNav && !dragSwallow && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) {
-        wfHandleTap(touchX0, touchY0, now);
-      } else if (page == 0 && !cycActive() && !mapZoomGesture && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) mapTouchZoomTap(touchX0, touchY0, now);
-      if (page == 2 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) musicTap(touchX0, touchY0);
-      if (page == 1 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) weatherTap();
-      if (page == 3 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) gTap(touchX0, touchY0);   // v7.12.9-ui.6
-      dragEnd();
+      } else if (tapPage == 0 && !cycActive() && !inNav && !dragSwallow && isTap) {
+        if (wfHandleTap(touchX0, touchY0, now) && page != tapPage) pageJumped = true;
+      } else if (tapPage == 0 && !cycActive() && !mapZoomGesture && isTap) {
+        mapTouchZoomTap(touchX0, touchY0, now);
+      } else if (tapPage == 2 && isTap) {
+        musicTap(touchX0, touchY0);
+      } else if (tapPage == 1 && isTap) {
+        weatherTap();
+      } else if (tapPage == 3 && isTap) {
+        gTap(touchX0, touchY0);   // v7.12.9-ui.6
+      }
+      if (pageJumped) {
+        touchIrq = false;
+      } else {
+        dragEnd();
+      }
     }
     touchEat = false;
     cfSwallowTap = false;                 // FO-225b：长拖没走到 musicTap 时也要清掉吞点按标志
