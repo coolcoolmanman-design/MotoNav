@@ -304,7 +304,7 @@ void wfHandleCalCmd(const String &m) {
   if (c1 < 0) return;
   int c2 = m.indexOf(',', c1 + 1);
   int c3 = (c2 >= 0) ? m.indexOf(',', c2 + 1) : -1;
-  wfCalCount = max(0, m.substring(c1 + 1, c2 >= 0 ? c2 : m.length()).toInt());
+  wfCalCount = max(0, (int)m.substring(c1 + 1, c2 >= 0 ? c2 : m.length()).toInt());
   if (c2 >= 0) {
     String nxt = m.substring(c2 + 1, c3 >= 0 ? c3 : m.length());
     nxt.trim();
@@ -313,7 +313,7 @@ void wfHandleCalCmd(const String &m) {
   } else {
     wfCalNext[0] = 0;
   }
-  wfCalMinsLeft = (c3 >= 0) ? max(0, m.substring(c3 + 1).toInt()) : 0;
+  wfCalMinsLeft = (c3 >= 0) ? max(0, (int)m.substring(c3 + 1).toInt()) : 0;
   wfDirty = true;
   faceDirty = true;
 }
