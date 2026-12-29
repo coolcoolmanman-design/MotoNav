@@ -354,9 +354,9 @@ final class CyclingSession: NSObject, ObservableObject {
         pushToWatch(force: true)
     }
 
-    /// 切换圆屏骑行页（0 主码表盘 / 1 心率海拔曲线 / 2 骑行小地图）
+    /// 切换圆屏骑行页（0 主码表盘 / 1 心率海拔曲线 / 2 骑行小地图 / 3 骑行音乐控）
     func setRoundCyclingPage(_ pageIdx: Int) {
-        let clamped = max(0, min(2, pageIdx))
+        let clamped = max(0, min(3, pageIdx))
         currentRoundPage = clamped
         if BleLink.shared.isReady {
             BleLink.shared.send("#CYC_PG,\(clamped)")

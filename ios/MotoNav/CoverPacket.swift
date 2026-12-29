@@ -5,14 +5,23 @@ import Foundation
 ///   'C''V''R' ver=1  w  h  + zlib(RGB565 LE). w/h 0 clears.
 enum CoverPacket {
     static let bulkType = 5
-    // musicA.3 / 0.16.2.5：回到 128（240 bulk 过大拖死图文）；固件 COVER_HI 上采样去马赛克。
+    // musicA.3 / 0.16.2.5：v1 兼容 128；musicA.237 / 0.16.2.251：v2 升级为原生 240×240 高清 JPEG（体积反降 65%）
     static let px = 128
+    static let hdPx = 240
     /// Must match firmware `COVER_MAX` / `parseCover` floor: `len >= 6 + w*h*2`.
     static func minPayloadBytes(w: Int, h: Int) -> Int { 6 + max(0, w) * max(0, h) * 2 }
 
     static func header(w: Int, h: Int, data: Data) -> Data {
         var d = Data([UInt8(ascii: "C"), UInt8(ascii: "V"), UInt8(ascii: "R"), 1, UInt8(w & 0xFF), UInt8(h & 0xFF)])
         d.append(data)
+        return d
+    }
+
+    /// CVR v2：'C''V''R' ver=2 w(u8) h(u8) + JPEG bytes（固件 JPEGDEC 直接硬件级 8ms 解码到 240² RGB565）
+    static func encodeJPEG(w: Int, h: Int, jpeg: Data) -> Data? {
+        guard w > 0, h > 0, w <= 255, h <= 255, jpeg.count > 16, jpeg.count <= 38_000 else { return nil }
+        var d = Data([UInt8(ascii: "C"), UInt8(ascii: "V"), UInt8(ascii: "R"), 2, UInt8(w & 0xFF), UInt8(h & 0xFF)])
+        d.append(jpeg)
         return d
     }
 

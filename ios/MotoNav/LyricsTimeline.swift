@@ -99,4 +99,28 @@ struct LyricsTimeline {
         while low < high { let mid = (low + high) / 2; if cues[mid].time <= seconds { low = mid + 1 } else { high = mid } }
         return low > 0 ? cues[low - 1].text : ""
     }
+
+    /// 0.16.2.251 / musicA.237：返回「当前句 + 下一句 + 下下句」，自动跳过空行，驱动圆屏 3 行层次滚动歌词页。
+    func linesWindow(at seconds: Double) -> (String, String, String) {
+        guard seconds.isFinite, seconds >= 0, !cues.isEmpty else { return ("", "", "") }
+        var low = 0, high = cues.count
+        while low < high { let mid = (low + high) / 2; if cues[mid].time <= seconds { low = mid + 1 } else { high = mid } }
+        let idx = low - 1
+        var cur = idx >= 0 ? cues[idx].text : ""
+        var next1 = "", next2 = ""
+        var scan = max(0, idx + 1)
+        // 开场前奏未到第一句时，提前把前两句显示在下方预览
+        if cur.isEmpty {
+            while scan < cues.count && cues[scan].text.isEmpty { scan += 1 }
+            if scan < cues.count { next1 = cues[scan].text; scan += 1 }
+            while scan < cues.count && cues[scan].text.isEmpty { scan += 1 }
+            if scan < cues.count { next2 = cues[scan].text }
+            return (cur, next1, next2)
+        }
+        while scan < cues.count && cues[scan].text.isEmpty { scan += 1 }
+        if scan < cues.count { next1 = cues[scan].text; scan += 1 }
+        while scan < cues.count && cues[scan].text.isEmpty { scan += 1 }
+        if scan < cues.count { next2 = cues[scan].text }
+        return (cur, next1, next2)
+    }
 }

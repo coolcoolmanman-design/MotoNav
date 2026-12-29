@@ -2236,18 +2236,18 @@ struct ContentView: View {
         Picker("播放风格", selection: $settings.musicStyle) {
             ForEach(Settings.musicStyleNames.indices, id: \.self) { i in Text(Settings.musicStyleNames[i]).tag(i) }
         }.tint(ContentView.cyan)
-        Text("样式随选择即时下发到圆屏（与开机动画同一逻辑）。")
+        Text("精选 4 套旗舰风格，支持 240×240 高清封面与 30+fps 局部刷屏丝滑旋转；轻点底部或歌名区一键切入 3 行滚动歌词。")
             .font(.caption2).foregroundColor(ContentView.sub)
         Text(settings.musicStyleStatus).font(.caption).foregroundColor(ContentView.sub)
         Text("封面背景").foregroundColor(AppTheme.text)
         Picker("封面背景", selection: $settings.musicBgMode) {
             ForEach(Settings.musicBgNames.indices, id: \.self) { i in Text(Settings.musicBgNames[i]).tag(i) }
         }.tint(ContentView.cyan)
-        Text("由圆屏按当前封面实时生成，不传图片；5 种播放样式共用，极简仪表也统一使用。")
+        Text("由圆屏按当前封面实时生成，不额外占蓝牙带宽；全部 4 套播放风格及歌词页均完整生效。")
             .font(.caption2).foregroundColor(ContentView.sub)
         Text(settings.musicBgStatus).font(.caption).foregroundColor(ContentView.sub)
         Toggle("音乐封面旋转（圆屏）", isOn: $settings.coverSpin).foregroundColor(AppTheme.text).tint(ContentView.pink)
-        Text("圆屏播放音乐时封面默认缓慢旋转；关闭后封面静止。设置立即下发。")
+        Text("圆屏播放音乐时封面支持 30+fps 局部刷屏丝滑旋转；关闭后封面静止。设置立即下发。")
             .font(.caption2).foregroundColor(ContentView.sub)
         Text(settings.coverSpinStatus).font(.caption).foregroundColor(ContentView.sub)
         if settings.musicHID {
@@ -2259,7 +2259,7 @@ struct ContentView: View {
                 Text(ble.mediaSongInfo).font(.caption).foregroundColor(ContentView.cyan)
             }
             Toggle("显示逐句歌词", isOn: $settings.musicLyrics).foregroundColor(AppTheme.text).tint(ContentView.pink)
-            Text("默认关闭，上方歌名、下方歌手。开启后按歌曲信息从 LRCLIB 匹配歌词，歌词显示在歌手下方；未匹配到时保留歌名和歌手。")
+            Text("开启后自动从 LRCLIB 匹配时间轴歌词，推送当前句 + 下两句共 3 行；全风格轻点歌名/底部区展开沉浸歌词页。")
                 .font(.caption).foregroundColor(ContentView.sub)
             if !settings.musicLyrics && ble.mediaLyricsActive { Text("正在关闭圆屏歌词…").font(.caption).foregroundColor(ContentView.sub) }
             if settings.musicLyrics {

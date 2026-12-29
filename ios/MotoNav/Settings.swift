@@ -366,9 +366,17 @@ final class Settings: ObservableObject {
         coverSpinStatus = on == (coverSpin ? 1 : 0) ? "已应用，立即生效" : "保存失败，请重试"
     }
 
-    // MARK: 音乐样式（musicA.38：#MS；圆屏设置 › 音乐控制，纯文字下拉，无缩略图）
-    static let musicStyleNames = ["原版·冷雾银", "封面轮播", "柔光立体", "歌词主导", "极简仪表", "全屏转动封面", "黑胶唱片", "封面流 Cover Flow"]
-    @Published var musicStyle = min(max(UserDefaults.standard.integer(forKey: "music_style"), 0), 7) {
+    // MARK: 音乐样式（0.16.2.251 / musicA.237 精简整合为 4 套旗舰风格：0 经典黑胶 / 1 悬浮唱片 / 2 封面流 / 3 沉浸歌词）
+    static let musicStyleNames = ["经典黑胶（Hi-Fi 唱针）", "悬浮唱片", "封面流 Cover Flow", "沉浸歌词"]
+    @Published var musicStyle: Int = {
+        let raw = UserDefaults.standard.integer(forKey: "music_style")
+        switch raw {
+        case 0...3: return raw
+        case 6: return 0   // 旧「黑胶唱片」→ 新「经典黑胶」
+        case 7: return 2   // 旧「封面流」→ 新「封面流」
+        default: return 0
+        }
+    }() {
         didSet { ud.set(musicStyle, forKey: "music_style"); syncMusicStyle() }
     }
     @Published var musicStyleStatus = "连接圆屏后自动同步"
@@ -376,17 +384,16 @@ final class Settings: ObservableObject {
         let id = min(max(musicStyle, 0), Self.musicStyleNames.count - 1)
         musicStyleStatus = "等待圆屏确认（需支持音乐样式固件）"
         BleLink.shared.send("#MS,\(id)")
-        if id == 7 { CoverQueueBridge.shared.resend() }   // FO-225b：切到封面流先补一份队列
+        if id == 2 { CoverQueueBridge.shared.resend() }   // 切到封面流先补一份队列
     }
     /// 圆屏回执 MS,<id>（-1 = 保存失败）
     func musicStyleReply(_ id: Int) {
         musicStyleStatus = id == musicStyle ? "已应用，立即生效" : "保存失败，请重新选择"
     }
 
-    // MARK: 音乐封面风格化背景（ui.6：#MBG；纯文字下拉、无缩略图，与开机动画同款）
-    static let musicBgNames = ["关闭（原纯色氛围底）", "放大虚化", "色块马赛克", "双色海报"]
+    // MARK: 音乐封面风格化背景（0.16.2.251 / musicA.237：4 档全新高辨识度背景，4 套播放风格 100% 共用生效）
+    static let musicBgNames = ["纯净深黑", "氛围流光（推荐）", "封面柔焦", "复古双色"]
     @Published var musicBgMode: Int = {
-        // 首次安装 / 升级后默认「放大虚化」；只有用户显式存过值才沿用。
         let saved = UserDefaults.standard.object(forKey: "music_bg_mode") as? Int
         return min(max(saved ?? 1, 0), 3)
     }() {

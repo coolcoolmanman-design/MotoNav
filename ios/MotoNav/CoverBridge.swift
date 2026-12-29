@@ -25,9 +25,8 @@ final class CoverBridge {
             return
         }
         let key = title + "|" + artist
-        // FO-225g：主题 7 自动跳下一首时，先发 #CFN 让圆屏卡组滑一下。仅在真实切歌
-        // （key 与上一次不同）且当前是封面流、且 BLE 已就绪时发一次，避免重连/补发重复触发。
-        if key != lastCFNKey, Settings.shared.musicStyle == 7, BleLink.shared.isReady {
+        // 0.16.2.251 / musicA.237：封面流合并为样式 2
+        if key != lastCFNKey, Settings.shared.musicStyle == 2, BleLink.shared.isReady {
             BleLink.shared.send("#CFN")
             lastCFNKey = key
         }
@@ -71,14 +70,14 @@ final class CoverBridge {
 
     private func cachedOrLocal(key: String, item: MPMediaItem?, title: String, artist: String) -> UIImage? {
         if let img = cache.object(forKey: key as NSString) { return img }
-        if let art = item?.artwork?.image(at: CGSize(width: 256, height: 256)) { return art }
+        if let art = item?.artwork?.image(at: CGSize(width: 360, height: 360)) { return art }
         return libraryArtwork(title: title, artist: artist)
     }
 
     /// 本地曲库匹配（离线；对网易云/QQ 音乐的歌只在同时存在于资料库时有封面）
     private func libraryArtwork(title: String, artist: String) -> UIImage? {
         guard MPMediaLibrary.authorizationStatus() == .authorized, !title.isEmpty else { return nil }
-        let size = CGSize(width: 256, height: 256)
+        let size = CGSize(width: 360, height: 360)
         if !artist.isEmpty {
             let both = MPMediaQuery()
             both.addFilterPredicate(MPMediaPropertyPredicate(value: title, forProperty: MPMediaItemPropertyTitle))
@@ -146,26 +145,24 @@ final class CoverBridge {
         }.resume()
     }
 
-    /// 居中裁方 → CoverPacket.px → RGB565 LE → CoverPacket（store zlib）→ bulk type 5
+    /// 0.16.2.251 / musicA.237：居中裁方 → 原生 240×240 高清 JPEG → CVR v2（~11 KB，3.5× 像素且传输快 2.5 倍）
     private func push(_ image: UIImage, trackKey: String) {
-        guard let rgba = Self.rgbaSquare(image) else {
+        let side = CoverPacket.hdPx
+        guard let sqImg = Self.squareImage(image, side: side) else {
             lastPushedArt = false; send(CoverPacket.clear()); return
         }
-        var raw = [UInt8](repeating: 0, count: CoverPacket.px * CoverPacket.px * 2)
-        for i in 0..<(CoverPacket.px * CoverPacket.px) {
-            let r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2]
-            let v = (UInt16(r) & 0xF8) << 8 | (UInt16(g) & 0xFC) << 3 | (UInt16(b) >> 3)
-            raw[i * 2] = UInt8(v & 0xFF)
-            raw[i * 2 + 1] = UInt8(v >> 8)
+        var jpeg = sqImg.jpegData(compressionQuality: 0.82)
+        if let d = jpeg, d.count > 28_000 {
+            jpeg = sqImg.jpegData(compressionQuality: 0.70)
         }
-        guard let packet = CoverPacket.encode(w: CoverPacket.px, h: CoverPacket.px, rgb565LE: raw) else {
+        guard let jpgData = jpeg, let packet = CoverPacket.encodeJPEG(w: side, h: side, jpeg: jpgData) else {
             lastPushedArt = false; send(CoverPacket.clear()); return
         }
         lastKey = trackKey + "|1"
         lastPushedArt = true
         lastPacket = packet
         send(packet)
-        // FO-225b：主题 7 的 3 张真封面队列（bulk type 12），切歌即增量刷新
+        // 封面流 3 张真封面队列（bulk type 12），切歌即增量刷新
         CoverQueueBridge.shared.accept(image: image, key: trackKey)
     }
 
@@ -174,21 +171,21 @@ final class CoverBridge {
         seq = (seq + 1) & 0xFF
     }
 
-    /// 居中裁方 + 缩放到 CoverPacket.px，返回 RGBA8 字节
-    private static func rgbaSquare(_ image: UIImage) -> [UInt8]? {
-        let side = CGFloat(CoverPacket.px)
-        let scale = image.scale
+    /// 居中裁方 + 高质量缩放到 side×side（无 Alpha 通道，供 JPEG 编码）
+    static func squareImage(_ image: UIImage, side: Int) -> UIImage? {
         let s = min(image.size.width, image.size.height)
         guard s > 0 else { return nil }
-        let cropRect = CGRect(x: (image.size.width - s) / 2 * scale, y: (image.size.height - s) / 2 * scale,
-                              width: s * scale, height: s * scale)
-        guard let crop = image.cgImage?.cropping(to: cropRect) else { return nil }
-        var out = [UInt8](repeating: 0, count: CoverPacket.px * CoverPacket.px * 4)
-        guard let ctx = CGContext(data: &out, width: CoverPacket.px, height: CoverPacket.px, bitsPerComponent: 8,
-                                  bytesPerRow: CoverPacket.px * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.interpolationQuality = .high
-        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: side, height: side))
-        return out
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let target = CGSize(width: side, height: side)
+        return UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            let scale = CGFloat(side) / s
+            let drawW = image.size.width * scale
+            let drawH = image.size.height * scale
+            let dx = (CGFloat(side) - drawW) * 0.5
+            let dy = (CGFloat(side) - drawH) * 0.5
+            image.draw(in: CGRect(x: dx, y: dy, width: drawW, height: drawH))
+        }
     }
 }

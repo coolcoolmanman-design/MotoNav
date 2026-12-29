@@ -427,10 +427,10 @@ struct IndependentNavigationView: View {
                             .foregroundColor(AppTheme.green)
                         Spacer(minLength: 4)
                         Button {
-                            cycling.setRoundCyclingPage((cycling.currentRoundPage + 1) % 3)
+                            cycling.setRoundCyclingPage((cycling.currentRoundPage + 1) % 4)
                         } label: {
-                            let names = ["码表", "曲线", "地图"]
-                            Text("圆屏:\(names[min(2, max(0, cycling.currentRoundPage))])")
+                            let names = ["码表", "曲线", "地图", "音乐"]
+                            Text("圆屏:\(names[min(3, max(0, cycling.currentRoundPage))])")
                                 .font(.caption2.weight(.bold))
                                 .foregroundColor(.black)
                                 .padding(.horizontal, 8).padding(.vertical, 5)
