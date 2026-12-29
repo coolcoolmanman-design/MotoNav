@@ -2,8 +2,9 @@ import SwiftUI
 import UIKit
 import CoreLocation
 import EventKit
+import MapKit
 
-// MARK: - 12 款纯黑 AMOLED 表盘工坊状态与双向 BLE 同步（iOS v0.16.2.252 / 固件 musicA.238）
+// MARK: - 13 款纯黑 AMOLED 表盘工坊状态与双向 BLE 同步（iOS v0.16.2.253 / 固件 musicA.242）
 
 struct WatchfaceSlotSpec: Identifiable {
     let id: Int
@@ -241,8 +242,20 @@ final class WatchfaceStore: ObservableObject {
                 WatchfaceSlotSpec(id: 1, label: "正下圆槽", isWideMid: false, cx: 233, cy: 372, w: 72, h: 72, isCircle: true),
                 WatchfaceSlotSpec(id: 2, label: "右下圆槽", isWideMid: false, cx: 338, cy: 356, w: 72, h: 72, isCircle: true)
             ]
+        ),
+        WatchfaceMeta(
+            id: 12, name: "实时路网", badge: "极简线稿",
+            specialTitle: "待机信息密度", specialDesc: "极简纯路网 ↔ 底部双微胶囊",
+            note: "纯黑 OLED 实时渲染当前所在位置周边径向淡隐路网 + 中心呼吸白光点 + 包豪斯大时钟；连接圆屏自动同步当前街区线稿。",
+            variantCount: 2,
+            slots: [
+                WatchfaceSlotSpec(id: 0, label: "左下极简胶囊", isWideMid: false, cx: 158, cy: 361, w: 128, h: 34, isCircle: false),
+                WatchfaceSlotSpec(id: 1, label: "右下极简胶囊", isWideMid: false, cx: 308, cy: 361, w: 128, h: 34, isCircle: false)
+            ]
         )
     ]
+
+    static let faceCount = 13
 
     static func defaultConfig(for face: Int) -> WatchfaceFaceConfig {
         switch face {
@@ -258,6 +271,7 @@ final class WatchfaceStore: ObservableObject {
         case 9:  return WatchfaceFaceConfig(pal: 0, variant: 1, slots: [10, 12, 12, 12, 12, 12, 12, 12])
         case 10: return WatchfaceFaceConfig(pal: 0, variant: 0, slots: [0, 8, 12, 12, 12, 12, 12, 12])
         case 11: return WatchfaceFaceConfig(pal: 2, variant: 0, slots: [6, 9, 7, 12, 12, 12, 12, 12])
+        case 12: return WatchfaceFaceConfig(pal: 4, variant: 0, slots: [0, 10, 12, 12, 12, 12, 12, 12])
         default: return WatchfaceFaceConfig(pal: 0, variant: 0, slots: Array(repeating: 12, count: 8))
         }
     }
@@ -268,7 +282,12 @@ final class WatchfaceStore: ObservableObject {
     @Published var activeFace: Int = 0 {
         didSet {
             ud.set(activeFace, forKey: "wf_active_face")
-            if !suppressPush { pushActiveFace() }
+            if !suppressPush {
+                pushActiveFace()
+                if activeFace == 12 {
+                    StandbyRoadWireframePusher.shared.pushIfNeeded(force: true)
+                }
+            }
         }
     }
     @Published var stageHero: Int = 1 {
@@ -286,7 +305,7 @@ final class WatchfaceStore: ObservableObject {
             if !suppressPush { pushActiveFace() }
         }
     }
-    @Published var configs: [WatchfaceFaceConfig] = (0..<12).map { defaultConfig(for: $0) }
+    @Published var configs: [WatchfaceFaceConfig] = (0..<WatchfaceStore.faceCount).map { defaultConfig(for: $0) }
     @Published var syncStatus: String = "连接圆屏后自动双向同步"
     @Published var calendarSummary: String = "今天无日程"
     @Published var calendarAuthorized: Bool = false
@@ -297,7 +316,7 @@ final class WatchfaceStore: ObservableObject {
 
     private init() {
         suppressPush = true
-        activeFace = min(max(ud.integer(forKey: "wf_active_face"), 0), 11)
+        activeFace = min(max(ud.integer(forKey: "wf_active_face"), 0), Self.faceCount - 1)
         if ud.object(forKey: "wf_stage_hero") != nil {
             stageHero = min(max(ud.integer(forKey: "wf_stage_hero"), 0), 5)
         } else {
@@ -312,9 +331,12 @@ final class WatchfaceStore: ObservableObject {
         }
         stageVig = ud.object(forKey: "wf_stage_vig") as? Int ?? 2
         if let data = ud.data(forKey: "wf_configs_v1"),
-           let saved = try? JSONDecoder().decode([WatchfaceFaceConfig].self, from: data),
-           saved.count == 12 {
-            configs = saved
+           var saved = try? JSONDecoder().decode([WatchfaceFaceConfig].self, from: data),
+           saved.count >= 12 {
+            while saved.count < Self.faceCount {
+                saved.append(Self.defaultConfig(for: saved.count))
+            }
+            configs = Array(saved.prefix(Self.faceCount))
         }
         suppressPush = false
         calObserver = NotificationCenter.default.addObserver(
@@ -324,8 +346,8 @@ final class WatchfaceStore: ObservableObject {
         }
     }
 
-    var currentMeta: WatchfaceMeta { Self.metas[min(max(activeFace, 0), 11)] }
-    var currentConfig: WatchfaceFaceConfig { configs[min(max(activeFace, 0), 11)] }
+    var currentMeta: WatchfaceMeta { Self.metas[min(max(activeFace, 0), Self.faceCount - 1)] }
+    var currentConfig: WatchfaceFaceConfig { configs[min(max(activeFace, 0), Self.faceCount - 1)] }
 
     private func saveConfigs() {
         if let data = try? JSONEncoder().encode(configs) {
@@ -348,14 +370,14 @@ final class WatchfaceStore: ObservableObject {
     }
 
     func setPalette(_ pal: Int) {
-        let i = min(max(activeFace, 0), 11)
+        let i = min(max(activeFace, 0), Self.faceCount - 1)
         configs[i].pal = min(max(pal, 0), 4)
         saveConfigs()
         pushActiveFace()
     }
 
     func cycleVariant() {
-        let i = min(max(activeFace, 0), 11)
+        let i = min(max(activeFace, 0), Self.faceCount - 1)
         let cnt = max(1, Self.metas[i].variantCount)
         configs[i].variant = (configs[i].variant + 1) % cnt
         saveConfigs()
@@ -363,7 +385,7 @@ final class WatchfaceStore: ObservableObject {
     }
 
     func setSlot(_ slotIdx: Int, value: Int) {
-        let i = min(max(activeFace, 0), 11)
+        let i = min(max(activeFace, 0), Self.faceCount - 1)
         guard slotIdx >= 0 && slotIdx < 8 else { return }
         configs[i].slots[slotIdx] = value
         saveConfigs()
@@ -374,7 +396,7 @@ final class WatchfaceStore: ObservableObject {
     }
 
     func resetCurrentFace() {
-        let i = min(max(activeFace, 0), 11)
+        let i = min(max(activeFace, 0), Self.faceCount - 1)
         configs[i] = Self.defaultConfig(for: i)
         if i == 0 { stageVig = 2 }
         saveConfigs()
@@ -383,7 +405,7 @@ final class WatchfaceStore: ObservableObject {
 
     /// 推送当前表盘配置到圆屏（#WF,<face>,<pal>,<var>,<hero>,<vig>,<s0..s7>）
     func pushActiveFace() {
-        let i = min(max(activeFace, 0), 11)
+        let i = min(max(activeFace, 0), Self.faceCount - 1)
         let cfg = configs[i]
         let s = (0..<8).map { String($0 < cfg.slots.count ? cfg.slots[$0] : 12) }.joined(separator: ",")
         let cmd = "#WF,\(i),\(cfg.pal),\(cfg.variant),\(stageHero),\(stageVig),\(s)"
@@ -394,7 +416,7 @@ final class WatchfaceStore: ObservableObject {
     /// 圆屏回执或长按原地编辑回传：WF,<face>,<pal>,<var>,<hero>,<vig>,<s0..s7>
     func handleFirmwareReply(_ parts: [String]) {
         guard parts.count >= 14,
-              let fi = Int(parts[1]), fi >= 0 && fi < 12,
+              let fi = Int(parts[1]), fi >= 0 && fi < Self.faceCount,
               let pal = Int(parts[2]),
               let vr = Int(parts[3]),
               let hero = Int(parts[4]),
@@ -547,7 +569,7 @@ struct WatchfaceDialPreview: View {
     var showSlotHints: Bool = false
     var onTapSlot: ((Int) -> Void)? = nil
 
-    private var meta: WatchfaceMeta { WatchfaceStore.metas[min(max(faceIdx, 0), 11)] }
+    private var meta: WatchfaceMeta { WatchfaceStore.metas[min(max(faceIdx, 0), WatchfaceStore.faceCount - 1)] }
     private var pal: WatchfacePalette { WatchfaceStore.palettes[min(max(config.pal, 0), 4)] }
 
     var body: some View {
@@ -835,6 +857,40 @@ struct WatchfaceDialPreview: View {
             drawCompCircle(&ctx, cx: 233 * s, cy: 372 * s, r: 36 * s, compId: slots[1], mono: nil, glass: false, thumb: isThumb)
             drawCompCircle(&ctx, cx: 338 * s, cy: 356 * s, r: 36 * s, compId: slots[2], mono: nil, glass: false, thumb: isThumb)
 
+        case 12: // ROAD WIRE 实时所在路网极简待机
+            let majLines: [(CGPoint, CGPoint)] = [
+                (CGPoint(x: 56 * s, y: 268 * s), CGPoint(x: 410 * s, y: 212 * s)),
+                (CGPoint(x: 188 * s, y: 52 * s), CGPoint(x: 262 * s, y: 416 * s)),
+                (CGPoint(x: 84 * s, y: 152 * s), CGPoint(x: 392 * s, y: 344 * s))
+            ]
+            let minLines: [(CGPoint, CGPoint)] = [
+                (CGPoint(x: 72 * s, y: 198 * s), CGPoint(x: 388 * s, y: 148 * s)),
+                (CGPoint(x: 78 * s, y: 330 * s), CGPoint(x: 396 * s, y: 282 * s)),
+                (CGPoint(x: 126 * s, y: 76 * s), CGPoint(x: 196 * s, y: 404 * s)),
+                (CGPoint(x: 258 * s, y: 66 * s), CGPoint(x: 326 * s, y: 394 * s))
+            ]
+            for (a, b) in minLines {
+                var p = Path(); p.move(to: a); p.addLine(to: b)
+                ctx.stroke(p, with: .color(.white.opacity(0.24)), lineWidth: 2.2 * s)
+            }
+            for (a, b) in majLines {
+                var p = Path(); p.move(to: a); p.addLine(to: b)
+                ctx.stroke(p, with: .color(.white.opacity(0.48)), lineWidth: 3.6 * s)
+            }
+            ctx.stroke(Path(ellipseIn: CGRect(x: 195 * s, y: 212 * s, width: 76 * s, height: 76 * s)),
+                       with: .color(.white.opacity(0.22)), lineWidth: 1.4 * s)
+            ctx.fill(Path(ellipseIn: CGRect(x: 226 * s, y: 243 * s, width: 14 * s, height: 14 * s)), with: .color(.white))
+            if !isThumb {
+                drawText(&ctx, "TUE DEC 29", at: CGPoint(x: 233 * s, y: 72 * s), size: 15 * s, weight: .semibold, color: Color(white: 0.72))
+            }
+            drawText(&ctx, "10:09", at: CGPoint(x: 233 * s, y: 134 * s), size: 84 * s, weight: .heavy, color: .white)
+            if (config.variant & 1) != 0 {
+                drawCompPill(&ctx, cx: 158 * s, cy: 361 * s, w: 128 * s, h: 34 * s, compId: slots[0], color: .white, s: s, thumb: isThumb)
+                drawCompPill(&ctx, cx: 308 * s, cy: 361 * s, w: 128 * s, h: 34 * s, compId: slots[1], color: pal.pri, s: s, thumb: isThumb)
+            } else if !isThumb {
+                drawText(&ctx, "LIVE ROAD · BAT 88%", at: CGPoint(x: 233 * s, y: 386 * s), size: 14 * s, weight: .semibold, color: Color(white: 0.65))
+            }
+
         default: break
         }
 
@@ -1015,14 +1071,14 @@ struct WatchfaceStudioView: View {
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AppTheme.sunken.opacity(0.55)))
 
-            // 2. 12 款暗色 OLED 表盘横滑条
+            // 2. 13 款暗色 OLED 表盘横滑条
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("12 款暗色 OLED 表盘")
+                    Text("13 款暗色 OLED 表盘")
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(AppTheme.text)
                     Spacer()
-                    Text("\(store.activeFace + 1) / 12")
+                    Text("\(store.activeFace + 1) / \(WatchfaceStore.faceCount)")
                         .font(.caption.monospacedDigit())
                         .foregroundColor(AppTheme.sub)
                 }
@@ -1153,6 +1209,11 @@ struct WatchfaceStudioView: View {
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.sunken.opacity(0.45)))
+            }
+
+            // 3B. 表盘 ⑬「实时路网」当前街区线稿同步状态卡
+            if store.activeFace == 12 {
+                StandbyRoadStatusCard()
             }
 
             // 4. 暗夜配色与专属变体
@@ -1349,5 +1410,214 @@ struct WatchfaceStudioView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+}
+
+
+// MARK: - 表盘 ⑬「实时所在路网」SWF1 线稿生成器（120×120 2-bit zlib，Bulk Type 1，国内外免 Key 通用）
+
+final class StandbyRoadWireframePusher: ObservableObject {
+    static let shared = StandbyRoadWireframePusher()
+
+    @Published var status: String = "切换至「实时路网」表盘后自动同步当前位置街区"
+    @Published var busy: Bool = false
+
+    private var lastCoord: CLLocationCoordinate2D?
+    private var lastPushAt = Date.distantPast
+    private var seq = 1
+    private var snapshotter: MKMapSnapshotter?
+
+    private init() {}
+
+    /// 满足条件时自动抓取当前定位周边 960m 路网线稿并推送至圆屏（不干扰导航中底图）
+    func pushIfNeeded(force: Bool = false) {
+        DispatchQueue.main.async {
+            guard WatchfaceStore.shared.activeFace == 12 else { return }
+            guard BleLink.shared.isReady else {
+                self.status = "等待圆屏连接后同步实时路网"
+                return
+            }
+            guard !NaviBridge.shared.navigating && !WebMotorSession.shared.running else { return }
+            guard !self.busy else { return }
+            guard let loc = LocationService.shared.location ?? NaviBridge.shared.lastLocation else {
+                self.status = "正在获取当前定位…"
+                LocationService.shared.start()
+                return
+            }
+            let c = loc.coordinate
+            if !force, let prev = self.lastCoord {
+                let d = NaviBridge.distM(prev.latitude, prev.longitude, c.latitude, c.longitude)
+                if d < 250, Date().timeIntervalSince(self.lastPushAt) < 180 { return }
+            }
+            self.captureAndSend(coord: c)
+        }
+    }
+
+    private func captureAndSend(coord: CLLocationCoordinate2D) {
+        busy = true
+        status = "正在生成周边极简路网线稿…"
+        snapshotter?.cancel()
+
+        let opts = MKMapSnapshotter.Options()
+        opts.region = MKCoordinateRegion(center: coord, latitudinalMeters: 960, longitudinalMeters: 960)
+        opts.size = CGSize(width: 240, height: 240)
+        opts.scale = 1.0
+        opts.mapType = .mutedStandard
+        opts.showsBuildings = false
+        opts.pointOfInterestFilter = .excludingAll
+        opts.traitCollection = UITraitCollection(userInterfaceStyle: .light)
+
+        let snap = MKMapSnapshotter(options: opts)
+        snapshotter = snap
+        snap.start(with: DispatchQueue.global(qos: .utility)) { [weak self] result, error in
+            guard let self else { return }
+            guard let cg = result?.image.cgImage else {
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.status = "路网抓取失败：\(error?.localizedDescription ?? "请稍后重试")"
+                }
+                return
+            }
+            guard let packet = Self.encodeSWF1(cgImage: cg) else {
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.status = "路网编码失败"
+                }
+                return
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                guard BleLink.shared.isReady,
+                      !NaviBridge.shared.navigating,
+                      !WebMotorSession.shared.running else { return }
+                let id = self.seq & 0xFF
+                self.seq = (self.seq + 1) & 0xFF
+                if BleLink.shared.sendBulk(type: 1, id: id, data: packet, prio: 4) {
+                    self.lastCoord = coord
+                    self.lastPushAt = Date()
+                    self.status = "已同步当前街区路网（\(packet.count) B · 120×120）"
+                } else {
+                    self.status = "圆屏通道忙碌，稍后重试"
+                }
+            }
+        }
+    }
+
+    /// 240×240 Apple mutedStandard 快照 → 120×120 2-bit 分级道路线稿 → zlib + 'S''W''F''1' 12B 头
+    private static func encodeSWF1(cgImage: CGImage) -> Data? {
+        let srcW = 240, srcH = 240
+        var rgba = [UInt8](repeating: 0, count: srcW * srcH * 4)
+        let ok: Bool = rgba.withUnsafeMutableBytes { buf in
+            guard let base = buf.baseAddress,
+                  let ctx = CGContext(
+                    data: base, width: srcW, height: srcH, bitsPerComponent: 8,
+                    bytesPerRow: srcW * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                  ) else { return false }
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: srcW, height: srcH))
+            return true
+        }
+        guard ok else { return nil }
+
+        // 统计众数背景色，鲁棒区分道路与街区（国内/海外通用）
+        var lumHist = [Int](repeating: 0, count: 64)
+        for i in stride(from: 0, to: srcW * srcH, by: 4) {
+            let p = i * 4
+            let r = Int(rgba[p]), g = Int(rgba[p + 1]), b = Int(rgba[p + 2])
+            let l = (r * 77 + g * 150 + b * 29) >> 10
+            lumHist[min(63, max(0, l))] += 1
+        }
+        let bgBin = lumHist.indices.max(by: { lumHist[$0] < lumHist[$1] }) ?? 58
+        let bgLum = bgBin * 4 + 2
+
+        let dstW = 120, dstH = 120
+        var grid = [UInt8](repeating: 0, count: dstW * dstH)
+        for dy in 0..<dstH {
+            for dx in 0..<dstW {
+                var bestTier: UInt8 = 0
+                for oy in 0..<2 {
+                    let sy = dy * 2 + oy
+                    for ox in 0..<2 {
+                        let sx = dx * 2 + ox
+                        let p = (sy * srcW + sx) * 4
+                        let r = Int(rgba[p]), g = Int(rgba[p + 1]), b = Int(rgba[p + 2])
+                        let lum = (r * 77 + g * 150 + b * 29) >> 8
+                        let maxC = max(r, max(g, b)), minC = min(r, min(g, b))
+                        let sat = maxC - minC
+                        // 排除水系（偏蓝）与绿地（偏绿）
+                        if b > r + 10 && b > g + 4 { continue }
+                        if g > r + 6 && g > b + 6 { continue }
+                        var tier: UInt8 = 0
+                        if r >= 232 && g >= 168 && b <= 165 && (r - b) >= 42 {
+                            tier = 3 // 高速 / 快速路（暖橙黄）
+                        } else if r >= 248 && g >= 248 && b >= 248 {
+                            tier = 2 // 城市主次干道（纯白）
+                        } else if sat <= 12 && lum >= bgLum + 9 {
+                            tier = 1 // 支路 / 街巷（浅亮灰）
+                        }
+                        if tier > bestTier { bestTier = tier }
+                    }
+                }
+                grid[dy * dstW + dx] = bestTier
+            }
+        }
+
+        // 打包为 2-bit/px（每字节 4 像素，低位在前，严格对齐固件 wfDrawRoadWireframeFace）
+        let packedLen = (dstW * dstH + 3) / 4
+        var packed = [UInt8](repeating: 0, count: packedLen)
+        for i in 0..<(dstW * dstH) {
+            packed[i >> 2] |= (grid[i] & 3) << ((i & 3) * 2)
+        }
+        let z = BadgePacket.zlibForFirmware(packed)
+        var out = Data([
+            UInt8(ascii: "S"), UInt8(ascii: "W"), UInt8(ascii: "F"), UInt8(ascii: "1"),
+            UInt8(dstW & 0xFF), UInt8((dstW >> 8) & 0xFF),
+            UInt8(dstH & 0xFF), UInt8((dstH >> 8) & 0xFF),
+            0, 0, // hdg = 0 (North-up)
+            1, 0  // flags = 1 (zlib)
+        ])
+        out.append(z)
+        return out
+    }
+}
+
+private struct StandbyRoadStatusCard: View {
+    @ObservedObject private var pusher = StandbyRoadWireframePusher.shared
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "map.fill")
+                .font(.subheadline)
+                .foregroundColor(AppTheme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("当前所在街区线稿")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(AppTheme.text)
+                Text(pusher.status)
+                    .font(.caption2)
+                    .foregroundColor(AppTheme.sub)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 4)
+            Button {
+                pusher.pushIfNeeded(force: true)
+            } label: {
+                if pusher.busy {
+                    ProgressView().scaleEffect(0.8)
+                        .frame(width: 64, height: 28)
+                } else {
+                    Text("立即刷新")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(AppTheme.accent))
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(pusher.busy)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.sunken.opacity(0.45)))
     }
 }

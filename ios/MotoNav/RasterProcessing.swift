@@ -97,7 +97,7 @@ enum MapStyleTransfer {
             return flags == 2000 || flags == (2000 | RasterPacket.flag)
         }
         if style==1 || style==14 || style==15 || style==19 {return flags&0x8000 == 0}
-        if style==5 {
+        if style==5 || style==20 {
             guard flags==2000 else {return false}
             var p=16
             while p<bytes.count {
@@ -109,9 +109,9 @@ enum MapStyleTransfer {
         return true
     }
     /// Remask TDT/classified material maps into the wire shape each style expects.
-    /// Style 5 → binary road mask (idx 0/1). Style 0/1 leave classified as-is.
+    /// Style 5 / 20 (Beeline) → binary road mask (idx 0/1). Style 0/1 leave classified as-is.
     static func adapt(_ packet: Data, style: Int) -> Data {
-        guard style == 5, RasterPacket.valid(packet), !RasterPacket.isBuilding(packet),
+        guard (style == 5 || style == 20), RasterPacket.valid(packet), !RasterPacket.isBuilding(packet),
               RasterPacket.u16([UInt8](packet), 14) & 0x8000 == 0,
               let idx = RasterPacket.decode(packet) else { return packet }
         if idx.allSatisfy({ $0 <= 1 }) { return packet }

@@ -8,14 +8,15 @@ final class Settings: ObservableObject {
     private let ud = UserDefaults.standard
 
     /// 风格编号（和固件一样）；列表顺序
-    static let themeOrder = [1, 14, 15, 19, 16, 17, 18, 0, 5, 11, 10, 12, 13]   // musicA.226：新增 19「立体城市3D」
-    /// 0.16.2.236：海外导航支持除 18（高德 M04 专属）外的全部样式；选 15/16/17/19 自动开 Tilt3D 与 3D 建筑。
-    static let overseasThemeOrder = [19, 16, 17, 15, 1, 14, 0, 5, 10, 11, 12, 13]
+    static let themeOrder = [20, 1, 14, 15, 19, 16, 17, 18, 0, 5, 11, 10, 12, 13]   // musicA.242：新增 20「极简线稿 Beeline」
+    /// 0.16.2.253：海外导航支持除 18（高德 M04 专属）外的全部样式；20「极简线稿 Beeline」与 15/16/17/19 全开。
+    static let overseasThemeOrder = [20, 19, 16, 17, 15, 1, 14, 0, 5, 10, 11, 12, 13]
     /// 这些样式下固件不叠路口放大图，App 直接跳过编码/传输，省 BLE 带宽。
-    /// musicA.135：矢量3D鸟瞰(15) 已恢复路口放大图，移出本集合。
-    static let crossHiddenThemes: Set<Int> = [12, 13]
+    /// musicA.242：20「极简线稿 Beeline」同样隐藏笨重路口弹窗。
+    static let crossHiddenThemes: Set<Int> = [12, 13, 20]
     static func themeName(_ t: Int) -> String {
         switch t {
+        case 20: return "极简线稿 Beeline"
         case 11: return "龙珠雷达"
         case 12: return "大字转向"
         case 13: return "矢量简图"
@@ -33,6 +34,7 @@ final class Settings: ObservableObject {
     /// iOS v0.6 风格的一句话说明（和安卓版一样）
     static func themeDesc(_ t: Int) -> String {
         switch t {
+        case 20: return "纯黑 OLED 极简黑白线稿导航：径向渐隐银灰路网 + 11px 纯白高亮主路线 + 极细外圈进度弧 + 巨幅无边框转向；支持「纯净极简 / 路名读秒轻增强」两档切换（圆屏双击中央可瞬切），国内海外双端通用；需 musicA.242+ 固件"
         case 11: return "绿色雷达、路线与目标；不下载底图"
         case 12: return "无底图大字排版：超大转向与距离，晴空蓝日间 / 深蓝琥珀夜间；路口图与车道自动隐藏，不下载底图"
         case 13: return "倾斜矢量简图 + GTA HUD：粉虚线路线、白三角、粉目的地青准星；不下载栅格底图"
@@ -410,12 +412,42 @@ final class Settings: ObservableObject {
         musicBgStatus = m == musicBgMode ? "已应用，立即生效" : "保存失败，请重新选择"
     }
 
+    /// 0.16.2.253 / musicA.242：Beeline 极简线稿导航两档切换（false=模式 A 纯净极简 / true=模式 B 路名读秒轻增强）
+    private var suppressBeeEcho = false
+    @Published var beelineEnhanced: Bool = UserDefaults.standard.bool(forKey: "beeline_enhanced") {
+        didSet {
+            ud.set(beelineEnhanced, forKey: "beeline_enhanced")
+            if !suppressBeeEcho { syncBeelineMode() }
+        }
+    }
+    func syncBeelineMode() {
+        BleLink.shared.send("#BEE,\(beelineEnhanced ? 1 : 0)")
+    }
+    func beelineReply(_ mode: Int) {
+        let enhanced = (mode != 0)
+        if beelineEnhanced != enhanced {
+            suppressBeeEcho = true
+            beelineEnhanced = enhanced
+            suppressBeeEcho = false
+        }
+    }
+
+    /// 0.16.2.253：NavKit 悬浮车辆/排量档案（0 摩托 251-400cc / 1 摩托 ≤250cc / 2 摩托 >400cc / 3 驾车 / 4 非机动车）
+    static let vehicleProfileNames = ["摩托车 251-400cc", "摩托车 ≤250cc", "摩托车 >400cc", "驾车", "非机动车"]
+    @Published var vehicleProfile: Int = UserDefaults.standard.integer(forKey: "vehicle_profile") {
+        didSet { ud.set(vehicleProfile, forKey: "vehicle_profile") }
+    }
+    var vehicleProfileLabel: String {
+        Self.vehicleProfileNames[min(max(vehicleProfile, 0), Self.vehicleProfileNames.count - 1)]
+    }
+
     @Published var theme: Int {
         didSet {
             // 海外导航临时切样式时 didSet 被抑制，命令/复位由 applyOverseasDisplayTheme 统一补发。
             guard !suppressThemeSync else { return }
             ud.set(theme, forKey: "map_theme")
             BleLink.shared.send(MapStyleTransfer.command(theme))
+            if theme == 20 { syncBeelineMode() }
             BleLink.shared.send((theme == 15 || theme == 16 || theme == 17 || theme == 19) ? "#3D,1" : "#3D,0")
             syncBuildingContinuity()
             // 卫星图和普通地图的数据不一样：切换时重新下载
@@ -652,7 +684,7 @@ final class Settings: ObservableObject {
         overseasNav = ud.bool(forKey: "overseas_nav")
         overseasProviderRaw = OverseasProvider(rawValue: ud.integer(forKey: "overseas_provider"))?.rawValue ?? OverseasProvider.apple.rawValue
         googleKey = ud.string(forKey: "key_google") ?? ""
-        theme = [1, 14, 15, 16, 17, 18, 19, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
+        theme = [20, 1, 14, 15, 16, 17, 18, 19, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
         rotationDeg = ud.object(forKey: "screen_rot_deg") as? Int
             ?? ((ud.object(forKey: "screen_rot") as? Int ?? 0) & 3) * 90   // 老版本只存了 0~3 档
         autoRotate = ud.bool(forKey: "auto_rotate")                // musicA.110 / FO-260
@@ -864,9 +896,11 @@ final class Settings: ObservableObject {
         syncFaceCfg()
         syncSlotModes()                                 // musicA.37 六槽改造
         syncDynBg()                                     // musicA.37 预设动态背景
-        WatchfaceStore.shared.pushActiveFace()          // 0.16.2.252 12 款暗色表盘工坊
+        WatchfaceStore.shared.pushActiveFace()          // 0.16.2.253 13 款暗色表盘工坊（含实时路网）
         WatchfaceStore.shared.pushTodayStats()          // 0.16.2.252 今日骑行三环/指南针/日出日落
         WatchfaceStore.shared.pushCalendar(promptIfNeeded: false, force: true)  // 0.16.2.252 系统日历日程同步
+        StandbyRoadWireframePusher.shared.pushIfNeeded(force: true)             // 0.16.2.253 实时所在路网待机
+        syncBeelineMode()                                                       // 0.16.2.253 Beeline 两档同步
         syncVehicle()
         CenterSpriteBridge.shared.syncCombo()        // musicA.55：组合索引（固件内置，2 字节）
         syncCoverSpin()
@@ -913,6 +947,7 @@ final class Settings: ObservableObject {
             self?.applyDayNight()
             self?.syncAtmosphere()   // 0.16.2.225 跨零点节日切换
             WatchfaceStore.shared.pushTodayStats()
+            StandbyRoadWireframePusher.shared.pushIfNeeded(force: false)
             // 导航中静默刷新天气（600s 缓存节流在 Weather 内），驱动天气氛围
             if NaviBridge.shared.navigating || NaviBridge.shared.cruising || WebMotorSession.shared.running {
                 Weather.shared.requestSilent()

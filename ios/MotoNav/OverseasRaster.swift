@@ -107,9 +107,9 @@ enum OverseasRaster {
             return packet
         }
 
-        // 3) 语义样式（1 罪恶都市 / 5 极简黑白 / 14 GTA6 / 15 矢量3D鸟瞰 / 16 昼夜通透 / 17 GTA通透 / 19 立体城市3D）：
-        //    样式 16/17/18 的 3D 建筑由 M04 独立提供；样式 19 启用两档 3D 建筑 + 主干道/路缘/投影增强。
-        let isMinimal = (style == 5)
+        // 3) 语义样式（1 罪恶都市 / 5 极简黑白 / 14 GTA6 / 15 矢量3D鸟瞰 / 16 昼夜通透 / 17 GTA通透 / 19 立体城市3D / 20 Beeline 极简线稿）：
+        //    样式 16/17/18 的 3D 建筑由 M04 独立提供；样式 19 启用两档 3D 建筑 + 主干道/路缘/投影增强；样式 20 与 5 走纯净道路线稿。
+        let isMinimal = (style == 5 || style == 20)
         let isGlass = (style == 16 || style == 17)
         let isPrism = (style == 19)
         // 0.16.2.238：海外样式 19 的 3D 建筑改由 OverseasMvtBuildings 直接从 OpenFreeMap z14 矢量瓦片提取（Google/Apple 通用，真实楼高），

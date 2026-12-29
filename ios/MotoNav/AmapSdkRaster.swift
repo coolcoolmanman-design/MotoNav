@@ -58,7 +58,7 @@ enum AmapSdkRaster {
             guard adaptive.packet.count <= 480000, RasterPacket.valid(adaptive.packet) else { throw MapProcessingError.invalid("高德原版底图过大") }
             onBaseReady?(adaptive.packet); return RasterResult(bytes: adaptive.packet, tiles: 1, fromCache: 0)
         }
-        if style == 5 {
+        if style == 5 || style == 20 {
             let minimal=MapStyles.minimal(raw,size:n)
             let packet = MapGeo.encodeRaster(frameId: f.id, x0: x, y0: y, w: n, h: n, mmPerPx: 2000, idx: minimal)
             MapSampleReport.shared.capture(raw:raw,indices:minimal,packet:packet,w:n,h:n,style:style)
