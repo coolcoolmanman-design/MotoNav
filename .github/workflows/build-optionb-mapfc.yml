@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.243-WatchfaceAudit-Beeline-RoadWire)
+name: Build OptionB Dual-Mode Firmware (musicA.244-WatchfaceAudit-Beeline-RoadWire)
 
 on:
   push:
@@ -107,7 +107,7 @@ jobs:
             -o /tmp/verify_wf_jpegs
           /tmp/verify_wf_jpegs
 
-      - name: Compile MotoNavFull OptionB (musicA.243)
+      - name: Compile MotoNavFull OptionB (musicA.244)
         shell: bash
         run: |
           set -euo pipefail
@@ -124,26 +124,26 @@ jobs:
           BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
           echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
           test "$BIN_SZ" -lt 4194304
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-esp32s3-0x10000-musicA.243.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-firmware-source-musicA.243.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-esp32s3-0x10000-musicA.244.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-firmware-source-musicA.244.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA243
+          name: optionb-firmware-musicA244
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.243)
+      - name: Publish Draft Release (musicA.244)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.243"
-          TITLE="MotoNav 双模圆屏固件 musicA.243 (Draft — 全表盘底图零丢失 + 35fps 旋转动效 + Beeline 两档线稿 + 实时路网 + 音乐闪烁/背景/表盘插件穿透修复)"
+          TAG="fw-dualmode-musicA.244"
+          TITLE="MotoNav 双模圆屏固件 musicA.244 (Draft — 全表盘底图零丢失 + 35fps 动效 + Beeline 两档线稿 + 实时路网 + 音乐全套修复含封面流切歌同步)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.243 (Draft · 全表盘全面体检 + Beeline 极简导航 + 实时路网待机 + 音乐控制 3 项修复)
+          ## MotoNav 双模圆屏固件 musicA.244 (Draft · 全表盘全面体检 + Beeline 极简导航 + 实时路网待机 + 音乐控制 4 项修复)
 
           ### 1. 全面根治 12 款表盘底图丢失（CI 真机 `JPEGDEC` 库 100% 解码验证）
           - **Modular Ultra / Infograph / Solar Analog** 改为原生矢量 + RGB565 Bayer 消色带直渲并缓存进 `wfBaseBuf`（零 JPEG 振铃、零色带、4 方向无损旋转，永不丢失底图）；
@@ -171,7 +171,11 @@ jobs:
           ### 5. 修复音乐控制封面边缘闪烁 + 4 种封面背景全面重构生效
           - **根治旋转封面边缘闪烁**：修复 `drawSpinningCoverDisc` 在半径 `R` 边界 `ui/vi` 越界导致每 90° 漏写像素及 33fps 重复叠加外圈 `blend565` 的双重 Bug，改为收紧采样比例 + 严格钳位 `[0..sw-1]` + 局刷仅刷新盘内像素（零干扰静态外描边）；
           - **4 种封面背景重构立辨**：全面拉升「纯净深黑 / 氛围流光 / 封面柔焦 / 复古双色」在黑胶外圈的可视亮度、双色对比与 1.06× 全画幅柔焦构图，解除 `#MBG` NVS 静默拦截并同步覆盖骑行第 4 页音乐控；
-          - **修复表盘音乐插件点击切页后误暂停音乐 Bug**：`IncomingCall.h` 松手分发原先在 `wfHandleTap()` 切到音乐页（`page = 2`）后未互斥，紧接着同一笔坐标继续落入 `if (page == 2) musicTap(...)` 命中唱片中央播/停热区导致立即暂停音乐（倾角插件切页 `gTap` 同样受影响）。现改为锁定 `tapPage` + 互斥 `else if` 分发，彻底杜绝切页点击穿透。
+          - **修复表盘音乐插件点击切页后误暂停音乐 Bug**：`IncomingCall.h` 松手分发改为锁定 `tapPage` + 互斥 `else if` 分发，彻底杜绝切页点击穿透（倾角插件同修）；
+          - **修复封面流 Cover Flow 切歌动画后弹回旧封面 / 主封面不更新 Bug**：
+            1. `#CFN` 自动切歌 315ms 动画先于蓝牙传完新封面结束时，不再重置回 `cfShift=0` 弹回旧封面，而是先停在新滑入卡位等待真封面无缝落位；
+            2. `parseCover()` 收到新歌主封面（或无封面清屏）时同步更新 `cfCovers[1]`、将旧封左移至 `cfCovers[0]` 并复位 `cfShift=0`，彻底消除手动切歌后主封面被忽略卡在旧图的现象；
+            3. 改用 `coverGen` 版本号替代被 `musicTick` 反复刷写的 `coverSpinAt`，消除封面流滑动期间每帧重复重建备用图的掉帧问题。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

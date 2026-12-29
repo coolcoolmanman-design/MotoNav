@@ -627,6 +627,61 @@ static void coverBuildHi() {
   musicChromeReady = false;
 }
 
+// musicA.244：主封面 (CVR type 5) 到达或清除时，同步更新封面流中心槽 cfCovers[1]、
+// 左槽历史 cfCovers[0] 并复位 cfShift=0，彻底消除封面流切歌后不换封面/弹回旧封面的 Bug。
+static uint32_t cfLastCoverHash = 0;
+static void cfDownsampleTo128(const uint16_t *src, int sw, int sh, uint16_t *dst) {
+  if (!src || !dst || sw <= 0 || sh <= 0) return;
+  for (int y = 0; y < CFQ_PX; y++) {
+    const uint16_t *sr = src + (size_t)((y * sh) / CFQ_PX) * sw;
+    uint16_t *dr = dst + (size_t)y * CFQ_PX;
+    for (int x = 0; x < CFQ_PX; x++) dr[x] = sr[(x * sw) / CFQ_PX];
+  }
+}
+
+static void cfSyncFromMainCover(bool cleared) {
+  coverGen++;
+  const bool autoMode = cfAdvanceAuto && cfSnap && musicStyle == 2;
+  if (cleared) {
+    cfLastCoverHash = 0;
+    if (cfSlotOk[1] && cfCovers[1] && musicStyle == 2) {
+      if (!cfCovers[0]) cfCovers[0] = (uint16_t *)ps_malloc(CFQ_RAW);
+      if (cfCovers[0]) { memcpy(cfCovers[0], cfCovers[1], CFQ_RAW); cfSlotOk[0] = true; }
+    }
+    cfSlotOk[1] = false;
+    if (!cfSnap && !cfGesture) { cfShift = 0; cfPhase = 0.0f; }
+    return;
+  }
+  if (!coverValid || !coverImg || coverW <= 0 || coverH <= 0) return;
+  uint32_t h = 2166136261u;
+  const int stepY = max(1, coverH / 16), stepX = max(1, coverW / 16);
+  for (int y = 0; y < coverH; y += stepY) {
+    const uint16_t *row = coverImg + (size_t)y * coverW;
+    for (int x = 0; x < coverW; x += stepX) { h ^= row[x]; h *= 16777619u; }
+  }
+  if (autoMode) {
+    if (!cfPending[1]) cfPending[1] = (uint16_t *)ps_malloc(CFQ_RAW);
+    if (cfPending[1]) {
+      cfDownsampleTo128(coverImg, coverW, coverH, cfPending[1]);
+      cfPendingSlotOk[1] = true;
+      cfPendingReady = true;
+    }
+    cfLastCoverHash = h;
+    return;
+  }
+  if (h != cfLastCoverHash && cfSlotOk[1] && cfCovers[1] && musicStyle == 2) {
+    if (!cfCovers[0]) cfCovers[0] = (uint16_t *)ps_malloc(CFQ_RAW);
+    if (cfCovers[0]) { memcpy(cfCovers[0], cfCovers[1], CFQ_RAW); cfSlotOk[0] = true; }
+  }
+  if (!cfCovers[1]) cfCovers[1] = (uint16_t *)ps_malloc(CFQ_RAW);
+  if (cfCovers[1]) {
+    cfDownsampleTo128(coverImg, coverW, coverH, cfCovers[1]);
+    cfSlotOk[1] = true;
+  }
+  cfLastCoverHash = h;
+  if (!cfSnap && !cfGesture) { cfShift = 0; cfPhase = 0.0f; }
+}
+
 void parseCover(const uint8_t *p, uint32_t len) {
   musicChromeReady = false;
   musicDirty = true;
@@ -637,6 +692,7 @@ void parseCover(const uint8_t *p, uint32_t len) {
   if (w == 0 || h == 0) {
     coverValid = false; coverHiReady = false; coverW = 0; coverH = 0;
     coverAmbient = 0x1082; coverPrimary = 0x35DF; coverSecondary = 0x1127; coverAccent = 0x5EBF;
+    cfSyncFromMainCover(true);
     return;
   }
   const size_t capBytes = (size_t)COVER_DEC_PX * COVER_DEC_PX * 2;
@@ -666,6 +722,7 @@ void parseCover(const uint8_t *p, uint32_t len) {
     coverHiReady = false;
     coverSpinAt = millis();
     cvrExtractColors(coverImg, coverW, coverH);
+    cfSyncFromMainCover(false);
     Serial.printf("[CVR] v2 JPEG ok %dx%d (%uB) pri=0x%04X sec=0x%04X\n",
                   coverW, coverH, (unsigned)(len - 6), coverPrimary, coverSecondary);
     return;
@@ -690,6 +747,7 @@ void parseCover(const uint8_t *p, uint32_t len) {
   coverValid = true;
   coverSpinAt = millis();
   coverBuildHi();
+  cfSyncFromMainCover(false);
 }
 
 void parseBadge(const uint8_t *p, uint32_t len) {

@@ -872,7 +872,7 @@ static const uint16_t *cfPlaceholder(int slot) {
 }
 
 static uint16_t *cfFallback[CFQ_SLOTS] = {nullptr, nullptr, nullptr};
-static unsigned long cfFallbackAt = 0;
+static uint32_t cfFallbackGen = 0;
 static void cfBuildFallback() {
   if (!coverValid || !coverImg || coverW <= 0 || coverH <= 0) return;
   for (int s = 0; s < CFQ_SLOTS; s++) {
@@ -894,7 +894,7 @@ static void cfBuildFallback() {
       cfFallback[s][(size_t)y * CFQ_PX + x] = (uint16_t)((r << 11) | (g << 5) | b);
     }
   }
-  cfFallbackAt = coverSpinAt;
+  cfFallbackGen = coverGen;
 }
 
 void cfReleaseResident() {
@@ -904,7 +904,7 @@ void cfReleaseResident() {
     if (cfFallback[s]) { free(cfFallback[s]); cfFallback[s] = nullptr; freed = true; }
     if (cfPlaceholderBuf[s]) { free(cfPlaceholderBuf[s]); cfPlaceholderBuf[s] = nullptr; freed = true; }
   }
-  cfFallbackAt = 0;
+  cfFallbackGen = 0;
   if (freed) Serial.printf("[CFQ] release resident psram=%u\n",
                            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
@@ -917,7 +917,7 @@ static const uint16_t *cfSrcFor(int slot, bool isHeroCenter, int &sw, int &sh) {
   if (cfSlotOk[slot] && cfCovers[slot]) { sw = CFQ_PX; sh = CFQ_PX; return cfCovers[slot]; }
   if (coverValid && coverImg && coverW > 0 && coverH > 0) {
     if (slot == 1) { sw = coverW; sh = coverH; return coverImg; }
-    if (cfFallbackAt != coverSpinAt || !cfFallback[slot]) cfBuildFallback();
+    if (cfFallbackGen != coverGen || !cfFallback[slot]) cfBuildFallback();
     if (cfFallback[slot]) { sw = CFQ_PX; sh = CFQ_PX; return cfFallback[slot]; }
   }
   sw = CFQ_PX; sh = CFQ_PX;
@@ -1197,6 +1197,11 @@ static void cfSnapTick() {
   cfPhase = 0.0f;
   if (cfAdvanceAuto) {
     if (cfPendingReady) {
+      // 仅主封面先行到达时（未含 slot 0），先把旧主封留到左槽 slot 0
+      if (!cfPendingSlotOk[0] && cfPendingSlotOk[1] && cfSlotOk[1] && cfCovers[1]) {
+        if (!cfCovers[0]) cfCovers[0] = (uint16_t *)ps_malloc(CFQ_RAW);
+        if (cfCovers[0]) { memcpy(cfCovers[0], cfCovers[1], CFQ_RAW); cfSlotOk[0] = true; }
+      }
       for (int s = 0; s < CFQ_SLOTS; s++) {
         if (cfPendingSlotOk[s] && cfPending[s]) {
           uint16_t *tmp = cfCovers[s];
@@ -1207,6 +1212,10 @@ static void cfSnapTick() {
         cfPendingSlotOk[s] = false;
       }
       cfPendingReady = false;
+      cfShift = 0;
+    } else if (dir) {
+      // musicA.244：新封面尚未通过蓝牙传完时停留在刚滑入卡片，绝不瞬间弹回旧封面
+      cfShift += dir;
     }
     cfAdvanceAuto = false;
     musicBgDirty = true;

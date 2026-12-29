@@ -301,6 +301,7 @@ uint16_t *coverHi = nullptr;               // PSRAM：仅旧 v1 使用；v2 240�
 int coverW = 0, coverH = 0;
 bool coverValid = false;
 bool coverHiReady = false;
+uint32_t coverGen = 0;                     // musicA.244：仅新封面到达/清除时递增（替代被 musicTick 刷写的 coverSpinAt）
 // musicA.39 兼容历史槽
 uint16_t *coverPrevImg = nullptr;
 int coverPrevW = 0, coverPrevH = 0;
