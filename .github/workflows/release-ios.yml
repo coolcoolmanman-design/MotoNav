@@ -83,10 +83,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Always build firmware for draft night-flash packs
+      - name: Skip bundled universal firmware in iOS-only draft builds
         id: firmware
         shell: bash
-        run: echo "changed=true" >> "$GITHUB_OUTPUT"
+        # 圆屏双模固件由 Ubuntu 独立工作流 (build-optionb-mapfc.yml) 4 分钟单独发 Draft，避免 macOS 重复编 20 分钟
+        run: echo "changed=false" >> "$GITHUB_OUTPUT"
       - name: Verify arrival lifecycle and callback sessions
         run: |
           swiftc ios/MotoNav/ArrivalPolicy.swift ios/tests/arrival/main.swift -o /tmp/arrival
@@ -165,8 +166,9 @@ jobs:
           FW=$(tr -d '[:space:]' < firmware/RELEASE_VERSION)
           test -f "output/ios/MotoNav-${VERSION}-unsigned.ipa"
           git archive --format=zip --prefix=MotoNav/ HEAD > "output/ios/MotoNav-${VERSION}-source.zip"
-          test -d firmware/dist/175/panel0
-          zip -qr "output/ios/MotoNav-universal-firmware-7.12.0.zip" firmware/dist/175/panel0
+          if [ -d firmware/dist/175/panel0 ]; then
+            zip -qr "output/ios/MotoNav-universal-firmware-7.12.0.zip" firmware/dist/175/panel0
+          fi
           cp docs/INSTALL-IOS.md output/ios/INSTALL-IOS.md
           cp firmware/README.md output/ios/FIRMWARE.md
           cp "docs/RELEASE-IOS-${VERSION}.md" output/ios/RELEASE-NOTES.md
@@ -191,7 +193,7 @@ jobs:
             gh release delete "$TAG" --yes || true
           fi
           gh release create "$TAG" --target "$GITHUB_SHA" \
-            --title "MotoNav iOS ${VERSION} · 通用圆屏 ${FW}" \
+            --title "MotoNav iOS ${VERSION} (Draft · 剥离 Watch 仅占 1 App ID)" \
             --notes-file "docs/RELEASE-IOS-${VERSION}.md" --draft
           gh release upload "$TAG" output/ios/*.ipa output/ios/*.zip output/ios/*.md output/ios/SHA256SUMS.txt
           # Reaffirm draft in case a future edit flips it.

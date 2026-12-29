@@ -78,6 +78,7 @@ struct ContentView: View {
     @State private var showHubSheet = false
     @State private var hubTab = 0 // 0=圆屏 1=设置与我的
     @State private var showVehiclePickerSheet = false
+    @State private var appleMusicAuthGranted = MusicBridge.shared.appleMusicAuthorized
     @Environment(\.horizontalSizeClass) private var hSizeClass
     @Environment(\.colorScheme) private var colorScheme
 
@@ -2340,8 +2341,23 @@ struct ContentView: View {
                 Text(ble.mediaLyricsSupported ? ble.mediaLyricsStatus : "需要圆屏固件 v7.11.0 或更新版")
                     .font(.caption).foregroundColor(ContentView.cyan)
             }
-            Text("先在网易云或 QQ 音乐开始播放，再用圆屏控制。新固件通过 iPhone AMS 显示歌名、歌手和状态，信息取决于当前播放器提供的内容。HID SENT 表示按键已发送。")
+            Text("先在 Apple Music / 网易云 / QQ 音乐开始播放，再用圆屏控制。新固件通过 iPhone AMS 显示歌名、歌手和状态。HID SENT 表示按键已发送。")
                 .font(.caption).foregroundColor(ContentView.sub)
+            if appleMusicAuthGranted {
+                Text("✓ 已授权 Apple Music 原图直读：播放 Apple Music 时圆屏封面 100% 与手机一致")
+                    .font(.caption).foregroundColor(AppTheme.green)
+            } else {
+                GlassChip(title: "授权 Apple Music 原图封面", icon: "photo.on.rectangle.angled", tint: ContentView.cyan) {
+                    MusicBridge.shared.authorize {
+                        appleMusicAuthGranted = MusicBridge.shared.appleMusicAuthorized
+                    }
+                }
+                Text("主用 Apple Music 时建议点此授权，圆屏将直接读取手机锁屏同款高清原图，不再走联网反查。")
+                    .font(.caption2).foregroundColor(ContentView.sub)
+            }
+            Color.clear.frame(height: 0).onAppear {
+                appleMusicAuthGranted = MusicBridge.shared.appleMusicAuthorized
+            }
         } else {
             GlassChip(title: "授权 Apple Music 圆屏控制", icon: "music.note", tint: ContentView.cyan) { MusicBridge.shared.authorize() }
         }
