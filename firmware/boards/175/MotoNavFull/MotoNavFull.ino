@@ -58,6 +58,7 @@
 #include "src/map/CrossImage.h"                 // musicA.26 路口放大图（bulk type 9），须在 MapHud/NavigationMarkers/RadarEffects 之后
 #include "src/graphics/Atmosphere.h"            // musicA.214 氛围粒子/挂件（须早于 MapFrame/CommandReceiver）
 #include "src/pages/CyclingPage.h"              // musicA.232 自行车健身三页码表（须早于 MapFrame/CommandReceiver）
+#include "src/pages/WatchfaceStudio.h"          // musicA.238 12 款纯黑 AMOLED 表盘工坊与长按表盘廊
 #include "src/map/MapFrame.h"
 #include "src/pages/NavigationPage.h"
 #include "src/connectivity/Wifi3DStream.h"
@@ -230,6 +231,7 @@ void setup() {
     Serial.println("[WIFI3D] start failed, continuing in BLE mode");
   }
   applyFace(faceId);                                   // v7.12.10 待机页可换表盘：按保存的 faceId 选背景
+  wfLoadNvs();                                         // musicA.238 恢复 12 款暗夜 OLED 表盘 NVS 配置
   drawWaiting(WAIT_NOLINK);
   flushSync();
   needFlush = false;
@@ -460,7 +462,7 @@ void loop() {
     // Wi-Fi mode disables the screensaver outright: its branch returns early
     // and would starve wifi3dLoopTick() (idle fallback / exit / frames).
     const bool svBusy = wifi3dMode || sliding || dragging || powerMenuOn || callOn || pairOn ||
-                        fxOn || inNav || cycActive() || page != 0 || screenOff || touchDown;
+                        fxOn || inNav || cycActive() || wfUiActive() || page != 0 || screenOff || touchDown;
     if (svBusy) svActAt = millis();
     if (saverActive) {
       if (svBusy) {
@@ -588,6 +590,7 @@ void loop() {
     return;
   }
   if (inNav && tlOverlayDirty()) navDirty = true;   // musicA.217 读秒秒变先整帧重绘防大数字残影
+  if (inNav || callOn || pairOn || powerMenuOn || cycActive()) wfAbortUi();
   if (inNav && !cycActive() && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding) {
     drawNavFrame();
     navDirty = false;

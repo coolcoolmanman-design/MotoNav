@@ -83,6 +83,20 @@ void drawRider(int f, int zph);
 void animateCat();
 void drawPageDots();
 void drawWaiting(int st);
+// musicA.238：Apple Watch 级 12 款暗夜 OLED 表盘工坊与长按表盘廊（实现在 WatchfaceStudio.h）
+extern String pendingWfAck;
+void wfLoadNvs();
+void wfDrawStandby(bool force);
+void wfPollHold(unsigned long now, bool still);
+bool wfHandleSwipe(int dx);
+bool wfHandleTap(int rawX, int rawY, unsigned long now);
+bool wfUiActive();
+void wfAbortUi();
+void wfHandleCmd(const String &m);
+void wfHandleTodayCmd(const String &m);
+void wfSyncVehFromLegacy(uint8_t v);
+String wfFormatSyncMsg(uint8_t faceIdx);
+void wfNotifyPhone();
 // musicA.37：程序化动态背景 + 槽位/时间样式（实现分别在 DynamicBg.h / ClockStyles.h）
 void dynBgRenderFrame(unsigned long now);
 void drawTopSlot();

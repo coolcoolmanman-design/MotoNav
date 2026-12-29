@@ -847,6 +847,12 @@ void tickSecondRing(int sec) {
 // 之后依次重画连接态槽（y420）、时钟、秒环、三个功能槽——场景带擦除会盖住它们，每拍补画。
 void animateCat() {
   if (!onWaitScreen || sliding) return;
+  bool force = catForce;
+  catForce = false;
+  wfDrawStandby(force);
+}
+
+void animateCatLegacyUnused() {
   static unsigned long last = 0;
   unsigned long now = millis();
   if (!catForce && now - last < 100) return;
@@ -993,27 +999,9 @@ void drawWaiting(int st) {
   if (page == 2) { onWaitScreen = false; musicDirty = true; return; }
   if (page == 1) { onWaitScreen = false; wxDirty = true; return; }   // v5.3 正在看天气：先不画首页，滑回来时再画
   if (page == 3 || page == 4) { onWaitScreen = false; return; }      // v7.12.9-ui.6 G/胎压页由 gTpmsTick 重画
-  if (dynBgActive()) dynBgRenderFrame(millis());                           // musicA.37 整页重画前先出一帧背景
-  zbgRect(0, 0, 466, 466);                                           // 塞尔达40周年特别版：纹理背景代替黑屏（musicA.17：含自定义开机背景）
-  onWaitScreen = true; waitSt = st;          // v3.6 首页猫猫 → v4.6 像素骑手
-  riderPrevF = -1; riderPrevZ = -2;
-  catForce = true;
-  // musicA.43：中央=时间时跳过上方槽首画，避免重建闪一下再被擦掉
-  if (centerFunc != 1) drawTopSlot();        // musicA.37 上方槽（时间/速度/实时G/胎压/天气/隐藏）
-  if (clkSyncMs) {                           // v7.12.9-ui.4 整环重画（页面被清屏过）
-    int Y, Mo, D, H, Mi, S;
-    clkNow(Y, Mo, D, H, Mi, S);
-    drawSecondRing(S);
-  }
-  animateCat();                              // musicA.17 场景带 + 连接态槽 + 三个功能槽都在这里画（末尾含 drawStatus）
-  if (st == WAIT_LOST) {
-    drawRedRing();
-    printCentered("LINK LOST", CX, CONN_Y, 3, C_RED);
-  }
-  // musicA.41：全屏指针已由 tickFullFace 画轴心上方电量；勿再叠顶栏电量
-  if (centerFunc != 2) drawStatus();
-  drawPageDots();
-  needFlush = true;
+  onWaitScreen = true;
+  catForce = false;
+  wfDrawStandby(true);
 }
 
 // ================= 待机页可换表盘：背景渲染与切换 =================

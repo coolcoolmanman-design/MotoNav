@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.237-MusicRedesign-CycMusic)
+name: Build OptionB Dual-Mode Firmware (musicA.238-WatchfaceStudio)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.237)
+      - name: Compile MotoNavFull OptionB (musicA.238)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,35 +49,34 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-MusicRedesign-esp32s3-0x10000-musicA.237.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-MusicRedesign-firmware-source-musicA.237.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudio-esp32s3-0x10000-musicA.238.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudio-firmware-source-musicA.238.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA237
+          name: optionb-firmware-musicA238
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.237)
+      - name: Publish Draft Release (musicA.238)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.237"
-          TITLE="MotoNav 双模圆屏固件 musicA.237 (Draft — 音乐控全面重构 + Hi-Fi 唱针 A + 240² 高清封面 + 骑行第 4 页音乐控)"
+          TAG="fw-dualmode-musicA.238"
+          TITLE="MotoNav 双模圆屏固件 musicA.238 (Draft — 12 款暗夜 OLED 表盘工坊 + 方案 A 壁纸舞台 + 长按表盘廊 + 音乐重构)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.237 (Draft)
-          基于 `musicA.236`（完整保留方案 A 毛玻璃胶囊车道条、M04 3D 语义帧、高清卫星图与双模 Wi-Fi 3D 推流），配套 iOS `0.16.2.251`：
-          - **音乐控制界面全面重构（4 套旗舰风格）**：
-            - `0 经典黑胶（默认）`：真实各向异性黑胶微沟槽 + 240×240 高清旋盘 + **Hi-Fi 唱针 A**（CNC 双环云台 + 尾部配重块 + 银色 S 形唱臂 + 炭黑斜切唱头，播放落槽/暂停抬离）+ 左右对称磨砂圆键；取消小胶囊，底部整片歌名/歌手/时间区轻点即可一键切换 3 行滚动歌词。
-            - `1 悬浮唱片`：无黑胶框悬浮圆盘 + 单行高亮歌词预览 + 底部毛玻璃胶囊播控条。
-            - `2 封面流 Cover Flow`：升级 128×128 JPEG 队列 + 中央主卡直用 240×240 高清主封面 + 完整支持全部封面背景。
-            - `3 沉浸歌词`：顶部迷你黑胶旋盘 + 3 行层级滚动歌词（当前句纯白高亮 / 下一句浅灰 / 第三句暗灰）+ 底部三键。
-          - **240×240 高清封面 & 30+fps 局部刷屏旋转**：新增 `CVR v2` (240² JPEG) 与 `CFQ v2` (128² JPEG) 解码（兼容旧版 v1），省回 408KB PSRAM；旋盘、唱针缓动与 1Hz 时间更新全部改为 `flushRect` 局部 QSPI DMA 推屏，彻底消除旋盘掉帧与每秒卡顿。
-          - **4 种封面背景全覆盖**：`纯净深黑` / `氛围流光（推荐）` / `封面柔焦` / `复古双色`，全部 4 套风格及歌词页 100% 生效。
-          - **健身骑行模式新增第 4 页「骑行音乐控」（方案 1）**：骑行页面扩展为 4 页循环（主码表盘 / 心率海拔曲线 / 骑行小地图 / **骑行音乐控**），在主码表右滑一步即达；保留外圈 5 区间实时心率弧、顶部实况状态条（车速 / 心率 / 转向或圈数），底部配备戴手套防误触超大播控键与 30fps 迷你黑胶旋盘。
+          ## MotoNav 双模圆屏固件 musicA.238 (Draft)
+          基于 `musicA.237`（完整保留 4 套音乐旗舰风格 + Hi-Fi 唱针 A + 240² 高清封面 + 骑行第 4 页音乐控 + 方案 A 车道条 + 双模 Wi-Fi 3D 推流），配套 iOS `0.16.2.252`：
+          - **Apple Watch 级 12 款纯黑 / 极夜 AMOLED 表盘工坊**：
+            1. `动效与壁纸（方案 A）`：原生承接自定义相册壁纸与 9 款动态背景，支持「纯壁纸无遮挡 / 塞尔达 40 周年 / GTA VI / 申花 / 16 组合骑手 / 自定义精灵」、顶部文字可读暗角保护与 3 枚毛玻璃活插件。
+            2. `Modular Ultra`（7 槽夜视红橙，中央宽幅槽支持心率/降水柱图/播控/指南针/迷你动画）、`Infograph 图文暗夜`（纯矢量免烘焙底图 8 槽）、`Wayfinder 寻路者`（点中心瞬切指南针）、`Hermès 爱马仕暗夜`（眨眼幸运马 ↔ 黑橙斜拼）、`Nike Globe`（3D 旋转地球 ↔ 荧光双翼）、`Solar Analog`、`GMT 百事圈/雪碧圈`、`California`、`Metropolitan`（3 档拉伸数字）、`Flux 流光/撞色巨字`、`Activity 活力三环`。
+          - **圆屏端独立长按交互 + 双向同步**：
+            - 待机页**长按 0.5 秒**进入表盘廊，左右滑动或点 `< >` 浏览全部 12 款表盘；点 **EDIT** 后直接点击任意发光虚线槽位切换 12 项活插件、配色与专属风格，保存至 NVS 并通过 `WF,...` 实时回传同步至 iOS App。
+            - 正常待机页点击 Wayfinder 中心切换罗盘/刻度；点击音乐/胎压/压弯插件快捷直达对应功能页。
+          - **12 项实时活插件 + `#TODAY` 协议**：气温高低弧、2h 降水、AQI、UVI、指南针/海拔、日出日落、今日骑行活力三环、双轮胎压、正在播放、实时心率、电量、压弯/G 值；每款表盘独立记忆自身配色、风格与槽位配置。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true
