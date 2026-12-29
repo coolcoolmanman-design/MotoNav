@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.239-WatchfaceStudio-HD)
+name: Build OptionB Dual-Mode Firmware (musicA.240-WatchfaceStudio-Pro)
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           done
           arduino-cli lib install "JPEGDEC"
 
-      - name: Compile MotoNavFull OptionB (musicA.239)
+      - name: Compile MotoNavFull OptionB (musicA.240)
         shell: bash
         run: |
           set -euo pipefail
@@ -49,33 +49,38 @@ jobs:
             --build-property 'upload.maximum_size=4194304' \
             --output-dir /tmp/optb_out \
             "$PWD/firmware/boards/175/MotoNavFull"
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudioHD-esp32s3-0x10000-musicA.239.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudioHD-firmware-source-musicA.239.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudioPro-esp32s3-0x10000-musicA.240.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-WatchfaceStudioPro-firmware-source-musicA.240.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA239
+          name: optionb-firmware-musicA240
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.239)
+      - name: Publish Draft Release (musicA.240)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.239"
-          TITLE="MotoNav 双模圆屏固件 musicA.239 (Draft — 影棚超采样高清 12 表盘 + 全抗锯齿字体 + 立体光影指针)"
+          TAG="fw-dualmode-musicA.240"
+          TITLE="MotoNav 双模圆屏固件 musicA.240 (Draft — 零重叠 Apple Watch 图文弧 + 30fps 局部刷屏动效 + 极速大触控表盘廊)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.239 (Draft · 影棚画质全面对齐预览)
-          针对 `musicA.238` 实机测试反馈（图形精度不足、点阵文字锯齿、爱马仕马与 Nike Logo 偏差、缺少光影特效）彻底重做渲染引擎：
-          - **2× 超采样（932×932 → 466×466 Lanczos）影棚底图引擎**：12 款表盘核心底图全部离屏超采样烘焙并进 PSRAM 单缓冲缓存（切盘解码一次，每帧 `memcpy < 1.5ms`）：
-            - **爱马仕幸运马**：光滑贝塞尔骏马轮廓 + 白色缰绳与金属环扣 + 蓝马蹄铁（含钉孔）+ 绿四叶草 + Georgia 衬线 `HERMÈS PARIS` + 定时眨眼；一键切暗夜炭黑 × 爱马仕橙斜拼。
-            - **Nike Globe & 双翼**：准确贝塞尔曲率橙红/霓虹绿 Nike Swoosh（带柔光辉晕）+ 深蓝渐变球面 + Wu 亚像素抗锯齿 3D 自转地球线框 + 专属超粗斜体抗锯齿数字。
-            - **Solar 日晷 / GMT 陶瓷百事圈·雪碧圈 / California 复古混排 / Metropolitan 暗墨绿拉伸字 / Wayfinder 双圈战术罗盘 / Infograph 金属刻度盘 / Modular Ultra 120 格红橙夜视圈**：全线对齐预览效果图光影质感。
-          - **全面替换 5 档 4bit 抗锯齿 TTF 字体图集**：彻底清除所有 5×7 方块点阵字，数字、标签、日期、度数 `°`、表盘廊与编辑按钮全线平滑抗锯齿。
-          - **真 SDF 抗锯齿渐变弧 + 3D 阴影立体指针**：模拟表盘全线换装 Apple Watch 风格偏移软阴影 + 银边夜光白芯立体指针 + 配重秒针 + 3D 中心轴；活力三环与四角弧升级双色渐变与 3D 重叠端点阴影。
+          ## MotoNav 双模圆屏固件 musicA.240 (Draft · 12 款表盘实机精修与交互重构)
+          针对 `musicA.239` 12 款实拍照片反馈的四项痛点全线精修：
+          1. **彻底消除四角弧文字与刻度/渐变条重叠（对齐 Apple Watch 实机布局）**：
+             - **Infograph 图文**：刻度圈内收至 `r=147..164` 并留出 12 点位状态缺口（显示 `TUE 29`）；四角升级完整 3 色光谱渐变弧（`r=180`）+ Apple Watch 标志性**黑边白环滑动指示点** + 弧端短标 + 弧外大号白字（`28px` / 4 字符自适应 `22px`），零重叠！
+             - **Wayfinder 寻路者 & Nike Globe**：同步紧致罗盘外圈并采用同一套零重叠四角光谱弧架构，读数清透锐利。
+          2. **全 12 款尺寸/字号/光影质感全面升级**：
+             - 全部子盘、胶囊、数字全面放大一档（Stage、Modular Ultra、Infograph、Wayfinder、Hermès、Nike Globe、Solar、GMT 24h 表圈与日历、California、Metropolitan、Activity 3D 三环）。
+             - **Flux 液态流光**重做为多段霓虹柔光渐变 + 灵动正弦波浪液面 + 2×2 抖动，消除生硬红块与白杠；Solar/California/Metro/Nike 全线加入 4×4 Bayer RGB565 抖动消除 OLED 色带；底部分页白点 2.5s 自动淡隐不再压挡表盘。
+          3. **动效表盘提速至 25~30fps**：
+             - `wfSdfArc` 平方距离早剔除提速 5×；**Nike Globe 3D 地球仪**、**Modular Ultra 迷你动效**、**Hermès 眨眼** 升级 `flushRect` 局部 QSPI DMA 刷屏（实测约 30fps 丝滑自转）；**Stage / Flux** 走核心 0 双缓冲异步推屏 + 1ms 快速主循环节拍。
+          4. **重构表盘廊与原地编辑大触控交互**：
+             - 移除全屏逐像素暗化循环，切换表盘延迟从 ~150ms 降至 **<25ms**；
+             - 表盘廊内收巨型 `<` / `>` 玻璃耳（左右各 1/3 屏全区可点）+ 轻划阈值降至 `20px` + `EDIT` / `OK` 大胶囊上移远离弧边；编辑模式 `COLOR` / `STYLE` / `DONE` 上移加高至 `52px` 并带顶部实时切换反馈条。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

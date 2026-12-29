@@ -715,9 +715,9 @@ void dragMove(int dx, int dy, unsigned long now) {
   touchVectorToCanvas(vx, vy);
   dx = (int)lroundf(vx); dy = (int)lroundf(vy);
   if (dragSwallow) return;                             // musicA.183：本次按住已换过页
-  // musicA.238：待机长按表盘廊/编辑模式下独占手势，左右滑流畅切换 12 款表盘
+  // musicA.240：待机长按表盘廊/编辑模式下独占手势，20px 轻划即丝滑切换 12 款表盘
   if (page == 0 && wfUiActive()) {
-    if (abs(dx) >= 32 && abs(dx) >= abs(dy)) {
+    if (abs(dx) >= 20 && abs(dx) >= abs(dy)) {
       if (wfHandleSwipe(dx)) {
         dragSwallow = true;
         dragSwallowAt = now;

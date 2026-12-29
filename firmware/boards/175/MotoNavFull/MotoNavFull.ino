@@ -641,5 +641,5 @@ void loop() {
     frameIsMap = false;
   }
   idlePowerOffTick();
-  delay(mapNow ? 1 : 10);
+  delay((mapNow || wfNeedsFastLoop()) ? 1 : 10);
 }

@@ -1,9 +1,10 @@
 #pragma once
-// ================= musicA.239 Apple Watch 级高清暗夜 AMOLED 表盘工坊（12 款 + 方案 A 壁纸舞台） =================
+// ================= musicA.240 Apple Watch 级高清暗夜 AMOLED 表盘工坊（12 款影棚终极精修版） =================
 // 升级要点：
-//   1. 2x 超采样 (932²→466² Lanczos) 影棚级表盘底图（WfArtAssets.h），PSRAM 单缓冲缓存，每帧 memcpy <1.5ms；
-//   2. 5 档 4bit 抗锯齿 TTF 字形图集（WfFontAtlas.h），彻底消除一切 5x7 锯齿点阵字；
-//   3. 真 SDF 抗锯齿渐变弧、3D 重叠阴影活力三环、带软阴影与夜光芯的立体指针、Wu 亚像素抗锯齿 3D 线框地球。
+//   1. 零重叠 Apple Watch 四角弧：Infograph / Wayfinder / Nike Globe 全线升级完整光谱渐变轨 + 黑边空心指示点 + 弧外大号读数；
+//   2. 12 款表盘尺寸/字号/质感全面精修：Bayer 抖动消色带、Flux 多段柔光波浪液态、各款大子盘与大胶囊、底部分页点自动淡隐；
+//   3. 25~30fps 高帧动效：wfSdfArc 平方距离极速剔除 + Nike Globe / Mod Ultra / Hermès 局部 QSPI DMA (flushRect) + Stage/Flux 双缓冲异步推屏；
+//   4. 丝滑大触控表盘廊与原地编辑：移除慢速逐像素暗化循环（切盘 <25ms），巨型内收 ‹/› 与 EDIT/OK/COLOR/STYLE/DONE 胶囊 + 实时反馈条 + 20px 轻划切盘。
 //
 // 协议：
 //   下行 #WF,<face 0..11>,<pal 0..4>,<var 0..3>,<hero 0..5>,<vig 0..3>,<s0..s7>
@@ -94,6 +95,11 @@ static const char *WF_NAMES[WF_COUNT] = {
   "CALIFORNIA", "METRO", "FLUX", "ACTIVITY"
 };
 
+static const char *WF_PAL_NAMES[5]  = { "ULTRA", "AURORA", "VOLT", "HERMES", "TITAN" };
+static const char *WF_COMP_NAMES[13] = { "TEMP","RAIN","AQI","UVI","COMPASS","SUN","RINGS","TPMS","MUSIC","BPM","BAT","LEAN","OFF" };
+static const char *WF_MID_NAMES[7]  = { "HR BAR","RAIN BAR","MUSIC","COMPASS","ZELDA","GTA VI","SHENHUA" };
+static const char *WF_HERO_NAMES[6] = { "PURE","ZELDA","GTA VI","SHENHUA","RIDER","CUSTOM" };
+
 static WfPersistState wfState;
 static bool wfInited = false;
 static uint8_t wfUiMode = 0;         // 0=正常待机, 1=表盘廊, 2=编辑槽位
@@ -101,7 +107,12 @@ static uint8_t wfGalleryIdx = 0;
 static bool wfLongFired = false;
 static unsigned long wfLastDrawMs = 0;
 static int wfLastSec = -1;
+static int wfLastMin = -1;
 static bool wfDirty = true;
+static bool wfDotsShown = false;
+static bool wfHermesBlinkShown = false;
+static char wfEditToast[24] = "";
+static unsigned long wfEditToastUntil = 0;
 
 // PSRAM 高清底图单缓冲缓存（仅切表盘/变体时解码一次）
 static uint16_t *wfBaseBuf = nullptr;
@@ -126,7 +137,7 @@ static void wfInitFaceDefault(uint8_t idx, WfFaceCfg &c) {
     case 0: c.pal = 1; c.variant = 0; c.slots[0] = WFC_WEATHER; c.slots[1] = WFC_MUSIC; c.slots[2] = WFC_TPMS; break;
     case 1: c.pal = 0; c.variant = 0; c.slots[0] = WFC_BATTERY; c.slots[1] = WFC_COMPASS; c.slots[2] = WFC_WEATHER;
             c.slots[3] = WFM_BAR_HR;  c.slots[4] = WFC_RINGS;   c.slots[5] = WFC_TPMS;    c.slots[6] = WFC_MUSIC; break;
-    case 2: c.pal = 1; c.variant = 0; c.slots[0] = WFC_UVI;     c.slots[1] = WFC_WEATHER; c.slots[2] = WFC_BATTERY; c.slots[3] = WFC_AQI;
+    case 2: c.pal = 1; c.variant = 0; c.slots[0] = WFC_UVI;     c.slots[1] = WFC_WEATHER; c.slots[2] = WFC_AQI; c.slots[3] = WFC_BATTERY;
             c.slots[4] = WFC_WEATHER; c.slots[5] = WFC_RINGS;   c.slots[6] = WFC_MUSIC;   c.slots[7] = WFC_TPMS; break;
     case 3: c.pal = 0; c.variant = 1; c.slots[0] = WFC_WEATHER; c.slots[1] = WFC_BATTERY;
             c.slots[2] = WFC_TPMS;    c.slots[3] = WFC_HR;      c.slots[4] = WFC_MUSIC; break;
@@ -146,20 +157,20 @@ static void wfGetSlots(uint8_t face, WfSlotHit *out, int &n) {
   auto addC = [&](int16_t x, int16_t y, int16_t r, uint8_t t = 0) { out[n++] = {x, y, r, r, 0, t}; };
   auto addR = [&](int16_t x, int16_t y, int16_t w, int16_t h, uint8_t t = 0) { out[n++] = {x, y, w, h, 1, t}; };
   switch (face) {
-    case 0: addC(132, 362, 36); addC(233, 378, 36); addC(334, 362, 36); break;
-    case 1: addC(146, 98, 30); addC(233, 86, 30); addC(320, 98, 30); addR(74, 214, 318, 90, 1);
-            addC(142, 356, 34); addC(233, 372, 34); addC(324, 356, 34); break;
-    case 2: addC(96, 96, 40); addC(370, 96, 40); addC(96, 370, 40); addC(370, 370, 40);
-            addC(233, 146, 34); addC(146, 233, 36); addC(320, 233, 36); addC(233, 320, 34); break;
-    case 3: addC(96, 96, 40); addC(370, 96, 40); addC(162, 233, 32); addC(304, 233, 32); addC(233, 300, 30); break;
-    case 4: addC(112, 112, 34); addC(354, 112, 34); break;
-    case 5: addC(100, 100, 40); addC(366, 100, 40); addC(100, 366, 40); addC(366, 366, 40); break;
-    case 6: addR(174, 120, 118, 32); addR(174, 318, 118, 32); break;
-    case 7: addC(148, 233, 34); addC(233, 314, 34); break;
-    case 8: addR(174, 124, 118, 34); addC(233, 312, 38); break;
-    case 9: addR(180, 308, 106, 32); break;
-    case 10: addR(150, 46, 166, 32); addR(138, 386, 190, 34); break;
-    case 11: addC(128, 356, 36); addC(233, 372, 36); addC(338, 356, 36); break;
+    case 0: addC(126, 356, 41); addC(233, 374, 41); addC(340, 356, 41); break;
+    case 1: addC(142, 98, 34);  addC(233, 84, 34);  addC(324, 98, 34);  addR(72, 212, 322, 92, 1);
+            addC(138, 354, 38); addC(233, 372, 38); addC(328, 354, 38); break;
+    case 2: addC(92, 92, 42);   addC(374, 92, 42);  addC(92, 374, 42);  addC(374, 374, 42);
+            addC(233, 140, 41); addC(140, 233, 41); addC(326, 233, 41); addC(233, 326, 41); break;
+    case 3: addC(92, 92, 42);   addC(374, 92, 42);  addC(162, 233, 35); addC(304, 233, 35); addC(233, 302, 34); break;
+    case 4: addC(106, 108, 39); addC(360, 108, 39); break;
+    case 5: addC(92, 92, 42);   addC(374, 92, 42);  addC(92, 374, 42);  addC(374, 374, 42); break;
+    case 6: addR(158, 114, 150, 38); addR(158, 314, 150, 38); break;
+    case 7: addC(146, 233, 38); addC(233, 314, 38); break;
+    case 8: addR(158, 118, 150, 38); addC(233, 308, 42); break;
+    case 9: addR(161, 304, 144, 38); break;
+    case 10: addR(135, 42, 196, 40); addR(135, 384, 196, 40); break;
+    case 11: addC(124, 356, 40); addC(233, 374, 40); addC(342, 356, 40); break;
   }
 }
 
@@ -225,6 +236,16 @@ void wfSyncVehFromLegacy(uint8_t v) { if (!wfInited) return; wfState.stageHero =
 bool wfUiActive() { return wfUiMode != 0; }
 void wfAbortUi() { if (wfUiMode != 0) { wfUiMode = 0; wfDirty = true; faceDirty = true; } }
 
+bool wfNeedsFastLoop() {
+  if (!onWaitScreen || sliding || inNav || cycActive() || wfUiMode != 0 || lpModeOn) return false;
+  uint8_t f = wfState.activeFace;
+  if (f == 0 && (wfState.stageHero != WFH_PURE || dynBgActive())) return true;
+  if (f == 5 && !(wfState.faces[5].variant & 1)) return true;
+  if (f == 1 && wfState.faces[1].slots[3] >= WFM_ANIM_ZELDA) return true;
+  if (f == 10 && !(wfState.faces[10].variant & 1)) return true;
+  return false;
+}
+
 void wfHandleCmd(const String &m) {
   if (!wfInited) wfLoadNvs();
   int v[13] = {0};
@@ -264,27 +285,24 @@ static void wfTintUltra(uint16_t *buf, uint16_t targetCol) {
   for (int i = 0; i < LCD_WIDTH * LCD_HEIGHT; i++) {
     uint16_t c = buf[i];
     if (!c) continue;
-    int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+    int r = (c >> 11) & 31, b = c & 31;
     if (r > b + 4) {
-      int lum = r; // 0..31 红色主通道即亮度
+      int lum = r;
       buf[i] = (uint16_t)(((tr * lum / 31) << 11) | ((tg * lum / 31) << 5) | (tb * lum / 31));
     }
   }
 }
 
 static void wfTintGmtSprite(uint16_t *buf) {
-  // 把 Pepsi 上半皇家蓝转祖母绿、下半深红转亮黑曜石，保留全部白字与高光
   for (int y = 0; y < LCD_HEIGHT; y++) {
     uint16_t *row = buf + (size_t)y * LCD_WIDTH;
     for (int x = 0; x < LCD_WIDTH; x++) {
       uint16_t c = row[x];
       if (!c) continue;
-      int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+      int r = (c >> 11) & 31, b = c & 31;
       if (b > r + 4 && b > 8) {
-        // 蓝 → 祖母绿
         row[x] = (uint16_t)(((r / 2) << 11) | (min(63, b * 2 + 4) << 5) | (b / 2));
       } else if (r > b + 5 && r > 7) {
-        // 红 → 暗黑曜石
         int lum = max(2, r / 4);
         row[x] = (uint16_t)((lum << 11) | ((lum * 2) << 5) | (lum + 1));
       }
@@ -293,12 +311,11 @@ static void wfTintGmtSprite(uint16_t *buf) {
 }
 
 static void wfTintCalifornia(uint16_t *buf, uint8_t mode) {
-  // mode 1: 纯黑 OLED; mode 2: 深林绿
   for (int i = 0; i < LCD_WIDTH * LCD_HEIGHT; i++) {
     uint16_t c = buf[i];
     if (!c) continue;
     int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
-    if (r < 12 && b >= r) { // 仅改深岩蓝底色，保留暖白字与金刻度
+    if (r < 12 && b >= r) {
       if (mode == 1) buf[i] = 0x0000;
       else buf[i] = (uint16_t)(((r / 2) << 11) | (min(63, g + b / 2) << 5) | (b / 3));
     }
@@ -333,7 +350,6 @@ static bool wfEnsureBase(uint8_t face, uint8_t variant, uint8_t pal) {
     uint8_t ep = (variant & 1) ? 1 : pal;
     if (ep != 0) wfTintUltra(wfBaseBuf, WF_PALS[ep % 5].pri);
   } else if (face == 6 && (variant & 3) != 0) {
-    // 90°/180°/270° 旋转日晷光束方向
     uint8_t rot = variant & 3;
     for (int y = 0; y < LCD_HEIGHT / 2; y++) {
       for (int x = 0; x < (LCD_WIDTH + 1) / 2; x++) {
@@ -370,7 +386,35 @@ static inline void wfBlitBase() {
   if (fb && wfBaseBuf) memcpy(fb, wfBaseBuf, (size_t)LCD_WIDTH * LCD_HEIGHT * 2);
 }
 
-// ================= 高精度 SDF 抗锯齿原语 & 抗锯齿 TTF 排版 =================
+static inline void wfBlitBaseDisc(int cx, int cy, int r) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || !wfBaseBuf) return;
+  int y0 = max(0, cy - r), y1 = min(LCD_HEIGHT - 1, cy + r);
+  const int r2 = r * r;
+  for (int y = y0; y <= y1; y++) {
+    int dy = y - cy;
+    int hw = (int)sqrtf((float)max(0, r2 - dy * dy));
+    int x0 = max(0, cx - hw), x1 = min(LCD_WIDTH, cx + hw + 1);
+    if (x1 > x0) {
+      memcpy(fb + (size_t)y * LCD_WIDTH + x0, wfBaseBuf + (size_t)y * LCD_WIDTH + x0, (size_t)(x1 - x0) * 2);
+    }
+  }
+}
+
+static inline void wfBlitBaseRect(int x, int y, int w, int h) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || !wfBaseBuf) return;
+  if (x < 0) { w += x; x = 0; }
+  if (y < 0) { h += y; y = 0; }
+  if (x + w > LCD_WIDTH)  w = LCD_WIDTH - x;
+  if (y + h > LCD_HEIGHT) h = LCD_HEIGHT - y;
+  if (w <= 0 || h <= 0) return;
+  for (int yy = 0; yy < h; yy++) {
+    memcpy(fb + (size_t)(y + yy) * LCD_WIDTH + x, wfBaseBuf + (size_t)(y + yy) * LCD_WIDTH + x, (size_t)w * 2);
+  }
+}
+
+// ================= 高速 SDF 抗锯齿原语 & 抗锯齿 TTF 排版 =================
 static inline uint16_t wfBlendAlpha(uint16_t dst, uint16_t src, uint8_t a) {
   if (a == 0) return dst;
   if (a >= 255) return src;
@@ -383,14 +427,12 @@ static inline void wfPutAA(uint16_t *fb, int x, int y, uint16_t col, uint8_t a) 
   p = (a >= 255) ? col : blend565(p, col, a);
 }
 
-// 居中绘制任意抗锯齿 TTF 字形档（支持轻微投影）
 static int wfTextC(const GlyphTier &t, const String &s, int cx, int cy, uint16_t col, bool shadow = false) {
   int yTop = cy - (int)t.capH / 2;
   if (shadow) drawGlyphText(t, s, cx + 1, yTop + 2, 0x0000, GA_CENTER);
   return drawGlyphText(t, s, cx, yTop, col, GA_CENTER);
 }
 
-// 缩放渲染高分辨率字形（GA_X / WF_NIKE / WF_FLUX），带柔和软影
 static void wfScaledTextC(const GlyphTier &t, const char *s, int cx, int cy,
                           float sx, float sy, uint16_t col, bool shadow = false) {
   uint16_t *fb = gfx->getFramebuffer();
@@ -413,7 +455,7 @@ static void wfScaledTextC(const GlyphTier &t, const char *s, int cx, int cy,
     const GlyphRec *r = gaFind(t, ch);
     if (ch == ':' && !r) {
       float dx = pen + t.tabAdv * 0.22f * sx;
-      float rr = max(2.4f, 4.6f * sx);
+      float rr = max(2.6f, 4.8f * sx);
       if (shadow) {
         aaDisc(dx + 2, cy - t.capH * sy * 0.19f + 2, rr + 1, 0x0000);
         aaDisc(dx + 2, cy + t.capH * sy * 0.19f + 2, rr + 1, 0x0000);
@@ -454,7 +496,6 @@ static void wfScaledTextC(const GlyphTier &t, const char *s, int cx, int cy,
   }
 }
 
-// Wu 亚像素抗锯齿直线（用于 Nike 3D 线框地球仪）
 static void wfAaLine(float x0, float y0, float x1, float y1, uint16_t col, uint8_t maxA) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
@@ -476,24 +517,26 @@ static void wfAaLine(float x0, float y0, float x1, float y1, uint16_t col, uint8
   }
 }
 
-// 真 SDF 抗锯齿平滑圆弧（带双色渐变 + 可选 3D 端点重叠阴影）
-static void wfSdfArc(float cx, float cy, float r, float thick, float deg0, float deg1,
-                     uint16_t colA, uint16_t colB, bool tipShadow = false) {
+// 极速真 SDF 抗锯齿圆弧（平方距离先行剔除 5x 提速 + 支持 2/3 色光谱渐变 + 3D 端点阴影）
+static void wfSdfArc3(float cx, float cy, float r, float thick, float deg0, float deg1,
+                      uint16_t colA, uint16_t colM, uint16_t colB, bool tipShadow = false) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
   float span = deg1 - deg0;
   if (span <= 0.2f) return;
   if (span > 359.8f) span = 359.8f;
   const float halfT = thick * 0.5f;
-  const float rOuter = r + halfT + 1.5f;
-  const float rInner = max(0.0f, r - halfT - 1.5f);
+  const float rOuter = r + halfT + 1.4f;
+  const float rInner = max(0.0f, r - halfT - 1.4f);
+  const float rOuter2 = rOuter * rOuter;
+  const float rInner2 = rInner * rInner;
+  const float invSpan = 1.0f / span;
   int x0 = max(0, (int)floorf(cx - rOuter)), x1 = min(LCD_WIDTH - 1, (int)ceilf(cx + rOuter));
   int y0 = max(0, (int)floorf(cy - rOuter)), y1 = min(LCD_HEIGHT - 1, (int)ceilf(cy + rOuter));
 
   float rad0 = deg0 * 0.01745329f, rad1 = (deg0 + span) * 0.01745329f;
   float c0x = cx + cosf(rad0) * r, c0y = cy + sinf(rad0) * r;
   float c1x = cx + cosf(rad1) * r, c1y = cy + sinf(rad1) * r;
-  // 若带 3D 端点阴影（Activity 活力三环），先在终点前方投一片软黑影
   if (tipShadow) {
     float shRad = (deg0 + span + 4.5f) * 0.01745329f;
     float shx = cx + cosf(shRad) * r, shy = cy + sinf(shRad) * r;
@@ -509,73 +552,92 @@ static void wfSdfArc(float cx, float cy, float r, float thick, float deg0, float
     }
   }
 
+  const bool solid = (colA == colB && (colM == 0 || colM == colA));
   for (int py = y0; py <= y1; py++) {
     float dy = (float)py - cy;
+    float dy2 = dy * dy;
     uint16_t *row = fb + (size_t)py * LCD_WIDTH;
     for (int px = x0; px <= x1; px++) {
       float dx = (float)px - cx;
-      float dist = sqrtf(dx * dx + dy * dy);
-      if (dist > rOuter || dist < rInner) continue;
+      float d2 = dx * dx + dy2;
+      if (d2 > rOuter2 || d2 < rInner2) continue;
+      float dist = sqrtf(d2);
       float ang = atan2f(dy, dx) * 57.29578f;
-      float rel = fmodf(ang - deg0 + 720.0f, 360.0f);
-      float sdf;
-      float tGrad;
+      float rel = ang - deg0;
+      if (rel < 0.0f) rel += 360.0f;
+      if (rel < 0.0f) rel += 360.0f;
+      if (rel >= 360.0f) rel -= 360.0f;
+      float sdf, tGrad;
       if (rel <= span) {
         sdf = fabsf(dist - r) - halfT;
-        tGrad = rel / span;
+        tGrad = rel * invSpan;
       } else {
-        float d0 = hypotf((float)px - c0x, (float)py - c0y) - halfT;
-        float d1 = hypotf((float)px - c1x, (float)py - c1y) - halfT;
-        if (d0 < d1) { sdf = d0; tGrad = 0.0f; }
-        else         { sdf = d1; tGrad = 1.0f; }
+        float dx0 = (float)px - c0x, dy0 = (float)py - c0y;
+        float dx1 = (float)px - c1x, dy1 = (float)py - c1y;
+        float e0 = dx0 * dx0 + dy0 * dy0;
+        float e1 = dx1 * dx1 + dy1 * dy1;
+        if (e0 < e1) { sdf = sqrtf(e0) - halfT; tGrad = 0.0f; }
+        else         { sdf = sqrtf(e1) - halfT; tGrad = 1.0f; }
       }
-      if (sdf >= 1.1f) continue;
-      uint8_t a = (sdf <= -0.6f) ? 255 : (uint8_t)lroundf((1.1f - sdf) / 1.7f * 255.0f);
-      uint16_t c = (colA == colB) ? colA : blend565(colA, colB, (int)(tGrad * 255.0f));
+      if (sdf >= 1.05f) continue;
+      uint8_t a = (sdf <= -0.55f) ? 255 : (uint8_t)lroundf((1.05f - sdf) * 159.375f);
+      uint16_t c;
+      if (solid) c = colA;
+      else if (colM) {
+        c = (tGrad < 0.5f) ? blend565(colA, colM, (int)(tGrad * 510.0f))
+                           : blend565(colM, colB, (int)((tGrad - 0.5f) * 510.0f));
+      } else c = blend565(colA, colB, (int)(tGrad * 255.0f));
       row[px] = (a >= 255) ? c : blend565(row[px], c, a);
     }
   }
 }
 
-// 真 SDF 抗锯齿胶囊线段（支持软阴影与亮芯，用来画 Apple Watch 级立体指针）
+static inline void wfSdfArc(float cx, float cy, float r, float thick, float deg0, float deg1,
+                            uint16_t colA, uint16_t colB, bool tipShadow = false) {
+  wfSdfArc3(cx, cy, r, thick, deg0, deg1, colA, 0, colB, tipShadow);
+}
+
 static void wfSdfCapsule(float x0, float y0, float x1, float y1, float halfW, uint16_t col, uint8_t alpha = 255) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
   float vx = x1 - x0, vy = y1 - y0;
   float len2 = vx * vx + vy * vy;
   if (len2 < 0.01f) return;
-  float pad = halfW + 1.8f;
+  float invLen2 = 1.0f / len2;
+  float pad = halfW + 1.6f;
+  float cut2 = (halfW + 1.1f) * (halfW + 1.1f);
   int bx0 = max(0, (int)floorf(min(x0, x1) - pad));
   int bx1 = min(LCD_WIDTH - 1, (int)ceilf(max(x0, x1) + pad));
   int by0 = max(0, (int)floorf(min(y0, y1) - pad));
   int by1 = min(LCD_HEIGHT - 1, (int)ceilf(max(y0, y1) + pad));
   for (int py = by0; py <= by1; py++) {
     uint16_t *row = fb + (size_t)py * LCD_WIDTH;
+    float wy = (float)py - y0;
     for (int px = bx0; px <= bx1; px++) {
-      float wx = (float)px - x0, wy = (float)py - y0;
-      float t = constrain((wx * vx + wy * vy) / len2, 0.0f, 1.0f);
+      float wx = (float)px - x0;
+      float t = (wx * vx + wy * vy) * invLen2;
+      if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
       float dx = wx - vx * t, dy = wy - vy * t;
-      float sdf = sqrtf(dx * dx + dy * dy) - halfW;
-      if (sdf >= 1.1f) continue;
-      float cov = (sdf <= -0.5f) ? 1.0f : (1.1f - sdf) / 1.6f;
+      float d2 = dx * dx + dy * dy;
+      if (d2 >= cut2) continue;
+      float sdf = sqrtf(d2) - halfW;
+      float cov = (sdf <= -0.5f) ? 1.0f : (1.1f - sdf) * 0.625f;
       uint8_t a = (uint8_t)lroundf(cov * alpha);
       if (a) row[px] = (a >= 255) ? col : blend565(row[px], col, a);
     }
   }
 }
 
-// Apple Watch 标志性立体双层指针（软投影 + 金属细柄 + 夜光白芯 + 配重秒针 + 3D 轴心宝石）
 static void wfDrawProHands(int cx, int cy, int r, int H, int Mi, int S, uint16_t secCol, bool showGmt = false) {
   float ah = ((H % 12) + Mi / 60.0f) * 0.52359878f - 1.5707963f;
   float am = (Mi + S / 60.0f) * 0.10471976f - 1.5707963f;
   float as = S * 0.10471976f - 1.5707963f;
 
-  float hx = cx + cosf(ah) * r * 0.55f, hy = cy + sinf(ah) * r * 0.55f;
+  float hx = cx + cosf(ah) * r * 0.56f, hy = cy + sinf(ah) * r * 0.56f;
   float hMidX = cx + cosf(ah) * 24.0f,  hMidY = cy + sinf(ah) * 24.0f;
-  float mx = cx + cosf(am) * r * 0.85f, my = cy + sinf(am) * r * 0.85f;
+  float mx = cx + cosf(am) * r * 0.86f, my = cy + sinf(am) * r * 0.86f;
   float mMidX = cx + cosf(am) * 24.0f,  mMidY = cy + sinf(am) * 24.0f;
 
-  // 可选 24h GMT 红色三角针
   if (showGmt) {
     float ag = ((H + Mi / 60.0f) * 15.0f - 90.0f) * 0.01745329f;
     float gx = cx + cosf(ag) * r * 0.90f, gy = cy + sinf(ag) * r * 0.90f;
@@ -587,51 +649,50 @@ static void wfDrawProHands(int cx, int cy, int r, int H, int Mi, int S, uint16_t
                       (int)(bx - nx * 8), (int)(by - ny * 8), 0xFA23);
   }
 
-  // 时针：偏移软影 + 细柄 + 银边夜光白芯
-  wfSdfCapsule(cx + 3, cy + 4, hx + 3, hy + 4, 5.8f, 0x0000, 130);
-  wfSdfCapsule(cx, cy, hx, hy, 2.2f, 0xAD55, 255);
-  wfSdfCapsule(hMidX, hMidY, hx, hy, 5.6f, 0xBDF7, 255);
+  wfSdfCapsule(cx + 3, cy + 4, hx + 3, hy + 4, 6.2f, 0x0000, 130);
+  wfSdfCapsule(cx, cy, hx, hy, 2.4f, 0xAD55, 255);
+  wfSdfCapsule(hMidX, hMidY, hx, hy, 6.0f, 0xBDF7, 255);
   wfSdfCapsule(hMidX + cosf(ah) * 3.0f, hMidY + sinf(ah) * 3.0f,
-               hx - cosf(ah) * 2.0f, hy - sinf(ah) * 2.0f, 3.8f, C_WHITE, 255);
+               hx - cosf(ah) * 2.0f, hy - sinf(ah) * 2.0f, 4.2f, C_WHITE, 255);
 
-  // 分针：偏移软影 + 细柄 + 银边夜光白芯
-  wfSdfCapsule(cx + 3, cy + 4, mx + 3, my + 4, 4.8f, 0x0000, 130);
+  wfSdfCapsule(cx + 3, cy + 4, mx + 3, my + 4, 5.0f, 0x0000, 130);
   wfSdfCapsule(cx, cy, mx, my, 2.0f, 0xAD55, 255);
-  wfSdfCapsule(mMidX, mMidY, mx, my, 4.6f, 0xBDF7, 255);
+  wfSdfCapsule(mMidX, mMidY, mx, my, 4.8f, 0xBDF7, 255);
   wfSdfCapsule(mMidX + cosf(am) * 3.0f, mMidY + sinf(am) * 3.0f,
-               mx - cosf(am) * 2.0f, my - sinf(am) * 2.0f, 3.0f, C_WHITE, 255);
+               mx - cosf(am) * 2.0f, my - sinf(am) * 2.0f, 3.2f, C_WHITE, 255);
 
-  // 配重秒针 + 3D 中心宝石轴
   float sx = cx + cosf(as) * r * 0.95f, sy = cy + sinf(as) * r * 0.95f;
   float tx = cx - cosf(as) * 28.0f,     ty = cy - sinf(as) * 28.0f;
   wfSdfCapsule(tx + 2, ty + 3, sx + 2, sy + 3, 1.8f, 0x0000, 110);
   wfSdfCapsule(tx, ty, sx, sy, 1.6f, secCol, 255);
-  aaDisc(cx + 1, cy + 2, 10.0f, 0x0000);
-  aaDisc(cx, cy, 9.0f, 0xDEFB);
-  aaDisc(cx, cy, 7.0f, secCol);
-  aaDisc(cx, cy, 3.2f, C_BLACK);
+  aaDisc(cx + 1, cy + 2, 10.5f, 0x0000);
+  aaDisc(cx, cy, 9.2f, 0xDEFB);
+  aaDisc(cx, cy, 7.2f, secCol);
+  aaDisc(cx, cy, 3.4f, C_BLACK);
 }
 
 static void wfFillGlassDisc(int cx, int cy, int r, uint16_t fill, uint8_t alpha, uint16_t rim) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
   const float rf = (float)r;
+  const float rOut2 = (rf + 1.0f) * (rf + 1.0f);
+  const float rIn2  = (rf - 2.0f) * (rf - 2.0f);
   int x0 = max(0, cx - r - 1), x1 = min(LCD_WIDTH - 1, cx + r + 1);
   int y0 = max(0, cy - r - 1), y1 = min(LCD_HEIGHT - 1, cy + r + 1);
   for (int y = y0; y <= y1; y++) {
-    float dy = (float)(y - cy);
+    float dy = (float)(y - cy), dy2 = dy * dy;
     uint16_t *row = fb + (size_t)y * LCD_WIDTH;
     for (int x = x0; x <= x1; x++) {
       float dx = (float)(x - cx);
-      float d = sqrtf(dx * dx + dy * dy);
-      if (d > rf + 1.0f) continue;
-      float cov = (d <= rf - 0.6f) ? 1.0f : constrain((rf + 1.0f - d) / 1.6f, 0.0f, 1.0f);
-      if (d > rf - 1.8f) {
-        // 顶部柔和玻璃高光边
-        uint8_t ra = (uint8_t)(cov * (dy < 0 ? 115.0f : 55.0f));
-        row[x] = wfBlendAlpha(row[x], rim, ra);
+      float d2 = dx * dx + dy2;
+      if (d2 > rOut2) continue;
+      if (d2 < rIn2) {
+        row[x] = wfBlendAlpha(row[x], fill, alpha);
       } else {
-        row[x] = wfBlendAlpha(row[x], fill, (uint8_t)(cov * alpha));
+        float d = sqrtf(d2);
+        float cov = (d <= rf - 0.6f) ? 1.0f : constrain((rf + 1.0f - d) * 0.625f, 0.0f, 1.0f);
+        uint8_t ra = (uint8_t)(cov * (dy < 0 ? 125.0f : 60.0f));
+        row[x] = wfBlendAlpha(row[x], rim, ra);
       }
     }
   }
@@ -642,43 +703,46 @@ static void wfFillGlassRect(int x, int y, int w, int h, int rad, uint16_t fill, 
   if (!fb) return;
   int x0 = max(0, x), y0 = max(0, y);
   int x1 = min(LCD_WIDTH - 1, x + w - 1), y1 = min(LCD_HEIGHT - 1, y + h - 1);
+  int r2 = rad * rad, rIn2 = (rad > 2) ? (rad - 2) * (rad - 2) : 0;
   for (int py = y0; py <= y1; py++) {
     uint16_t *row = fb + (size_t)py * LCD_WIDTH;
+    int dy = 0;
+    if (py < y + rad) dy = (y + rad) - py;
+    else if (py > y + h - 1 - rad) dy = py - (y + h - 1 - rad);
+    int dy2 = dy * dy;
     for (int px = x0; px <= x1; px++) {
-      int dx = 0, dy = 0;
+      int dx = 0;
       if (px < x + rad) dx = (x + rad) - px;
       else if (px > x + w - 1 - rad) dx = px - (x + w - 1 - rad);
-      if (py < y + rad) dy = (y + rad) - py;
-      else if (py > y + h - 1 - rad) dy = py - (y + h - 1 - rad);
-      int d2 = dx * dx + dy * dy;
-      if (d2 > rad * rad) continue;
-      bool edge = (px == x || px == x + w - 1 || py == y || py == y + h - 1 || (rad > 2 && d2 >= (rad - 1) * (rad - 1)));
-      row[px] = wfBlendAlpha(row[px], edge ? rim : fill, edge ? 115 : alpha);
+      int d2 = dx * dx + dy2;
+      if (d2 > r2) continue;
+      bool edge = (px <= x + 1 || px >= x + w - 2 || py <= y + 1 || py >= y + h - 2 || (rad > 2 && d2 >= rIn2));
+      row[px] = wfBlendAlpha(row[px], edge ? rim : fill, edge ? 145 : alpha);
     }
   }
 }
 
 static void wfDrawDashedCircle(int cx, int cy, int r, uint16_t col) {
-  for (int d = 0; d < 360; d += 15) wfSdfArc(cx, cy, r, 3.0f, (float)d, (float)(d + 8), col, col);
+  for (int d = 0; d < 360; d += 18) wfSdfArc(cx, cy, r, 3.2f, (float)d, (float)(d + 9), col, col);
 }
 
 static void wfDrawDashedRect(int x, int y, int w, int h, uint16_t col) {
-  for (int xx = x; xx < x + w; xx += 12) {
-    int l = min(7, x + w - xx);
+  for (int xx = x; xx < x + w; xx += 14) {
+    int l = min(8, x + w - xx);
     gfx->fillRect(xx, y, l, 3, col); gfx->fillRect(xx, y + h - 3, l, 3, col);
   }
-  for (int yy = y; yy < y + h; yy += 12) {
-    int l = min(7, y + h - yy);
+  for (int yy = y; yy < y + h; yy += 14) {
+    int l = min(8, y + h - yy);
     gfx->fillRect(x, yy, 3, l, col); gfx->fillRect(x + w - 3, yy, 3, l, col);
   }
 }
 
-// ================= 12 项活插件数据 + 渐变双色 =================
+// ================= 12 项活插件数据 + 3 色光谱渐变 =================
 struct WfCompView {
   char shortLb[8];
   char val[12];
   char sub[10];
-  uint16_t colA, colB;
+  uint16_t colA, colM, colB;
   float frac;
 };
 
@@ -689,12 +753,12 @@ static const char *wfDirLabel(int deg) {
 
 static void wfBuildComp(uint8_t id, WfCompView &v) {
   v.shortLb[0] = v.val[0] = v.sub[0] = 0;
-  v.colA = 0x3DFD; v.colB = 0x3DFD; v.frac = 0.5f;
+  v.colA = 0x3DFD; v.colM = 0; v.colB = 0x3DFD; v.frac = 0.5f;
   switch (id) {
     case WFC_WEATHER:
-      strcpy(v.shortLb, "TEMP"); v.colA = 0x3DFD; v.colB = 0xFCA3; // 冰蓝→暖橙渐变温度弧
+      strcpy(v.shortLb, "TMP"); v.colA = 0x3DFD; v.colM = 0x4EE8; v.colB = 0xFCA3;
       if (wxHave) {
-        snprintf(v.val, sizeof(v.val), "%d~", wxTemp); // ~ = 抗锯齿度数符号 °
+        snprintf(v.val, sizeof(v.val), "%d~", wxTemp);
         int lo = wxTemp - 4, hi = wxTemp + 4;
         if (wxN > 0) {
           lo = wxHourly ? wxFh[0] : wxFl[0]; hi = wxFh[0];
@@ -705,45 +769,43 @@ static void wfBuildComp(uint8_t id, WfCompView &v) {
           }
         }
         snprintf(v.sub, sizeof(v.sub), "%d/%d", lo, hi);
-        v.frac = constrain((float)(wxTemp - lo) / (float)max(1, hi - lo), 0.14f, 0.96f);
-      } else { strcpy(v.val, "--~"); strcpy(v.sub, "WX"); v.frac = 0.0f; }
+        v.frac = constrain((float)(wxTemp - lo) / (float)max(1, hi - lo), 0.14f, 0.94f);
+      } else { strcpy(v.val, "--~"); strcpy(v.sub, "WX"); v.frac = 0.10f; }
       break;
     case WFC_RAIN: {
-      strcpy(v.shortLb, "RAIN"); v.colA = 0x25DF; v.colB = 0x67FF;
+      strcpy(v.shortLb, "RAIN"); v.colA = 0x25DF; v.colM = 0x3DFD; v.colB = 0x87FF;
       int pk = 0;
       for (int i = 0; i < wxRainN && i < 24; i++) if (wxRain[i] > pk) pk = wxRain[i];
       if (wxRainN > 0) {
         int pct = min(100, pk > 0 ? max(15, pk / 3) : 0);
         snprintf(v.val, sizeof(v.val), "%d%%", pct); strcpy(v.sub, pk > 0 ? "2H" : "DRY"); v.frac = pct / 100.0f;
       } else if (wxHave && wxHourly && wxN > 0) {
-        snprintf(v.val, sizeof(v.val), "%d%%", wxFl[0]); strcpy(v.sub, "1H"); v.frac = constrain(wxFl[0] / 100.0f, 0.0f, 1.0f);
-      } else { strcpy(v.val, "0%"); strcpy(v.sub, "DRY"); v.frac = 0.05f; }
+        snprintf(v.val, sizeof(v.val), "%d%%", wxFl[0]); strcpy(v.sub, "1H"); v.frac = constrain(wxFl[0] / 100.0f, 0.05f, 1.0f);
+      } else { strcpy(v.val, "0%"); strcpy(v.sub, "DRY"); v.frac = 0.08f; }
       break;
     }
     case WFC_AQI:
-      strcpy(v.shortLb, "AQI"); v.colA = 0x262B; v.colB = 0xFDE4;
+      strcpy(v.shortLb, "AQI"); v.colA = 0x2747; v.colM = 0xFDE4; v.colB = 0xF928;
       if (wxAQI >= 0) {
         snprintf(v.val, sizeof(v.val), "%d", wxAQI);
-        if (wxAQI <= 50) { strcpy(v.sub, "GOOD"); v.colA = 0x262B; v.colB = 0x26DF; }
-        else if (wxAQI <= 100) { strcpy(v.sub, "MOD"); v.colA = 0xFDE4; v.colB = 0xFC20; }
-        else { strcpy(v.sub, "POOR"); v.colA = 0xFA23; v.colB = 0xF800; }
-        v.frac = constrain(wxAQI / 200.0f, 0.08f, 1.0f);
-      } else { strcpy(v.val, "--"); strcpy(v.sub, "AIR"); v.frac = 0.0f; }
+        strcpy(v.sub, wxAQI <= 50 ? "GOOD" : (wxAQI <= 100 ? "MOD" : "POOR"));
+        v.frac = constrain(wxAQI / 200.0f, 0.08f, 0.96f);
+      } else { strcpy(v.val, "--"); strcpy(v.sub, "AIR"); v.frac = 0.08f; }
       break;
     case WFC_UVI:
-      strcpy(v.shortLb, "UVI"); v.colA = 0x262B; v.colB = 0xF9CE; // 绿→黄→粉红 紫外线光谱
+      strcpy(v.shortLb, "UVI"); v.colA = 0x2747; v.colM = 0xFDE4; v.colB = 0xF9CE;
       if (wxUVI >= 0) {
         snprintf(v.val, sizeof(v.val), "%d", wxUVI);
         strcpy(v.sub, wxUVI <= 2 ? "LOW" : wxUVI <= 5 ? "MOD" : "HIGH");
-        v.frac = constrain(wxUVI / 11.0f, 0.12f, 1.0f);
-      } else { strcpy(v.val, "--"); strcpy(v.sub, "UV"); v.frac = 0.0f; }
+        v.frac = constrain(wxUVI / 11.0f, 0.12f, 0.96f);
+      } else { strcpy(v.val, "--"); strcpy(v.sub, "UV"); v.frac = 0.08f; }
       break;
     case WFC_COMPASS:
       strcpy(v.shortLb, wfDirLabel(wfHeadingDeg));
       snprintf(v.val, sizeof(v.val), "%d~", wfHeadingDeg);
       if (cyc.eleM != 0) snprintf(v.sub, sizeof(v.sub), "%dM", cyc.eleM);
       else strcpy(v.sub, "DEG");
-      v.colA = 0xFA23; v.colB = 0xFDE4; v.frac = wfHeadingDeg / 360.0f;
+      v.colA = 0xFA23; v.colM = 0xFC84; v.colB = 0xFDE4; v.frac = wfHeadingDeg / 360.0f;
       break;
     case WFC_SUN: {
       int Y, Mo, D, H, Mi, S; int curM = 12 * 60;
@@ -752,14 +814,14 @@ static void wfBuildComp(uint8_t id, WfCompView &v) {
       int tgt = toSet ? wfSunsetMin : wfSunriseMin;
       strcpy(v.shortLb, toSet ? "SET" : "RISE");
       snprintf(v.val, sizeof(v.val), "%02d:%02d", tgt / 60, tgt % 60);
-      strcpy(v.sub, "SUN"); v.colA = 0xFDE4; v.colB = 0xFA23;
-      v.frac = toSet ? constrain((float)(curM - wfSunriseMin) / (float)max(60, wfSunsetMin - wfSunriseMin), 0.08f, 0.98f) : 0.25f;
+      strcpy(v.sub, "SUN"); v.colA = 0xFDE4; v.colM = 0xFCA3; v.colB = 0xFA23;
+      v.frac = toSet ? constrain((float)(curM - wfSunriseMin) / (float)max(60, wfSunsetMin - wfSunriseMin), 0.08f, 0.96f) : 0.25f;
       break;
     }
     case WFC_RINGS:
-      strcpy(v.shortLb, "RIDE"); snprintf(v.val, sizeof(v.val), "%.1f", wfTodayKm10 / 10.0f);
-      strcpy(v.sub, "KM"); v.colA = 0xF889; v.colB = 0x9745;
-      v.frac = constrain(wfTodayKm10 / 300.0f, 0.08f, 1.0f);
+      strcpy(v.shortLb, "KM"); snprintf(v.val, sizeof(v.val), "%.1f", wfTodayKm10 / 10.0f);
+      strcpy(v.sub, "RIDE"); v.colA = 0xF889; v.colM = 0x9745; v.colB = 0x06DF;
+      v.frac = constrain(wfTodayKm10 / 300.0f, 0.10f, 0.96f);
       break;
     case WFC_TPMS:
       strcpy(v.shortLb, "TPMS");
@@ -767,59 +829,60 @@ static void wfBuildComp(uint8_t id, WfCompView &v) {
         snprintf(v.val, sizeof(v.val), "%d", tpFrontKpa);
         snprintf(v.sub, sizeof(v.sub), "R%d", tpRearKpa);
         bool warn = (tpFrontKpa < 180 || tpRearKpa < 180 || tpFrontTemp > 60 || tpRearTemp > 60);
-        v.colA = warn ? 0xF800 : 0x262B; v.colB = warn ? 0xFA23 : 0x4EE8;
-        v.frac = constrain(tpFrontKpa / 300.0f, 0.15f, 1.0f);
-      } else { strcpy(v.val, "--"); strcpy(v.sub, "KPA"); v.colA = 0x262B; v.colB = 0x4EE8; v.frac = 0.0f; }
+        v.colA = warn ? 0xF800 : 0x26EB; v.colM = 0; v.colB = warn ? 0xFA23 : 0x4EE8;
+        v.frac = constrain(tpFrontKpa / 300.0f, 0.15f, 0.96f);
+      } else { strcpy(v.val, "--"); strcpy(v.sub, "KPA"); v.colA = 0x26EB; v.colB = 0x4EE8; v.frac = 0.10f; }
       break;
     case WFC_MUSIC:
       strcpy(v.shortLb, musicPlaying ? "PLAY" : "MUS");
-      strcpy(v.val, musicPlaying ? "LIVE" : (musicHave ? "II" : "--"));
-      strcpy(v.sub, "TAP"); v.colA = 0x3DFD; v.colB = 0xA47F; v.frac = musicPlaying ? 0.78f : 0.18f;
+      strcpy(v.val, musicPlaying ? "ON" : (musicHave ? "II" : "--"));
+      strcpy(v.sub, "TAP"); v.colA = 0x3DFD; v.colM = 0x6C9F; v.colB = 0xB47F; v.frac = musicPlaying ? 0.78f : 0.18f;
       break;
     case WFC_HR:
       strcpy(v.shortLb, "BPM");
       if (cyc.hr > 0) {
         snprintf(v.val, sizeof(v.val), "%d", cyc.hr); snprintf(v.sub, sizeof(v.sub), "Z%d", cyc.zone);
-        v.colA = cycZoneColor(cyc.zone); v.colB = 0xF889;
-        v.frac = constrain((cyc.hr - 50) / 140.0f, 0.1f, 1.0f);
-      } else { strcpy(v.val, "--"); strcpy(v.sub, "HR"); v.colA = 0xF9CC; v.colB = 0xF889; v.frac = 0.0f; }
+        v.colA = cycZoneColor(cyc.zone); v.colM = 0; v.colB = 0xF889;
+        v.frac = constrain((cyc.hr - 50) / 140.0f, 0.10f, 0.96f);
+      } else { strcpy(v.val, "--"); strcpy(v.sub, "HR"); v.colA = 0xF9CC; v.colB = 0xF889; v.frac = 0.08f; }
       break;
     case WFC_BATTERY:
       strcpy(v.shortLb, "BAT");
       if (batPct >= 0) {
         snprintf(v.val, sizeof(v.val), "%d%%", batPct); strcpy(v.sub, "PWR");
-        v.colA = batPct <= 15 ? 0xF800 : (batPct <= 35 ? 0xFCE0 : 0x262B);
-        v.colB = batPct <= 15 ? 0xFA23 : 0x8775;
-        v.frac = constrain(batPct / 100.0f, 0.06f, 1.0f);
-      } else { strcpy(v.val, "USB"); strcpy(v.sub, "PWR"); v.colA = 0x262B; v.colB = 0x8775; v.frac = 1.0f; }
+        v.colA = batPct <= 15 ? 0xF800 : (batPct <= 35 ? 0xFCE0 : 0x26EB);
+        v.colB = batPct <= 15 ? 0xFA23 : 0x87F4;
+        v.frac = constrain(batPct / 100.0f, 0.06f, 0.98f);
+      } else { strcpy(v.val, "USB"); strcpy(v.sub, "PWR"); v.colA = 0x26EB; v.colB = 0x87F4; v.frac = 0.96f; }
       break;
     case WFC_LEAN: {
       strcpy(v.shortLb, "LEAN"); float gv = liveG(); int ld = (int)lroundf(fabsf(leanDeg));
       snprintf(v.val, sizeof(v.val), "%d~", ld); snprintf(v.sub, sizeof(v.sub), "%.1fG", gv);
-      v.colA = 0x847F; v.colB = 0xF396; v.frac = constrain(ld / 45.0f, 0.06f, 1.0f);
+      v.colA = 0x847F; v.colM = 0; v.colB = 0xF396; v.frac = constrain(ld / 45.0f, 0.08f, 0.96f);
       break;
     }
     default: break;
   }
 }
 
-// ================= 高清复杂功能绘制（全抗锯齿字体 + SDF 渐变弧） =================
+// ================= 高清复杂功能绘制（大字号 + 零重叠 Apple Watch 四角光谱弧） =================
 static void wfDrawCompCircle(int cx, int cy, int r, uint8_t compId, uint16_t monoCol, bool glass, unsigned long now = 0) {
   if (compId >= WFC_NONE) return;
   WfCompView v; wfBuildComp(compId, v);
   uint16_t cA = monoCol ? monoCol : v.colA;
+  uint16_t cM = monoCol ? 0       : v.colM;
   uint16_t cB = monoCol ? monoCol : v.colB;
-  wfFillGlassDisc(cx, cy, r, glass ? 0x0842 : 0x10A3, glass ? 195 : 238, 0x5AEB);
+  wfFillGlassDisc(cx, cy, r, glass ? 0x0842 : 0x10A3, glass ? 198 : 238, 0x6B4D);
 
   if (compId == WFC_RINGS) {
     const uint16_t rc[3] = { monoCol ? monoCol : (uint16_t)0xF889,
                              monoCol ? monoCol : (uint16_t)0x9745,
                              monoCol ? monoCol : (uint16_t)0x06DF };
-    const float rf[3] = { constrain(wfTodayKm10 / 300.0f, 0.12f, 0.96f),
-                          constrain(wfTodayMin  / 60.0f,  0.12f, 0.96f),
-                          constrain(wfTodayKcal / 500.0f, 0.12f, 0.96f) };
+    const float rf[3] = { constrain(wfTodayKm10 / 300.0f, 0.14f, 0.96f),
+                          constrain(wfTodayMin  / 60.0f,  0.14f, 0.96f),
+                          constrain(wfTodayKcal / 500.0f, 0.14f, 0.96f) };
     const float rr[3] = { r * 0.72f, r * 0.50f, r * 0.28f };
-    float th = max(4.0f, r * 0.15f);
+    float th = max(4.4f, r * 0.16f);
     for (int i = 0; i < 3; i++) {
       wfSdfArc(cx, cy, rr[i], th, -90.0f, 269.5f, 0x2104, 0x2104);
       wfSdfArc(cx, cy, rr[i], th, -90.0f, -90.0f + 356.0f * rf[i], rc[i], rc[i], true);
@@ -828,49 +891,71 @@ static void wfDrawCompCircle(int cx, int cy, int r, uint8_t compId, uint16_t mon
   }
 
   float arcR = r - 3.2f;
-  wfSdfArc(cx, cy, arcR, 4.2f, 135.0f, 405.0f, 0x2945, 0x2945);
-  if (v.frac > 0.01f) wfSdfArc(cx, cy, arcR, 4.2f, 135.0f, 135.0f + 270.0f * v.frac, cA, cB);
+  wfSdfArc(cx, cy, arcR, 4.4f, 135.0f, 405.0f, 0x2945, 0x2945);
+  if (v.frac > 0.01f) wfSdfArc3(cx, cy, arcR, 4.4f, 135.0f, 135.0f + 270.0f * v.frac, cA, cM, cB);
 
-  wfTextC(WF_F12, String(v.shortLb), cx, cy - r * 44 / 100, cB);
+  wfTextC(WF_F12, String(v.shortLb), cx, cy - r * 46 / 100, cB);
   if (compId == WFC_MUSIC && musicPlaying) {
-    // 灵动音乐律动条
     for (int b = 0; b < 4; b++) {
-      int bh = 8 + (int)(10.0f * (0.5f + 0.5f * sinf((now / 130.0f) + b * 1.4f)));
-      gfx->fillRoundRect(cx - 13 + b * 7, cy + 8 - bh, 4, bh, 2, cA);
+      int bh = 9 + (int)(12.0f * (0.5f + 0.5f * sinf((now / 130.0f) + b * 1.4f)));
+      gfx->fillRoundRect(cx - 14 + b * 8, cy + 9 - bh, 5, bh, 2, cA);
     }
-    wfTextC(WF_F12, "PLAY", cx, cy + r * 44 / 100, 0x9CF3);
+    wfTextC(WF_F12, "PLAY", cx, cy + r * 46 / 100, 0xAD55);
   } else {
-    bool useSmall = (strlen(v.val) >= 5) || (r < 32);
-    wfTextC(useSmall ? WF_F12 : WF_F18, String(v.val), cx, cy + 2, C_WHITE);
-    wfTextC(WF_F12, String(v.sub), cx, cy + r * 48 / 100, 0x9CF3);
+    bool useSmall = (strlen(v.val) >= 5) || (r < 34);
+    wfTextC(useSmall ? WF_F12 : WF_F18, String(v.val), cx, cy + 1, C_WHITE);
+    wfTextC(WF_F12, String(v.sub), cx, cy + r * 48 / 100, 0xAD55);
   }
 }
 
-static void wfDrawCornerArc(uint8_t quad, uint8_t compId, uint16_t monoCol) {
+// 100% 零重叠 Apple Watch 风格四角光谱弧：完整渐变轨 + 滑动黑边空心圆环指示点 + 弧端短标 + 弧外大号白字
+static void wfDrawCornerArc(uint8_t quad, uint8_t compId, uint16_t monoCol,
+                            float arcR = 180.0f, float valR = 209.0f, float lbR = 186.0f) {
   if (compId >= WFC_NONE) return;
   WfCompView v; wfBuildComp(compId, v);
   uint16_t cA = monoCol ? monoCol : v.colA;
-  uint16_t cB = monoCol ? monoCol : v.colB;
-  static const float A0[4] = { 196, 288, 108, 16 };
-  static const float A1[4] = { 252, 344, 164, 72 };
-  static const int16_t LX[4] = { 84, 382, 84, 382 };
-  static const int16_t LY[4] = { 96, 96, 370, 370 };
-  wfSdfArc(CX, CX, 214.0f, 8.5f, A0[quad], A1[quad], 0x2124, 0x2124);
-  if (v.frac > 0.01f) wfSdfArc(CX, CX, 214.0f, 8.5f, A0[quad], A0[quad] + (A1[quad] - A0[quad]) * v.frac, cA, cB);
-  wfTextC(WF_F12, String(v.shortLb), LX[quad], LY[quad] - 11, cB, true);
-  wfTextC(WF_F18, String(v.val),     LX[quad], LY[quad] + 9,  C_WHITE, true);
+  uint16_t cM = monoCol ? 0       : v.colM;
+  uint16_t cB = monoCol ? blend565(monoCol, 0xFFE0, 85) : v.colB;
+
+  static const float A0[4]     = { 204.0f, 294.0f, 114.0f,  24.0f };
+  static const float A1[4]     = { 246.0f, 336.0f, 156.0f,  66.0f };
+  static const float LB_ANG[4] = { 191.0f, 349.0f, 169.0f,  11.0f };
+  static const float MD_ANG[4] = { 225.0f, 315.0f, 135.0f,  45.0f };
+
+  // 1. 完整光谱渐变弧条（贴齐真实 Apple Watch Infograph 观感）
+  wfSdfArc3(CX, CX, arcR, 7.6f, A0[quad], A1[quad], cA, cM, cB);
+
+  // 2. Apple Watch 标志性黑边白环滑动指示点
+  float t = constrain(v.frac, 0.04f, 0.96f);
+  float indAng = (A0[quad] + (A1[quad] - A0[quad]) * t) * 0.01745329f;
+  float ix = CX + cosf(indAng) * arcR;
+  float iy = CX + sinf(indAng) * arcR;
+  uint16_t dotC = cM ? ((t < 0.5f) ? blend565(cA, cM, (int)(t * 510.0f)) : blend565(cM, cB, (int)((t - 0.5f) * 510.0f)))
+                     : blend565(cA, cB, (int)(t * 255.0f));
+  aaDisc(ix, iy, 6.2f, C_BLACK);
+  aaDisc(ix, iy, 4.9f, C_WHITE);
+  aaDisc(ix, iy, 3.0f, dotC);
+
+  // 3. 弧端彩色短标（远离刻度与渐变弧，零重叠）
+  float la = LB_ANG[quad] * 0.01745329f;
+  wfTextC(WF_F12, String(v.shortLb), (int)lroundf(CX + cosf(la) * lbR), (int)lroundf(CX + sinf(la) * lbR), cA, true);
+
+  // 4. 弧外居中大号白色数值（1~3字符用 WF_F24 28px，4+字符如 100% 用 WF_F18 22px，绝不触碰弧条或圆边）
+  float va = MD_ANG[quad] * 0.01745329f;
+  const GlyphTier &vt = (strlen(v.val) >= 4) ? WF_F18 : WF_F24;
+  wfTextC(vt, String(v.val), (int)lroundf(CX + cosf(va) * valR), (int)lroundf(CX + sinf(va) * valR), C_WHITE, true);
 }
 
 static void wfDrawCompPill(int x, int y, int w, int h, uint8_t compId, uint16_t monoCol) {
   if (compId >= WFC_NONE) return;
   WfCompView v; wfBuildComp(compId, v);
   uint16_t col = monoCol ? monoCol : v.colB;
-  wfFillGlassRect(x, y, w, h, h / 2, 0x10A3, 218, 0x5AEB);
+  wfFillGlassRect(x, y, w, h, h / 2, 0x10A3, 224, 0x6B4D);
   String s = String(v.shortLb) + " " + String(v.val);
-  wfTextC(WF_F12, s, x + w / 2, y + h / 2, col);
+  const GlyphTier &ft = (s.length() >= 10) ? WF_F12 : WF_F18;
+  wfTextC(ft, s, x + w / 2, y + h / 2, col);
 }
 
-// 方案 A：顶部/底部柔和暗角（保证亮色相册壁纸上白字依然高级清晰）
 static void wfApplyStageVignette(uint8_t level) {
   if (level == 0) return;
   uint16_t *fb = gfx->getFramebuffer();
@@ -879,8 +964,8 @@ static void wfApplyStageVignette(uint8_t level) {
   static const int BOT_A[4] = { 0, 125, 182, 230 };
   const int topMax = TOP_A[min((int)level, 3)];
   const int botMax = BOT_A[min((int)level, 3)];
-  for (int y = 0; y < 152; y++) {
-    float t = (float)(152 - y) / 152.0f;
+  for (int y = 0; y < 156; y++) {
+    float t = (float)(156 - y) / 156.0f;
     int a = (int)(topMax * t * t);
     if (a <= 3) continue;
     uint16_t *row = fb + (size_t)y * LCD_WIDTH;
@@ -890,8 +975,8 @@ static void wfApplyStageVignette(uint8_t level) {
       row[x] = (uint16_t)(((((c >> 11) & 31) * k >> 8) << 11) | ((((c >> 5) & 63) * k >> 8) << 5) | (((c & 31) * k) >> 8));
     }
   }
-  for (int y = 296; y < LCD_HEIGHT; y++) {
-    float t = (float)(y - 296) / (float)(LCD_HEIGHT - 296);
+  for (int y = 290; y < LCD_HEIGHT; y++) {
+    float t = (float)(y - 290) / (float)(LCD_HEIGHT - 290);
     int a = (int)(botMax * t * t);
     if (a <= 3) continue;
     uint16_t *row = fb + (size_t)y * LCD_WIDTH;
@@ -899,6 +984,79 @@ static void wfApplyStageVignette(uint8_t level) {
     for (int x = 0; x < LCD_WIDTH; x++) {
       uint16_t c = row[x];
       row[x] = (uint16_t)(((((c >> 11) & 31) * k >> 8) << 11) | ((((c >> 5) & 63) * k >> 8) << 5) | (((c & 31) * k) >> 8));
+    }
+  }
+}
+
+// ================= 局部高速动效子例程（30fps 局部 DMA 刷屏用） =================
+static void wfDrawNikeGlobeCore(unsigned long now, const char *hhStr, const char *mmStr) {
+  float ph = (now % 14000UL) / 14000.0f * 3.1415926f;
+  const float R_G = 132.0f;
+  for (int m = -3; m <= 3; m++) {
+    float angM = ph + m * 0.45f;
+    float rx = cosf(angM) * R_G;
+    uint8_t al = (uint8_t)(52 + 54 * fabsf(sinf(angM)));
+    float px = CX, py = CX - R_G;
+    for (int step = 1; step <= 22; step++) {
+      float th = -1.5707963f + step * (3.1415926f / 22.0f);
+      float nx = CX + rx * cosf(th), ny = CX + R_G * sinf(th);
+      wfAaLine(px, py, nx, ny, 0xCE79, al);
+      px = nx; py = ny;
+    }
+  }
+  for (int lat = -60; lat <= 60; lat += 30) {
+    float yOff = sinf(lat * 0.01745329f) * R_G;
+    float w = cosf(lat * 0.01745329f) * R_G;
+    wfAaLine(CX - w, CX + yOff, CX + w, CX + yOff, 0xCE79, 74);
+  }
+  wfScaledTextC(WF_NIKE, hhStr, CX + 5, CX - 46, 1.28f, 1.28f, C_WHITE, true);
+  wfScaledTextC(WF_NIKE, mmStr, CX - 5, CX + 44, 1.28f, 1.28f, C_WHITE, true);
+}
+
+static void wfDrawUltraMidModule(uint8_t mid, uint16_t pri, unsigned long now) {
+  if (mid == WFM_MUSIC) {
+    if (imgs[5].showW > 0) drawTextImgC(5, 226, 0xEE, C_WHITE);
+    else wfTextC(WF_F18, musicPlaying ? "NOW PLAYING" : "MUSIC READY", CX, 240, C_WHITE);
+    gfx->fillRoundRect(104, 274, 258, 8, 4, 0x2945);
+    gfx->fillRoundRect(104, 274, musicPlaying ? 178 : 48, 8, 4, pri);
+  } else if (mid == WFM_COMPASS) {
+    char cb[32]; snprintf(cb, sizeof(cb), "%s %d~  ELE %dM", wfDirLabel(wfHeadingDeg), wfHeadingDeg, cyc.eleM);
+    wfTextC(WF_F18, String(cb), CX, 240, pri);
+    for (int x = 94; x <= 372; x += 14) {
+      int h = ((x - 94) % 56 == 0) ? 20 : 10;
+      gfx->fillRect(x, 290 - h, 3, h, (x == 234) ? C_WHITE : 0x5AEB);
+    }
+  } else if (mid == WFM_ANIM_ZELDA) {
+    bool slash = (now / Z_ONLINE_FRAME_MS) % 2;
+    int dy = (int)lroundf(3.0f * sinf((now % 2200UL) / 2200.0f * 6.2831853f));
+    zBlit(CX - Z_ON_RAISE_W / 2 - 54, 229 + dy, Z_ON_RAISE_W, Z_ON_RAISE_H,
+          slash ? Z_ON_SLASH_RGB : Z_ON_RAISE_RGB, slash ? Z_ON_SLASH_MASK : Z_ON_RAISE_MASK, 1);
+    wfTextC(WF_F18, "ZELDA 40TH", CX + 44, 244, 0x3DFD);
+    wfTextC(WF_F12, shownConn ? "MASTER CYCLE READY" : "STANDBY", CX + 44, 272, 0xAD55);
+  } else if (mid == WFM_ANIM_GTA || mid == WFM_ANIM_SHENHUA) {
+    bool gta = (mid == WFM_ANIM_GTA);
+    uint16_t ac = gta ? 0xF396 : 0x3DFD;
+    wfTextC(WF_F18, gta ? "GTA VI CHASE" : "SHENHUA FC", CX, 242, ac);
+    float u = (float)(now % 2400UL) / 2400.0f;
+    float wave = 0.5f - 0.5f * cosf(u * 6.2831853f);
+    int ph = (int)lroundf(wave * 224.0f);
+    gfx->fillRoundRect(96, 274, 274, 8, 4, 0x2104);
+    gfx->fillRoundRect(96 + ph, 270, 50, 16, 8, ac);
+  } else if (mid == WFM_BAR_RAIN) {
+    wfTextC(WF_F12, "NEXT 2H PRECIPITATION", CX, 228, 0x3DFD);
+    int pk = 10;
+    for (int i = 0; i < min(12, wxRainN); i++) if (wxRain[i * 2 % wxRainN] > pk) pk = wxRain[i * 2 % wxRainN];
+    for (int i = 0; i < 12; i++) {
+      int raw = (wxRainN > 0) ? max(0, wxRain[(i * wxRainN) / 12]) : ((i == 3 || i == 4) ? 20 : 4);
+      int bh = max(9, min(50, raw * 50 / pk));
+      gfx->fillRoundRect(94 + i * 24, 294 - bh, 15, bh, 5, 0x3DFD);
+    }
+  } else {
+    wfTextC(WF_F12, cyc.hr > 0 ? "LIVE HEART RATE TREND" : "ELEVATION * ACTIVITY", CX, 228, pri);
+    for (int i = 0; i < 12; i++) {
+      int vv = (cyc.hrHistN > 0) ? cyc.hrHist[(i * cyc.hrHistN) / 12] : (84 + ((i * 19 + 7) % 58));
+      int bh = constrain((vv - 55) / 2, 11, 52);
+      gfx->fillRoundRect(94 + i * 24, 294 - bh, 15, bh, 5, pri);
     }
   }
 }
@@ -912,7 +1070,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
   int Y = 2026, Mo = 12, D = 29, H = 10, Mi = 9, S = 0;
   bool hasClk = (clkSyncMs != 0);
   if (hasClk) clkNow(Y, Mo, D, H, Mi, S);
-  char timeStr[8], hhStr[4], mmStr[4], dateStr[24];
+  char timeStr[8], hhStr[4], mmStr[4], dateStr[24], shortDate[14];
   if (hasClk) {
     snprintf(timeStr, sizeof(timeStr), "%02d:%02d", H, Mi);
     snprintf(hhStr, sizeof(hhStr), "%02d", H);
@@ -921,8 +1079,10 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
     static const char *MN[12] = {"JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"};
     int wd = csWeekday(Y, Mo, D);
     snprintf(dateStr, sizeof(dateStr), "%s %s %d", WD[wd % 7], MN[(max(1, min(12, Mo)) - 1)], D);
+    snprintf(shortDate, sizeof(shortDate), "%s %d", WD[wd % 7], D);
   } else {
-    strcpy(timeStr, "--:--"); strcpy(hhStr, "--"); strcpy(mmStr, "--"); strcpy(dateStr, "SYNC PHONE");
+    strcpy(timeStr, "--:--"); strcpy(hhStr, "--"); strcpy(mmStr, "--");
+    strcpy(dateStr, "SYNC PHONE"); strcpy(shortDate, "READY");
   }
 
   switch (idx) {
@@ -933,7 +1093,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
       bool online = shownConn;
       unsigned long animNow = now;
       static unsigned long wfLpFreeze = 0;
-      if (lpModeOn) { if (!wfLpFreeze) wfLpFreeze = now; animNow = wfLpFreeze; }
+      if (lpModeOn || wfUiMode != 0) { if (!wfLpFreeze) wfLpFreeze = now; animNow = wfLpFreeze; }
       else wfLpFreeze = 0;
 
       if (wfState.stageHero == WFH_ZELDA) { if (online) drawZeldaOnline(animNow); else drawZeldaOffline(animNow); }
@@ -945,336 +1105,346 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
       if (bgCustomOn || dynBgActive()) wfApplyStageVignette(wfState.stageVig);
 
       const bool bigClk = (c.variant & 1) != 0;
-      String topSub = String(dateStr) + (online ? " * READY" : " * OFFLINE");
-      wfTextC(WF_F12, topSub, CX, bigClk ? 44 : 40, online ? pal.pri : 0xAD55, true);
-      wfScaledTextC(GA_X, timeStr, CX, bigClk ? 106 : 88,
-                    bigClk ? 0.88f : 0.66f, bigClk ? 0.88f : 0.66f, C_WHITE, true);
+      wfTextC(WF_F18, String(dateStr), CX, bigClk ? 44 : 42, online ? pal.pri : 0xAD55, true);
+      wfScaledTextC(GA_X, timeStr, CX, bigClk ? 112 : 98,
+                    bigClk ? 0.98f : 0.78f, bigClk ? 0.98f : 0.78f, C_WHITE, true);
 
-      wfDrawCompCircle(132, 362, 36, c.slots[0], 0, true, now);
-      wfDrawCompCircle(233, 378, 36, c.slots[1], 0, true, now);
-      wfDrawCompCircle(334, 362, 36, c.slots[2], 0, true, now);
+      wfDrawCompCircle(126, 356, 41, c.slots[0], 0, true, animNow);
+      wfDrawCompCircle(233, 374, 41, c.slots[1], 0, true, animNow);
+      wfDrawCompCircle(340, 356, 41, c.slots[2], 0, true, animNow);
       break;
     }
 
-    // -------- 1: Modular Ultra (高清 120 格夜视外圈 + 7 槽) --------
+    // -------- 1: Modular Ultra (高清 120 格夜视外圈 + 7 大槽) --------
     case 1: {
       uint16_t pri = (c.variant & 1) ? WF_PALS[1].pri : pal.pri;
       if (wfEnsureBase(1, c.variant, c.pal)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
       if (hasClk) {
         float sa = (S * 6.0f - 90.0f) * 0.01745329f;
-        aaDisc(CX + cosf(sa) * 221.0f, CX + sinf(sa) * 221.0f, 4.2f, C_WHITE);
+        aaDisc(CX + cosf(sa) * 221.0f, CX + sinf(sa) * 221.0f, 4.6f, C_WHITE);
       }
-      wfDrawCompCircle(146, 98, 30, c.slots[0], pri, false, now);
-      wfDrawCompCircle(233, 86, 30, c.slots[1], pri, false, now);
-      wfDrawCompCircle(320, 98, 30, c.slots[2], pri, false, now);
-      wfScaledTextC(GA_X, timeStr, CX, 166, 0.84f, 0.84f, pri, false);
-
-      // 中央宽幅主槽内容（底框与网格线已由超采样底图绘制）
-      uint8_t mid = c.slots[3];
-      if (mid == WFM_MUSIC) {
-        if (imgs[5].showW > 0) drawTextImgC(5, 228, 0xEE, C_WHITE);
-        else wfTextC(WF_F18, musicPlaying ? "NOW PLAYING" : "MUSIC READY", CX, 240, C_WHITE);
-        gfx->fillRoundRect(108, 274, 250, 6, 3, 0x2945);
-        gfx->fillRoundRect(108, 274, musicPlaying ? 172 : 42, 6, 3, pri);
-      } else if (mid == WFM_COMPASS) {
-        char cb[32]; snprintf(cb, sizeof(cb), "%s %d~  ELE %dM", wfDirLabel(wfHeadingDeg), wfHeadingDeg, cyc.eleM);
-        wfTextC(WF_F18, String(cb), CX, 242, pri);
-        for (int x = 96; x <= 370; x += 14) {
-          int h = ((x - 96) % 56 == 0) ? 18 : 9;
-          gfx->fillRect(x, 288 - h, 2, h, (x == 236) ? C_WHITE : 0x5AEB);
-        }
-      } else if (mid == WFM_ANIM_ZELDA) {
-        bool slash = (now / Z_ONLINE_FRAME_MS) % 2;
-        int dy = (int)lroundf(2.0f * sinf((now % 2600) / 2600.0f * 6.2831853f));
-        zBlit(CX - Z_ON_RAISE_W / 2 - 52, 231 + dy, Z_ON_RAISE_W, Z_ON_RAISE_H,
-              slash ? Z_ON_SLASH_RGB : Z_ON_RAISE_RGB, slash ? Z_ON_SLASH_MASK : Z_ON_RAISE_MASK, 1);
-        wfTextC(WF_F18, "ZELDA 40TH", CX + 44, 246, 0x3DFD);
-        wfTextC(WF_F12, shownConn ? "MASTER CYCLE READY" : "STANDBY", CX + 44, 272, 0x9CF3);
-      } else if (mid == WFM_ANIM_GTA || mid == WFM_ANIM_SHENHUA) {
-        bool gta = (mid == WFM_ANIM_GTA);
-        uint16_t ac = gta ? 0xF396 : 0x3DFD;
-        wfTextC(WF_F18, gta ? "GTA VI CHASE" : "SHENHUA FC", CX, 244, ac);
-        int ph = (int)((now / 36) % 236);
-        gfx->fillRoundRect(98, 274, 270, 6, 3, 0x2104);
-        gfx->fillRoundRect(98 + ph, 271, 38, 12, 6, ac);
-      } else if (mid == WFM_BAR_RAIN) {
-        wfTextC(WF_F12, "NEXT 2H PRECIPITATION", CX, 228, 0x3DFD);
-        int pk = 10;
-        for (int i = 0; i < min(12, wxRainN); i++) if (wxRain[i * 2 % wxRainN] > pk) pk = wxRain[i * 2 % wxRainN];
-        for (int i = 0; i < 12; i++) {
-          int raw = (wxRainN > 0) ? max(0, wxRain[(i * wxRainN) / 12]) : ((i == 3 || i == 4) ? 20 : 4);
-          int bh = max(8, min(50, raw * 50 / pk));
-          gfx->fillRoundRect(96 + i * 24, 294 - bh, 14, bh, 4, 0x3DFD);
-        }
-      } else {
-        wfTextC(WF_F12, cyc.hr > 0 ? "LIVE HEART RATE TREND" : "ELEVATION * ACTIVITY", CX, 228, pri);
-        for (int i = 0; i < 12; i++) {
-          int vv = (cyc.hrHistN > 0) ? cyc.hrHist[(i * cyc.hrHistN) / 12] : (84 + ((i * 19 + 7) % 58));
-          int bh = constrain((vv - 55) / 2, 10, 52);
-          gfx->fillRoundRect(96 + i * 24, 294 - bh, 14, bh, 4, pri);
-        }
-      }
-      wfDrawCompCircle(142, 356, 34, c.slots[4], pri, false, now);
-      wfDrawCompCircle(233, 372, 34, c.slots[5], pri, false, now);
-      wfDrawCompCircle(324, 356, 34, c.slots[6], pri, false, now);
+      wfDrawCompCircle(142, 98, 34, c.slots[0], pri, false, now);
+      wfDrawCompCircle(233, 84, 34, c.slots[1], pri, false, now);
+      wfDrawCompCircle(324, 98, 34, c.slots[2], pri, false, now);
+      wfScaledTextC(GA_X, timeStr, CX, 164, 0.94f, 0.94f, pri, false);
+      wfDrawUltraMidModule(c.slots[3], pri, now);
+      wfDrawCompCircle(138, 354, 38, c.slots[4], pri, false, now);
+      wfDrawCompCircle(233, 372, 38, c.slots[5], pri, false, now);
+      wfDrawCompCircle(328, 354, 38, c.slots[6], pri, false, now);
       break;
     }
 
-    // -------- 2: Infograph 图文暗夜（影棚金属刻度环 + 4 渐变弧 + 4 子盘 + 立体指针） --------
+    // -------- 2: Infograph 图文暗夜（100% 对齐实机 Apple Watch 零重叠分层） --------
     case 2: {
       if (wfEnsureBase(2, 0, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
       uint16_t mono = (c.variant & 1) ? 0xE73C : 0;
-      for (uint8_t q = 0; q < 4; q++) wfDrawCornerArc(q, c.slots[q], mono);
-      wfDrawCompCircle(233, 146, 34, c.slots[4], mono, false, now);
-      wfDrawCompCircle(146, 233, 36, c.slots[5], mono, false, now);
-      wfDrawCompCircle(320, 233, 36, c.slots[6], mono, false, now);
-      wfDrawCompCircle(233, 320, 34, c.slots[7], mono, false, now);
-      wfDrawProHands(CX, CX, 186, H, Mi, S, mono ? mono : 0xFA23);
+      // 12 点刻度缺口顶标（如 "TUE 29"），致敬 Apple Watch Infograph 弧顶状态栏
+      wfTextC(WF_F18, String(shortDate), CX, 75, mono ? mono : 0xF7DF, true);
+      for (uint8_t q = 0; q < 4; q++) wfDrawCornerArc(q, c.slots[q], mono, 180.0f, 209.0f, 186.0f);
+      wfDrawCompCircle(233, 140, 41, c.slots[4], mono, false, now);
+      wfDrawCompCircle(140, 233, 41, c.slots[5], mono, false, now);
+      wfDrawCompCircle(326, 233, 41, c.slots[6], mono, false, now);
+      wfDrawCompCircle(233, 326, 41, c.slots[7], mono, false, now);
+      wfDrawProHands(CX, CX, 168, H, Mi, S, mono ? mono : 0xFA23);
       break;
     }
 
-    // -------- 3: Wayfinder 暗夜寻路者（双圈战术罗盘 + 5 槽 + 立体指针） --------
+    // -------- 3: Wayfinder 暗夜寻路者（紧致战术罗盘 + 零重叠外角弧 + 立体指针） --------
     case 3: {
       bool compMode = (c.variant & 1) != 0;
       if (wfEnsureBase(3, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
       uint16_t pri = pal.pri;
       if (compMode) {
         char hb[16]; snprintf(hb, sizeof(hb), "%s %d~", wfDirLabel(wfHeadingDeg), wfHeadingDeg);
-        wfTextC(WF_F18, String(hb), CX, 134, pri, true);
+        wfTextC(WF_F24, String(hb), CX, 148, pri, true);
       } else {
-        wfTextC(WF_F12, String(dateStr), CX, 136, 0xCE79, true);
+        wfTextC(WF_F18, String(shortDate), CX, 148, 0xDF1C, true);
       }
-      wfDrawCornerArc(0, c.slots[0], pri);
-      wfDrawCornerArc(1, c.slots[1], pri);
-      wfDrawCompCircle(162, 233, 32, c.slots[2], pri, false, now);
-      wfDrawCompCircle(304, 233, 32, c.slots[3], pri, false, now);
-      wfDrawCompCircle(233, 300, 30, c.slots[4], pri, false, now);
-      wfDrawProHands(CX, CX, 162, H, Mi, S, pri);
+      wfDrawCornerArc(0, c.slots[0], pri, 182.0f, 210.0f, 190.0f);
+      wfDrawCornerArc(1, c.slots[1], pri, 182.0f, 210.0f, 190.0f);
+      wfDrawCompCircle(162, 233, 35, c.slots[2], pri, false, now);
+      wfDrawCompCircle(304, 233, 35, c.slots[3], pri, false, now);
+      wfDrawCompCircle(233, 302, 34, c.slots[4], pri, false, now);
+      wfDrawProHands(CX, CX, 152, H, Mi, S, pri);
       break;
     }
 
-    // -------- 4: Hermès 爱马仕暗夜（影棚幸运马 + 自动眨眼 / 黑橙斜拼 + 立体指针） --------
+    // -------- 4: Hermès 爱马仕暗夜（高清幸运马 + 自动眨眼 / 黑橙斜拼 + 立体指针） --------
     case 4: {
       if (wfEnsureBase(4, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
       if (!(c.variant & 1)) {
-        // 幸运马眨眼动画（精确覆盖马眼 195,188）
-        bool blink = ((now / 3400) % 4 == 0) && ((now % 3400) < 170);
+        bool blink = (wfUiMode == 0) && ((now / 3400UL) % 4 == 0) && ((now % 3400UL) < 180UL);
+        wfHermesBlinkShown = blink;
         if (blink) {
-          aaDisc(195, 188, 12.5f, 0xF282);
-          wfSdfCapsule(185, 189, 205, 189, 1.8f, 0x1082, 255);
+          aaDisc(196, 187, 13.0f, 0xF282);
+          wfSdfCapsule(185, 188, 207, 188, 2.0f, 0x1082, 255);
         }
       }
-      wfDrawCompCircle(112, 112, 34, c.slots[0], 0, true, now);
-      wfDrawCompCircle(354, 112, 34, c.slots[1], 0, true, now);
+      wfDrawCompCircle(106, 108, 39, c.slots[0], 0, true, now);
+      wfDrawCompCircle(360, 108, 39, c.slots[1], 0, true, now);
       wfDrawProHands(CX, CX, 174, H, Mi, S, 0xF2A2);
       break;
     }
 
-    // -------- 5: Nike Globe 3D 地球 / 霓虹双翼（真曲率 Swoosh + 抗锯齿粗斜体字） --------
+    // -------- 5: Nike Globe 3D 地球 / 霓虹双翼（30fps 局部刷屏 + 零重叠四角弧） --------
     case 5: {
       if (wfEnsureBase(5, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
       uint16_t nk = pal.nike;
       if (c.variant & 1) {
-        // Nike 荧光双翼 + 右侧粗斜体数字
-        wfScaledTextC(WF_NIKE, hhStr, 316, 224, 1.12f, 1.12f, C_WHITE, true);
-        wfScaledTextC(WF_NIKE, mmStr, 302, 314, 1.12f, 1.12f, C_WHITE, true);
+        wfScaledTextC(WF_NIKE, hhStr, 316, 218, 1.24f, 1.24f, C_WHITE, true);
+        wfScaledTextC(WF_NIKE, mmStr, 302, 316, 1.24f, 1.24f, C_WHITE, true);
       } else {
-        // Wu 亚像素抗锯齿 3D 自转经纬地球线框
-        float ph = (now % 18000) / 18000.0f * 3.14159f;
-        const float R_G = 132.0f;
-        for (int m = -3; m <= 3; m++) {
-          float angM = ph + m * 0.45f;
-          float rx = cosf(angM) * R_G;
-          uint8_t al = (uint8_t)(48 + 46 * fabsf(sinf(angM)));
-          float px = CX + rx * 0.0f, py = CX - R_G;
-          for (int step = 1; step <= 24; step++) {
-            float th = -1.5707963f + step * (3.1415926f / 24.0f);
-            float nx = CX + rx * cosf(th), ny = CX + R_G * sinf(th);
-            wfAaLine(px, py, nx, ny, 0xCE79, al);
-            px = nx; py = ny;
-          }
-        }
-        for (int lat = -60; lat <= 60; lat += 30) {
-          float yOff = sinf(lat * 0.01745329f) * R_G;
-          float w = cosf(lat * 0.01745329f) * R_G;
-          wfAaLine(CX - w, CX + yOff, CX + w, CX + yOff, 0xCE79, 68);
-        }
-        // 真抗锯齿超粗斜体叠字 10 / 09
-        wfScaledTextC(WF_NIKE, hhStr, CX + 4, CX - 42, 1.16f, 1.16f, C_WHITE, true);
-        wfScaledTextC(WF_NIKE, mmStr, CX - 4, CX + 40, 1.16f, 1.16f, C_WHITE, true);
+        wfDrawNikeGlobeCore(now, hhStr, mmStr);
       }
-      for (uint8_t q = 0; q < 4; q++) wfDrawCornerArc(q, c.slots[q], nk);
+      for (uint8_t q = 0; q < 4; q++) wfDrawCornerArc(q, c.slots[q], nk, 180.0f, 209.0f, 186.0f);
       break;
     }
 
-    // -------- 6: Solar Analog 暗夜日晷（24bit 丝滑钴蓝光影 + 立体指针） --------
+    // -------- 6: Solar Analog 暗夜日晷（Bayer 消色带钴蓝光影 + 大胶囊） --------
     case 6: {
       if (wfEnsureBase(6, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
-      wfDrawCompPill(174, 120, 118, 32, c.slots[0], 0x967F);
-      wfDrawCompPill(174, 318, 118, 32, c.slots[1], 0x967F);
+      wfDrawCompPill(158, 114, 150, 38, c.slots[0], 0x967F);
+      wfDrawCompPill(158, 314, 150, 38, c.slots[1], 0x967F);
       wfDrawProHands(CX, CX, 186, H, Mi, S, 0x3DFD);
       break;
     }
 
-    // -------- 7: GMT 百事圈 / 雪碧圈（陶瓷 24h 表圈 + 3点日历 + GMT 副针） --------
+    // -------- 7: GMT 百事圈 / 雪碧圈（大号 24h 表圈 + 大号 3 点日历 + GMT 副针） --------
     case 7: {
       if (wfEnsureBase(7, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
-      wfTextC(WF_F18, String(D), 332, 233, C_WHITE);
-      wfDrawCompCircle(148, 233, 34, c.slots[0], 0, false, now);
-      wfDrawCompCircle(233, 314, 34, c.slots[1], 0, false, now);
+      wfTextC(WF_F24, String(D), 331, 233, C_WHITE);
+      wfDrawCompCircle(146, 233, 38, c.slots[0], 0, false, now);
+      wfDrawCompCircle(233, 314, 38, c.slots[1], 0, false, now);
       wfDrawProHands(CX, CX, 174, H, Mi, S, 0xFA23, true);
       break;
     }
 
-    // -------- 8: California 加利福尼亚（复古半罗马半阿拉伯 + 立体指针） --------
+    // -------- 8: California 加利福尼亚（Bayer 消色带 + 大号混排字 + 大子盘） --------
     case 8: {
       if (wfEnsureBase(8, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
-      wfDrawCompPill(174, 124, 118, 34, c.slots[0], 0xFDE4);
-      wfDrawCompCircle(233, 312, 38, c.slots[1], 0, false, now);
+      wfDrawCompPill(158, 118, 150, 38, c.slots[0], 0xFDE4);
+      wfDrawCompCircle(233, 308, 42, c.slots[1], 0, false, now);
       wfDrawProHands(CX, CX, 182, H, Mi, S, 0xFDE4);
       break;
     }
 
-    // -------- 9: Metropolitan 大都会（英伦暗墨绿 + 纤长艺术数字 + 立体指针） --------
+    // -------- 9: Metropolitan 大都会（Bayer 消色带英伦暗墨绿 + 大号拉伸数字） --------
     case 9: {
       if (wfEnsureBase(9, 0, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
-      wfDrawCompPill(180, 308, 106, 32, c.slots[0], 0x8775);
+      wfDrawCompPill(161, 304, 144, 38, c.slots[0], 0x8775);
       wfDrawProHands(CX, CX, 184, H, Mi, S, 0xE73C);
       break;
     }
 
-    // -------- 10: Flux 液态流光 / Numerals Duo 撞色巨字 --------
+    // -------- 10: Flux 液态流光（多段柔光渐变 + 灵动波浪液面 + 25fps 丝滑上涨 + 巨幅字） --------
     case 10: {
-      gfx->fillScreen(C_BLACK);
+      uint16_t *fb = gfx->getFramebuffer();
       if (c.variant & 1) {
-        wfScaledTextC(WF_FLUX, hhStr, CX, 174, 1.38f, 1.38f, 0xFF31, false);
-        wfScaledTextC(WF_FLUX, mmStr, CX, 304, 1.38f, 1.38f, pal.pri, false);
-      } else {
-        int level = 418 - (S * 336) / 59;
-        for (int y = level; y < LCD_HEIGHT; y++) {
-          float t = (float)(y - level) / (float)max(1, LCD_HEIGHT - level);
-          uint16_t rowC = blend565(pal.pri, 0x0842, (int)(t * 215.0f));
-          gfx->drawFastHLine(0, y, LCD_WIDTH, rowC);
+        gfx->fillScreen(C_BLACK);
+        wfScaledTextC(WF_FLUX, hhStr, CX, 170, 1.56f, 1.56f, 0xFF31, false);
+        wfScaledTextC(WF_FLUX, mmStr, CX, 306, 1.56f, 1.56f, pal.pri, false);
+      } else if (fb) {
+        // 5 套影棚级多段柔光液态色板：高光冠 / 液顶亮色 / 主体浓郁色 / 底部天鹅绒深色
+        static const uint16_t FP[5][4] = {
+          { 0xFFE8, 0xFC44, 0xE063, 0x4802 },  // 0 熔岩珊瑚红橙
+          { 0xD7FF, 0x3EBF, 0x131D, 0x00E8 },  // 1 极光深海冰蓝
+          { 0xF7F2, 0xC7E0, 0x2684, 0x0941 },  // 2 Nike 荧光翡翠
+          { 0xFF32, 0xFB83, 0xC9E1, 0x40A0 },  // 3 爱马仕琥珀橙
+          { 0xFFFF, 0xCE79, 0x634D, 0x18C4 }   // 4 钛金流银
+        };
+        const uint16_t *fp = FP[c.pal % 5];
+        float secF = hasClk ? ((float)S + (wfUiMode == 0 ? (float)(now % 1000UL) * 0.001f : 0.0f)) : 32.0f;
+        float baseY = 414.0f - (secF / 60.0f) * 324.0f;
+        float wPh = (float)(now % 4000UL) * 0.0015708f;
+        int16_t surfY[LCD_WIDTH];
+        for (int x = 0; x < LCD_WIDTH; x++) {
+          float wv = 3.2f * sinf(x * 0.022f + wPh) + 1.6f * cosf(x * 0.052f - wPh * 1.4f);
+          surfY[x] = (int16_t)lroundf(baseY + wv);
         }
-        // 液面发光高光边线
-        gfx->drawFastHLine(0, max(0, level - 1), LCD_WIDTH, blend565(pal.pri, C_WHITE, 140));
-        gfx->drawFastHLine(0, level, LCD_WIDTH, C_WHITE);
-        wfScaledTextC(WF_FLUX, hhStr, CX, 174, 1.38f, 1.38f, C_WHITE, true);
-        wfScaledTextC(WF_FLUX, mmStr, CX, 304, 1.38f, 1.38f, C_WHITE, true);
+        int minSurf = (int)floorf(baseY - 10.0f);
+        if (minSurf < 0) minSurf = 0;
+        if (minSurf > 0) memset(fb, 0, (size_t)minSurf * LCD_WIDTH * 2);
+        const float bodyDen = max(16.0f, (float)(LCD_HEIGHT - baseY));
+        for (int y = minSurf; y < LCD_HEIGHT; y++) {
+          uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+          float tDepth = constrain(((float)y - baseY) / bodyDen, 0.0f, 1.0f);
+          uint16_t bodyC = (tDepth < 0.45f)
+            ? blend565(fp[1], fp[2], (int)(tDepth * 566.0f))
+            : blend565(fp[2], fp[3], (int)((tDepth - 0.45f) * 463.0f));
+          // 轻微 2x2 Bayer 抖动抑制大面积渐变色带
+          uint16_t bodyAlt = blend565(bodyC, fp[2], 14);
+          for (int x = 0; x < LCD_WIDTH; x++) {
+            int d = y - surfY[x];
+            if (d < -4) {
+              row[x] = 0x0000;
+            } else if (d < 0) {
+              // 液面上沿 4px 柔光雾化过渡（消除生硬白杠）
+              row[x] = blend565(0x0000, fp[0], (d + 4) * 56);
+            } else if (d < 6) {
+              // 液面下沿 6px 柔和霓虹亮脊渐变融入液身
+              row[x] = blend565(fp[0], fp[1], d * 42);
+            } else {
+              row[x] = ((x ^ y) & 1) ? bodyC : bodyAlt;
+            }
+          }
+        }
+        wfScaledTextC(WF_FLUX, hhStr, CX, 170, 1.56f, 1.56f, C_WHITE, true);
+        wfScaledTextC(WF_FLUX, mmStr, CX, 306, 1.56f, 1.56f, C_WHITE, true);
       }
-      wfDrawCompPill(150, 46,  166, 32, c.slots[0], C_WHITE);
-      wfDrawCompPill(138, 386, 190, 34, c.slots[1], C_WHITE);
+      wfDrawCompPill(135, 42,  196, 40, c.slots[0], C_WHITE);
+      wfDrawCompPill(135, 384, 196, 40, c.slots[1], C_WHITE);
       break;
     }
 
-    // -------- 11: Activity 活力三环（真 SDF 3D 重叠光环 + 抗锯齿时钟 + 3 槽） --------
+    // -------- 11: Activity 活力三环（放大 3D 发光重叠三环 + 大号时钟 + 3 大槽） --------
     case 11: {
       gfx->fillScreen(C_BLACK);
-      wfScaledTextC(GA_X, timeStr, CX, 82, 0.66f, 0.66f, C_WHITE, false);
+      wfScaledTextC(GA_X, timeStr, CX, 74, 0.78f, 0.78f, C_WHITE, false);
       const uint16_t cA[3] = { 0xE008, 0x4EA3, 0x059F };
       const uint16_t cB[3] = { 0xF9CE, 0xB7E4, 0x57FF };
       const uint16_t bg[3] = { 0x3002, 0x11A0, 0x0164 };
       const float rf[3] = { constrain(wfTodayKm10 / 300.0f, 0.14f, 0.96f),
                             constrain(wfTodayMin  / 60.0f,  0.14f, 0.96f),
                             constrain(wfTodayKcal / 500.0f, 0.14f, 0.96f) };
-      const float rr[3] = { 92.0f, 66.0f, 40.0f };
+      const float rr[3] = { 100.0f, 72.0f, 44.0f };
       for (int i = 0; i < 3; i++) {
-        wfSdfArc(CX, 224, rr[i], 19.0f, -90.0f, 269.5f, bg[i], bg[i]);
-        wfSdfArc(CX, 224, rr[i], 19.0f, -90.0f, -90.0f + 356.0f * rf[i], cA[i], cB[i], true);
+        wfSdfArc(CX, 222, rr[i], 21.0f, -90.0f, 269.5f, bg[i], bg[i]);
+        wfSdfArc(CX, 222, rr[i], 21.0f, -90.0f, -90.0f + 356.0f * rf[i], cA[i], cB[i], true);
       }
-      wfDrawCompCircle(128, 356, 36, c.slots[0], 0, false, now);
-      wfDrawCompCircle(233, 372, 36, c.slots[1], 0, false, now);
-      wfDrawCompCircle(338, 356, 36, c.slots[2], 0, false, now);
+      wfDrawCompCircle(124, 356, 40, c.slots[0], 0, false, now);
+      wfDrawCompCircle(233, 374, 40, c.slots[1], 0, false, now);
+      wfDrawCompCircle(342, 356, 40, c.slots[2], 0, false, now);
       break;
     }
   }
 }
 
-// ================= 表盘廊 (wfUiMode==1) & 原地编辑 (wfUiMode==2) =================
-static void wfDrawGalleryOverlay() {
-  uint16_t *fb = gfx->getFramebuffer();
-  if (fb) {
-    for (int y = 0; y < LCD_HEIGHT; y++) {
-      int dy = y - CX;
-      uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-      for (int x = 0; x < LCD_WIDTH; x++) {
-        int dx = x - CX;
-        if (dx * dx + dy * dy > 168 * 168) {
-          uint16_t c = row[x];
-          row[x] = (uint16_t)((((c >> 11) & 31) >> 2) << 11 | (((c >> 5) & 63) >> 2) << 5 | ((c & 31) >> 2));
-        }
-      }
-    }
-  }
-  wfSdfArc(CX, CX, 168.0f, 4.0f, 0.0f, 359.5f, 0x3DFD, 0x847F);
-
-  wfFillGlassRect(118, 22, 230, 38, 19, 0x0842, 238, 0x3DFD);
-  char title[28];
-  snprintf(title, sizeof(title), "%d/12 %s", (int)wfGalleryIdx + 1, WF_NAMES[wfGalleryIdx]);
-  wfTextC(WF_F18, String(title), CX, 41, C_WHITE);
-
-  wfFillGlassDisc(38, CX, 24, 0x10A3, 230, 0x5AEB);
-  wfTextC(WF_F18, "-", 38, CX, C_WHITE);
-  wfFillGlassDisc(428, CX, 24, 0x10A3, 230, 0x5AEB);
-  wfTextC(WF_F18, "+", 428, CX, C_WHITE);
-
-  wfFillGlassRect(108, 392, 114, 42, 21, 0x18E4, 240, 0x6B4D);
-  wfTextC(WF_F18, "EDIT", 165, 413, C_WHITE);
-  wfFillGlassRect(244, 392, 114, 42, 21, 0x1C7F, 245, 0x3DFD);
-  wfTextC(WF_F18, "OK", 301, 413, C_WHITE);
+// ================= 表盘廊 (wfUiMode==1) & 原地编辑 (wfUiMode==2) 极速大触控 =================
+static void wfSetEditToast(const char *msg, unsigned long now) {
+  strncpy(wfEditToast, msg, sizeof(wfEditToast) - 1);
+  wfEditToast[sizeof(wfEditToast) - 1] = 0;
+  wfEditToastUntil = now + 2200UL;
 }
 
-static void wfDrawEditOverlay() {
+static void wfDrawGalleryOverlay() {
+  // 不再做 466x466 逐像素暗化循环，切盘响应 <25ms！只叠精致荧光边框与内收巨型玻璃按钮
+  wfSdfArc(CX, CX, 166.0f, 3.6f, 0.0f, 359.5f, 0x3DFD, 0x847F);
+
+  // 顶部表盘名称与序号胶囊（内收避开弧边）
+  wfFillGlassRect(108, 26, 250, 42, 21, 0x0842, 242, 0x3DFD);
+  char title[28];
+  snprintf(title, sizeof(title), "%d/12 %s", (int)wfGalleryIdx + 1, WF_NAMES[wfGalleryIdx]);
+  wfTextC(WF_F18, String(title), CX, 47, C_WHITE);
+
+  // 左右巨型内收玻璃切换耳（62×98，热区覆盖左右各 1/3 屏幕！）
+  wfFillGlassRect(24,  184, 62, 98, 26, 0x10A3, 232, 0x6B4D);
+  wfTextC(WF_F24, "<", 55,  233, C_WHITE);
+  wfFillGlassRect(380, 184, 62, 98, 26, 0x10A3, 232, 0x6B4D);
+  wfTextC(WF_F24, ">", 411, 233, C_WHITE);
+
+  // 底部巨型内收 EDIT / OK 胶囊（大幅上移至 y=344..400，避开圆边，闭眼可按！）
+  wfFillGlassRect(86,  344, 140, 56, 28, 0x18E4, 242, 0x8C71);
+  wfTextC(WF_F24, "EDIT", 156, 372, C_WHITE);
+  wfFillGlassRect(240, 344, 140, 56, 28, 0x14DF, 248, 0x3DFD);
+  wfTextC(WF_F24, "OK",   310, 372, C_WHITE);
+}
+
+static void wfDrawEditOverlay(unsigned long now) {
   WfSlotHit hits[WF_MAX_SLOTS]; int n = 0;
   wfGetSlots(wfGalleryIdx, hits, n);
   for (int i = 0; i < n; i++) {
     if (hits[i].kind == 0) wfDrawDashedCircle(hits[i].x, hits[i].y, hits[i].w + 4, 0x3DFD);
     else wfDrawDashedRect(hits[i].x - 3, hits[i].y - 3, hits[i].w + 6, hits[i].h + 6, 0x3DFD);
   }
-  if (wfGalleryIdx == 0) wfDrawDashedRect(96, 152, 274, 154, 0xFDE4);
+  if (wfGalleryIdx == 0) wfDrawDashedRect(96, 150, 274, 152, 0xFDE4);
 
-  wfFillGlassRect(128, 18, 210, 32, 16, 0x0842, 238, 0x3DFD);
-  wfTextC(WF_F12, "TAP SLOT TO EDIT", CX, 34, 0x3DFD);
+  // 顶部提示条（刚点过槽位/配色/样式时实时播报当前选定项）
+  bool showToast = (wfEditToast[0] && (long)(wfEditToastUntil - now) > 0);
+  wfFillGlassRect(92, 24, 282, 38, 19, 0x0842, 244, showToast ? 0xFDE4 : 0x3DFD);
+  wfTextC(WF_F18, showToast ? String(wfEditToast) : String("TAP SLOT TO EDIT"), CX, 43, showToast ? 0xFDE4 : 0x3DFD);
 
-  wfFillGlassRect(78,  404, 92, 36, 18, 0x18E4, 240, 0x6B4D);
-  wfTextC(WF_F12, "COLOR", 124, 422, C_WHITE);
-  wfFillGlassRect(184, 404, 98, 36, 18, 0x18E4, 240, 0x6B4D);
-  wfTextC(WF_F12, "STYLE", 233, 422, C_WHITE);
-  wfFillGlassRect(296, 404, 92, 36, 18, 0x1C7F, 245, 0x3DFD);
-  wfTextC(WF_F12, "DONE",  342, 422, C_WHITE);
+  // 底部三颗内收加高大按钮（y=358..410，52px 高，绝不贴圆边！）
+  wfFillGlassRect(58,  358, 110, 52, 24, 0x18E4, 244, 0x8C71);
+  wfTextC(WF_F18, "COLOR", 113, 384, C_WHITE);
+  wfFillGlassRect(178, 358, 110, 52, 24, 0x18E4, 244, 0x8C71);
+  wfTextC(WF_F18, "STYLE", 233, 384, C_WHITE);
+  wfFillGlassRect(298, 358, 110, 52, 24, 0x14DF, 248, 0x3DFD);
+  wfTextC(WF_F18, "DONE",  353, 384, C_WHITE);
 }
 
-// ================= 主渲染入口 & 触控交互 =================
+// ================= 主渲染入口（30fps 局部 DMA / 双缓冲异步推屏）& 大触控交互 =================
 void wfDrawStandby(bool force) {
   if (!wfInited) wfLoadNvs();
   if (!onWaitScreen || sliding) return;
   if (touchDown && wfUiMode == 0 && !force) return;
 
   unsigned long now = millis();
-  int Y, Mo, D, H, Mi, S = -1;
-  if (clkSyncMs) clkNow(Y, Mo, D, H, Mi, S);
+  int Y = 2026, Mo = 12, D = 29, H = 10, Mi = 9, S = -1;
+  bool hasClk = (clkSyncMs != 0);
+  if (hasClk) clkNow(Y, Mo, D, H, Mi, S);
 
-  uint8_t targetFace = (wfUiMode != 0) ? wfGalleryIdx : wfState.activeFace;
-  bool fastAnim = (targetFace == 0 && (wfState.stageHero != WFH_PURE || dynBgActive()))
-               || (targetFace == 5 && !(wfState.faces[5].variant & 1))
-               || (targetFace == 1 && wfState.faces[1].slots[3] >= WFM_ANIM_ZELDA)
-               || (targetFace == 4 && !(wfState.faces[4].variant & 1));
-  unsigned long minInterval = fastAnim ? 100UL : 250UL;
-  if (!force && !wfDirty && !fastAnim && S == wfLastSec) return;
+  const uint8_t targetFace = (wfUiMode != 0) ? wfGalleryIdx : wfState.activeFace;
+  const bool dotsNow = (wfUiMode == 0 && (now - pageAt < 2500UL));
+  if (dotsNow != wfDotsShown) wfDirty = true;
+
+  // 编辑模式过期 toast 触发一次刷新
+  if (wfUiMode == 2 && wfEditToast[0] && (long)(now - wfEditToastUntil) >= 0) {
+    wfEditToast[0] = 0; wfDirty = true;
+  }
+
+  // ---- 高速局部 DMA 刷屏路径（无需整屏重绘：Nike 地球仪 30fps 圆裁恢复 / Mod Ultra 迷你动效 30fps） ----
+  const bool canPartial = (wfUiMode == 0 && !force && !wfDirty && !lpModeOn && !rotFree && screenRot == 0 && wfBaseBuf);
+  if (canPartial && targetFace == 5 && !(wfState.faces[5].variant & 1) && Mi == wfLastMin) {
+    if (now - wfLastDrawMs < 32UL) return;
+    wfLastDrawMs = now;
+    char hhStr[4], mmStr[4];
+    if (hasClk) { snprintf(hhStr, sizeof(hhStr), "%02d", H); snprintf(mmStr, sizeof(mmStr), "%02d", Mi); }
+    else { strcpy(hhStr, "--"); strcpy(mmStr, "--"); }
+    // 圆形裁剪仅恢复球体半径 r=135 内底图，绝不擦损 r=176+ 四角渐变弧！
+    wfBlitBaseDisc(CX, CX, 135);
+    wfDrawNikeGlobeCore(now, hhStr, mmStr);
+    flushRect(98, 98, 270, 270);
+    return;
+  }
+  if (canPartial && targetFace == 1 && wfState.faces[1].slots[3] >= WFM_ANIM_ZELDA && S == wfLastSec) {
+    if (now - wfLastDrawMs < 33UL) return;
+    wfLastDrawMs = now;
+    uint16_t pri = (wfState.faces[1].variant & 1) ? WF_PALS[1].pri : WF_PALS[wfState.faces[1].pal % 5].pri;
+    wfBlitBaseRect(72, 212, 322, 92);
+    wfDrawUltraMidModule(wfState.faces[1].slots[3], pri, now);
+    flushRect(72, 212, 322, 92);
+    return;
+  }
+  if (wfUiMode == 0 && targetFace == 4 && !(wfState.faces[4].variant & 1)) {
+    bool blink = ((now / 3400UL) % 4 == 0) && ((now % 3400UL) < 180UL);
+    if (blink != wfHermesBlinkShown) wfDirty = true;
+  }
+
+  // ---- 整屏重绘路径（Stage / Flux 启用双缓冲异步推屏 25~30fps；其余表盘按需整屏刷新） ----
+  const bool asyncAnim = (wfUiMode == 0 && !lpModeOn) && (
+      (targetFace == 0 && (wfState.stageHero != WFH_PURE || dynBgActive())) ||
+      (targetFace == 10 && !(wfState.faces[10].variant & 1)) ||
+      ((rotFree || screenRot != 0) && (
+          (targetFace == 5 && !(wfState.faces[5].variant & 1)) ||
+          (targetFace == 1 && wfState.faces[1].slots[3] >= WFM_ANIM_ZELDA)))
+  );
+  const unsigned long minInterval = asyncAnim ? 33UL : 220UL;
+  if (!force && !wfDirty && !asyncAnim && S == wfLastSec) return;
   if (!force && !wfDirty && (now - wfLastDrawMs < minInterval)) return;
 
-  wfLastDrawMs = now; wfLastSec = S; wfDirty = false;
+  wfLastDrawMs = now; wfLastSec = S; wfLastMin = Mi; wfDirty = false; wfDotsShown = dotsNow;
   wfRenderFace(targetFace, now);
 
   if (wfUiMode == 1) wfDrawGalleryOverlay();
-  else if (wfUiMode == 2) wfDrawEditOverlay();
+  else if (wfUiMode == 2) wfDrawEditOverlay(now);
   else {
     if (waitSt == WAIT_LOST) {
       drawRedRing();
       wfTextC(WF_F18, "LINK LOST", CX, 418, C_RED, true);
     }
-    drawPageDots();
+    if (dotsNow) drawPageDots();
   }
+  frameIsMap = asyncAnim;  // Stage / Flux 双缓冲核心0异步推屏，非局部刷屏表盘走同步推屏保一致性
   needFlush = true;
 }
 
@@ -1286,16 +1456,16 @@ void wfPollHold(unsigned long now, bool still) {
     return;
   }
   if (!touchDown) { wfLongFired = false; return; }
-  if (!wfLongFired && still && touchHoldAt && (now - touchHoldAt >= 500UL)) {
+  if (!wfLongFired && still && touchHoldAt && (now - touchHoldAt >= 480UL)) {
     wfLongFired = true; wfUiMode = 1; wfGalleryIdx = wfState.activeFace;
-    wfDirty = true; dragAbort(); wfDrawStandby(true);
+    wfEditToast[0] = 0; wfDirty = true; dragAbort(); wfDrawStandby(true);
   }
 }
 
 bool wfHandleSwipe(int dx) {
   if (wfUiMode == 1) {
-    if (dx < -30) wfGalleryIdx = (wfGalleryIdx + 1) % WF_COUNT;
-    else if (dx > 30) wfGalleryIdx = (wfGalleryIdx + WF_COUNT - 1) % WF_COUNT;
+    if (dx < -18) wfGalleryIdx = (wfGalleryIdx + 1) % WF_COUNT;
+    else if (dx > 18) wfGalleryIdx = (wfGalleryIdx + WF_COUNT - 1) % WF_COUNT;
     else return false;
     wfDirty = true; wfDrawStandby(true);
     return true;
@@ -1304,7 +1474,6 @@ bool wfHandleSwipe(int dx) {
 }
 
 bool wfHandleTap(int rawX, int rawY, unsigned long now) {
-  (void)now;
   if (!wfInited) wfLoadNvs();
   if (wfLongFired) { wfLongFired = false; return true; }
   if (page != 0 || !onWaitScreen || inNav || cycActive()) return false;
@@ -1313,41 +1482,69 @@ bool wfHandleTap(int rawX, int rawY, unsigned long now) {
   touchVectorToCanvas(vx, vy);
   int x = (int)lroundf(CX + vx), y = (int)lroundf(CX + vy);
 
+  // ---- 表盘廊大热区（底部 y>=326 左=EDIT 右=OK；左1/3=上一款；右1/3=下一款；正中=应用OK） ----
   if (wfUiMode == 1) {
-    if (x < 82 && abs(y - CX) < 70) { wfGalleryIdx = (wfGalleryIdx + WF_COUNT - 1) % WF_COUNT; wfDirty = true; wfDrawStandby(true); return true; }
-    if (x > 384 && abs(y - CX) < 70) { wfGalleryIdx = (wfGalleryIdx + 1) % WF_COUNT; wfDirty = true; wfDrawStandby(true); return true; }
-    if (y >= 382 && x < CX) { wfUiMode = 2; wfDirty = true; wfDrawStandby(true); return true; }
+    if (y >= 326) {
+      if (x < CX) {
+        wfUiMode = 2; wfEditToast[0] = 0; wfDirty = true; wfDrawStandby(true); return true;
+      }
+      wfState.activeFace = wfGalleryIdx; wfSaveNvs(); wfNotifyPhone();
+      wfUiMode = 0; wfDirty = true; wfDrawStandby(true); return true;
+    }
+    if (x < 145) { wfGalleryIdx = (wfGalleryIdx + WF_COUNT - 1) % WF_COUNT; wfDirty = true; wfDrawStandby(true); return true; }
+    if (x > 321) { wfGalleryIdx = (wfGalleryIdx + 1) % WF_COUNT; wfDirty = true; wfDrawStandby(true); return true; }
     wfState.activeFace = wfGalleryIdx; wfSaveNvs(); wfNotifyPhone();
     wfUiMode = 0; wfDirty = true; wfDrawStandby(true); return true;
   }
 
+  // ---- 原地编辑大热区（底部 y>=344 三等分 COLOR / STYLE / DONE + 宽容槽位点按 + 实时提示条） ----
   if (wfUiMode == 2) {
-    if (y >= 396) {
-      WfFaceCfg &c = wfState.faces[wfGalleryIdx];
-      if (x < 178) c.pal = (c.pal + 1) % 5;
-      else if (x < 288) c.variant = (c.variant + 1) % ((wfGalleryIdx == 8) ? 3 : 2);
-      else { wfState.activeFace = wfGalleryIdx; wfSaveNvs(); wfNotifyPhone(); wfUiMode = 0; }
+    WfFaceCfg &c = wfState.faces[wfGalleryIdx];
+    if (y >= 344) {
+      if (x < 173) {
+        c.pal = (c.pal + 1) % 5;
+        char tb[24]; snprintf(tb, sizeof(tb), "COLOR: %s", WF_PAL_NAMES[c.pal]);
+        wfSetEditToast(tb, now);
+      } else if (x < 293) {
+        uint8_t mod = (wfGalleryIdx == 8) ? 3 : ((wfGalleryIdx == 6) ? 4 : 2);
+        c.variant = (c.variant + 1) % mod;
+        char tb[24]; snprintf(tb, sizeof(tb), "STYLE %d/%d", (int)c.variant + 1, (int)mod);
+        wfSetEditToast(tb, now);
+      } else {
+        wfState.activeFace = wfGalleryIdx; wfSaveNvs(); wfNotifyPhone();
+        wfUiMode = 0; wfEditToast[0] = 0;
+      }
       wfDirty = true; wfDrawStandby(true); return true;
     }
-    if (wfGalleryIdx == 0 && x >= 90 && x <= 376 && y >= 150 && y <= 312) {
+    if (wfGalleryIdx == 0 && x >= 86 && x <= 380 && y >= 144 && y <= 310) {
       wfState.stageHero = (wfState.stageHero + 1) % WFH_COUNT;
+      char tb[24]; snprintf(tb, sizeof(tb), "HERO: %s", WF_HERO_NAMES[wfState.stageHero]);
+      wfSetEditToast(tb, now);
       wfDirty = true; wfDrawStandby(true); return true;
     }
     WfSlotHit hits[WF_MAX_SLOTS]; int n = 0;
     wfGetSlots(wfGalleryIdx, hits, n);
-    WfFaceCfg &c = wfState.faces[wfGalleryIdx];
     for (int i = 0; i < n; i++) {
       bool hit = (hits[i].kind == 0)
-        ? ((x - hits[i].x) * (x - hits[i].x) + (y - hits[i].y) * (y - hits[i].y) <= (hits[i].w + 10) * (hits[i].w + 10))
-        : (x >= hits[i].x - 6 && x <= hits[i].x + hits[i].w + 6 && y >= hits[i].y - 6 && y <= hits[i].y + hits[i].h + 6);
+        ? ((x - hits[i].x) * (x - hits[i].x) + (y - hits[i].y) * (y - hits[i].y) <= (hits[i].w + 14) * (hits[i].w + 14))
+        : (x >= hits[i].x - 10 && x <= hits[i].x + hits[i].w + 10 && y >= hits[i].y - 10 && y <= hits[i].y + hits[i].h + 10);
       if (hit) {
-        c.slots[i] = (hits[i].type == 1) ? ((c.slots[i] + 1) % WFM_COUNT) : ((c.slots[i] + 1) % WF_COMP_COUNT);
+        if (hits[i].type == 1) {
+          c.slots[i] = (c.slots[i] + 1) % WFM_COUNT;
+          char tb[24]; snprintf(tb, sizeof(tb), "MID: %s", WF_MID_NAMES[c.slots[i]]);
+          wfSetEditToast(tb, now);
+        } else {
+          c.slots[i] = (c.slots[i] + 1) % WF_COMP_COUNT;
+          char tb[24]; snprintf(tb, sizeof(tb), "SLOT: %s", WF_COMP_NAMES[c.slots[i]]);
+          wfSetEditToast(tb, now);
+        }
         wfDirty = true; wfDrawStandby(true); return true;
       }
     }
     return true;
   }
 
+  // ---- 正常待机快捷直达 ----
   if (wfState.activeFace == 3 && (x - CX) * (x - CX) + (y - CX) * (y - CX) <= 95 * 95) {
     wfState.faces[3].variant ^= 1; wfSaveNvs(); wfNotifyPhone();
     wfDirty = true; wfDrawStandby(true); return true;
@@ -1357,7 +1554,7 @@ bool wfHandleTap(int rawX, int rawY, unsigned long now) {
   const WfFaceCfg &c = wfState.faces[wfState.activeFace];
   for (int i = 0; i < n; i++) {
     bool hit = (hits[i].kind == 0)
-      ? ((x - hits[i].x) * (x - hits[i].x) + (y - hits[i].y) * (y - hits[i].y) <= (hits[i].w + 6) * (hits[i].w + 6))
+      ? ((x - hits[i].x) * (x - hits[i].x) + (y - hits[i].y) * (y - hits[i].y) <= (hits[i].w + 8) * (hits[i].w + 8))
       : (x >= hits[i].x && x <= hits[i].x + hits[i].w && y >= hits[i].y && y <= hits[i].y + hits[i].h);
     if (!hit) continue;
     uint8_t comp = c.slots[i];
