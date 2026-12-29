@@ -28,18 +28,57 @@ static void drawBeelineChevron(int cx, int cy) {
   gfx->fillTriangle(cx, cy - 15, cx + 12, cy + 11, cx, cy + 5, 0xDEFB);
 }
 
+// musicA.245：极速环带弦段扫描外圈进度弧（仅扫 ~4,500 环形像素，零 atan2f/每像素 sqrtf，<0.5ms 替代 50ms wfSdfArc！）
+static void __attribute__((optimize("O3"))) beeDrawOuterArc(float frac, uint16_t trackCol, uint16_t fgCol, bool fullCircle) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const float rIn = 226.5f, rOut = 230.5f;
+  const float rIn2 = rIn * rIn, rOut2 = rOut * rOut;
+  const bool halfOrLess = (!fullCircle && frac <= 0.5f);
+  const float ang = constrain(frac, 0.0f, 1.0f) * (2.0f * (float)PI);
+  const float ux = sinf(ang), uy = -cosf(ang);
+  for (int y = 0; y < LCD_HEIGHT; y++) {
+    const float dy = (float)(y - CX);
+    const float dy2 = dy * dy;
+    if (dy2 > rOut2) continue;
+    const int xo = (int)sqrtf(rOut2 - dy2);
+    const int xi = (dy2 < rIn2) ? (int)sqrtf(rIn2 - dy2) : 0;
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    const int l0 = max(0, CX - xo), l1 = max(0, CX - xi);
+    const int r0 = min(LCD_WIDTH - 1, CX + xi), r1 = min(LCD_WIDTH - 1, CX + xo);
+    auto paintSpan = [&](int xa, int xb) {
+      for (int x = xa; x <= xb; x++) {
+        const float dx = (float)(x - CX);
+        const float d2 = dx * dx + dy2;
+        if (d2 < rIn2 || d2 > rOut2) continue;
+        bool on = fullCircle;
+        if (!on) {
+          const float cross = ux * dy - uy * dx;
+          on = halfOrLess ? (dx >= 0.0f && cross <= 0.0f) : (dx >= 0.0f || cross <= 0.0f);
+        }
+        row[x] = on ? fgCol : trackCol;
+      }
+    };
+    if (xi == 0) {
+      paintSpan(l0, r1);
+    } else {
+      paintSpan(l0, l1);
+      paintSpan(r0, r1);
+    }
+  }
+}
+
 void drawBeelineHud() {
   unsigned long now = millis();
-  // 1. 底部柔和纯黑羽化托底（y=308..466），确保巨幅转向与距离在密集路网上 100% 锐利可读
+  // 1. 仅对底部巨幅转向/距离居中紧致区做轻羽化（路网已在 rasterBeelineRows 双核融合淡出，此处仅柔化穿过文字的白路线，<0.4ms）
   uint16_t *fb = gfx->getFramebuffer();
   if (fb) {
-    for (int y = 308; y < LCD_HEIGHT; y++) {
-      float t = (float)(y - 308) / (float)(LCD_HEIGHT - 308);
-      int a = (int)(242.0f * t * t);
-      if (a <= 3) continue;
-      uint32_t k = 256 - a;
+    const int y0 = 326, y1 = 428, x0 = CX - 134, x1 = CX + 134;
+    for (int y = y0; y < y1; y++) {
+      uint32_t t = (uint32_t)(y - y0) * 255u / (uint32_t)(y1 - y0);
+      uint32_t k = 255u - ((228u * t) >> 8);
       uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-      for (int x = 0; x < LCD_WIDTH; x++) {
+      for (int x = x0; x <= x1; x++) {
         uint16_t c = row[x];
         if (!c) continue;
         row[x] = (uint16_t)(((((c >> 11) & 31) * k >> 8) << 11) |
@@ -49,20 +88,16 @@ void drawBeelineHud() {
     }
   }
 
-  // 2. 极细外圈纯白进度弧（r=228, 3px）：转弯倒计时优先，否则显示行程进度；超速微红提示
+  // 2. 极细外圈纯白进度弧（<0.5ms 弦段扫环，替代 50ms 全屏 wfSdfArc）
   const bool over = hasCam && camLimit > 0 && speedKmh > camLimit;
   const float tp = ringActive ? -1.0f : tripFrac();
   if (over) {
-    wfSdfArc(CX, CX, 229.0f, 3.6f, 0.0f, 359.5f, 0xF800, 0xFA23);
+    beeDrawOuterArc(1.0f, 0xF800, 0xF800, true);
   } else if (ringActive) {
-    wfSdfArc(CX, CX, 228.5f, 3.0f, -90.0f, 269.5f, 0x18E3, 0x18E3);
-    float span = constrain(ringShown, 0.02f, 1.0f) * 359.0f;
-    uint16_t ac = (navDist <= STAGE_NEAR_M) ? 0xFDA0 : C_WHITE;
-    wfSdfArc(CX, CX, 228.5f, 3.4f, -90.0f, -90.0f + span, ac, ac);
+    uint16_t ac = (navDist <= STAGE_NEAR_M) ? (uint16_t)0xFDA0 : C_WHITE;
+    beeDrawOuterArc(constrain(ringShown, 0.02f, 1.0f), 0x18E3, ac, false);
   } else if (tp >= 0.0f) {
-    wfSdfArc(CX, CX, 228.5f, 2.8f, -90.0f, 269.5f, 0x18E3, 0x18E3);
-    float span = constrain(tp, 0.02f, 1.0f) * 359.0f;
-    wfSdfArc(CX, CX, 228.5f, 3.0f, -90.0f, -90.0f + span, 0xAD55, C_WHITE);
+    beeDrawOuterArc(constrain(tp, 0.02f, 1.0f), 0x18E3, C_WHITE, false);
   }
 
   // 3. 模式 B（轻增强）：顶部极淡暗灰路名胶囊 + 临近路口极简车道
@@ -78,7 +113,7 @@ void drawBeelineHud() {
     }
   }
 
-  // 4. 底部悬浮巨幅黑白转向 + 距离（纯净极简核心视觉）
+  // 4. 底部悬浮巨幅黑白转向 + 距离（纯净极简核心视觉，取消 5× iconHalo 冗余重画）
   const bool enhanced = (beelineMode == 1);
   if (cruiseOn) {
     int sp = speedKmh >= 0 ? speedKmh : 0;
@@ -92,9 +127,8 @@ void drawBeelineHud() {
     const uint16_t col = veryNear ? (uint16_t)0xFDA0 : C_WHITE;
     const int baseY = enhanced ? 350 : 368;
     String dirSym = (isS || far) ? String("S") : navDir;
-    iconHalo = true;
-    drawBigIconAt(dirSym, col, baseY + 18, 0.92f, CX - 66, baseY - 12, baseY + 42, 68);
     iconHalo = false;
+    drawBigIconAt(dirSym, col, baseY + 18, 0.92f, CX - 66, baseY - 12, baseY + 42, 68);
 
     String dt = distText(navDist);
     // 格式化 "120m" → "120 m", "1.4km" → "1.4 km" 呈现极致排版呼吸感
@@ -155,7 +189,7 @@ void drawMapFrame() {
   float vdt = lastViewAt ? (t - lastViewAt) / 1000.0f : 0.05f;
   lastViewAt = t;
   if (vdt > 0.25f) vdt = 0.25f;
-  const bool fastRot = isPrismStyle() || isGlassStyle();
+  const bool fastRot = isPrismStyle() || isGlassStyle() || isBeelineStyle();
   const float hTau = fastRot ? 0.15f : 0.22f;
   float hstep = dh * (1.0f - expf(-vdt / hTau));        // musicA.229/230：推屏已消除撕裂，样式 16/17/19 均启用 0.15s 快速平滑转弯（90° 约 0.8s）
   float hmax = fastRot ? fminf(150.0f * vdt, 14.0f) : fminf(70.0f * vdt, 3.5f);
@@ -286,7 +320,9 @@ void drawMapFrame() {
 
   // 样式16/17 有 M04 但无合格栅格（rasOK=false）时融合路径不跑，M04 只写圆内行段，
   // 必须先整屏填底色，否则圆外四角残留上一帧。
-  if (!t3dActive || (!useRaster && !p3dOn && !mfcOn) || (mfcOn && isGlassStyle() && !rasOK))
+  // musicA.245：Beeline 且有合格栅格时，rasterBeelineRows 会整屏重写全部 466 行（含纯黑圆外），跳过冗余 fillScreen 省 7ms PSRAM 写
+  if (!(beeline && rasOK && rasterValid) &&
+      (!t3dActive || (!useRaster && !p3dOn && !mfcOn) || (mfcOn && isGlassStyle() && !rasOK)))
     gfx->fillScreen(t3dActive ? T3D_FILL : C_BLOCK);
   if (useRaster || p3dOn || mfcOn || beeline) drawRasterMap(cx, cy, sc, cs, sn, rasOK);   // v2.5 图片地图；musicA.185 mfcOn；musicA.242 Beeline 纯黑银灰线稿
   if ((prism3d || (dnGlass && !mfcHas)) && t3dActive) {

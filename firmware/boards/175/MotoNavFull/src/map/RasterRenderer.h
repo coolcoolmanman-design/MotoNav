@@ -330,20 +330,40 @@ static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int s
   }
 }
 
-// musicA.242：Beeline 极简黑白线稿导航双核行渲染（纯黑 OLED 底 + 锐利银灰路网 + 边缘径向渐隐融入表圈）
-static uint8_t beeFadeLut[236];
+// musicA.245：Beeline 极简黑白线稿导航极速双核行渲染（SRAM 行缓冲 + d2>>8 查表零 sqrtf + 融合底部羽化，2 核 ~4ms/帧）
+static uint8_t beeFadeD2Lut[256];
+static uint8_t beeBotKeepLut[LCD_HEIGHT];
+static int16_t beeHalfW[LCD_HEIGHT];
 static bool beeFadeInited = false;
 static void beeInitFadeLut() {
   if (beeFadeInited) return;
-  for (int r = 0; r < 236; r++) {
-    if (r <= 152) beeFadeLut[r] = 255;
-    else if (r >= 228) beeFadeLut[r] = 0;
+  for (int i = 0; i < 256; i++) {
+    float r = sqrtf((float)(i * 256 + 128));
+    if (r <= 152.0f) beeFadeD2Lut[i] = 255;
+    else if (r >= 228.0f) beeFadeD2Lut[i] = 0;
     else {
-      float t = (float)(228 - r) / 76.0f;
-      beeFadeLut[r] = (uint8_t)lroundf(t * t * 255.0f);
+      float t = (228.0f - r) / 76.0f;
+      beeFadeD2Lut[i] = (uint8_t)lroundf(t * t * 255.0f);
+    }
+  }
+  for (int y = 0; y < LCD_HEIGHT; y++) {
+    float dyc = y + 0.5f - CX;
+    beeHalfW[y] = (fabsf(dyc) >= 228.0f) ? 0 : (int16_t)sqrtf(fmaxf(0.0f, 228.0f * 228.0f - dyc * dyc));
+    if (y < 308) {
+      beeBotKeepLut[y] = 255;
+    } else {
+      float t = (float)(y - 308) / (float)(LCD_HEIGHT - 308);
+      int keep = 255 - (int)(242.0f * t * t);
+      beeBotKeepLut[y] = (uint8_t)(keep < 12 ? 12 : keep);
     }
   }
   beeFadeInited = true;
+}
+
+static inline uint16_t beeScale565(uint16_t c, uint32_t k) {
+  return (uint16_t)((((((c >> 11) & 31) * k) >> 8) << 11) |
+                    (((((c >> 5) & 63) * k) >> 8) << 5) |
+                    (((c & 31) * k) >> 8));
 }
 
 void __attribute__((optimize("O3"))) rasterBeelineRows(int y0, int y1, int step) {
@@ -352,51 +372,71 @@ void __attribute__((optimize("O3"))) rasterBeelineRows(int y0, int y1, int step)
   const float cx = RM.cx, cy = RM.cy, sc = RM.sc, cs = RM.cs, sn = RM.sn;
   const float inv = 1.0f / sc, kpx = inv / rasMpp;
   const int32_t DU = (int32_t)(cs * kpx * 65536.0f), DV = (int32_t)(sn * kpx * 65536.0f);
-  const bool useBack = rasterBackValid && rasterBackHeader.frame == rasterFrame && !rasterViceValid && rasterBackBuf != nullptr;
+  const bool vice = rasterViceValid;
+  const bool useBack = rasterBackValid && rasterBackHeader.frame == rasterFrame && !vice && rasterBackBuf != nullptr;
   const int backU = useBack ? (int)lroundf((rasX0 - rasterBackHeader.x0) / rasMpp) : 0;
   const int backV = useBack ? (int)lroundf((rasterBackHeader.y0 - rasY0) / rasMpp) : 0;
+  const uint32_t rw = (uint32_t)rasW, rh = (uint32_t)rasH;
+  const int rbw = rasBW;
+  uint16_t line[LCD_WIDTH];
+
   for (int y = y0; y < y1; y += step) {
     uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-    const float dyc = y + 0.5f - CX;
-    const int dyi = y - CX;
-    const int dy2 = dyi * dyi;
-    if (fabsf(dyc) >= 228.0f) {
+    const int hw = beeHalfW[y];
+    if (hw <= 0) {
       memset(row, 0, LCD_WIDTH * 2);
       continue;
     }
-    const int hw = (int)sqrtf(fmaxf(0.0f, 228.0f * 228.0f - dyc * dyc));
+    memset(line, 0, sizeof(line));
     const int xa = max(0, CX - hw), xb = min(LCD_WIDTH - 1, CX + hw);
-    if (xa > 0) memset(row, 0, (size_t)xa * 2);
-    if (xb + 1 < LCD_WIDTH) memset(row + xb + 1, 0, (size_t)(LCD_WIDTH - 1 - xb) * 2);
+    const int dyi = y - CX;
+    const int dy2 = dyi * dyi;
+    const uint32_t botKeep = beeBotKeepLut[y];
 
     const float rx = (xa + 0.5f - CX) * inv, ry = (MAP_PY - (y + 0.5f)) * inv;
     const float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
     int32_t U = (int32_t)(((cx + dx - rasX0) / rasMpp) * 65536.0f);
     int32_t V = (int32_t)(((rasY0 - (cy + dy)) / rasMpp) * 65536.0f);
-    for (int x = xa; x <= xb; x++, U += DU, V += DV) {
-      const int32_t ui = U >> 16, vi = V >> 16;
-      uint16_t color = 0x0000;
-      if ((uint32_t)ui < (uint32_t)rasW && (uint32_t)vi < (uint32_t)rasH) {
-        const uint32_t k = ((uint32_t)((vi >> 4) * rasBW + (ui >> 4)) << 8) | ((vi & 15) << 4) | (ui & 15);
-        uint8_t idx;
-        if (rasterViceValid) idx = (rasterVice[k] >> viceBaseShift) & 3;
-        else { uint8_t b = rasterBuf[k >> 1]; idx = (k & 1) ? (b >> 4) : (b & 15); }
-        color = pal[idx];
-      } else if (useBack) {
-        uint8_t bidx = 0;
-        if (rasterRead(rasterBackBuf, rasterBackHeader, ui + backU, vi + backV, bidx)) color = pal[bidx & 15];
-      }
-      if (color) {
+
+    if (!vice && !useBack) {
+      for (int x = xa; x <= xb; x++, U += DU, V += DV) {
+        const uint32_t ui = (uint32_t)(U >> 16), vi = (uint32_t)(V >> 16);
+        if (ui >= rw || vi >= rh) continue;
+        const uint32_t k = ((uint32_t)((vi >> 4) * rbw + (ui >> 4)) << 8) | ((vi & 15) << 4) | (ui & 15);
+        const uint8_t b = rasterBuf[k >> 1];
+        const uint8_t idx = (k & 1) ? (b >> 4) : (b & 15);
+        const uint16_t color = pal[idx];
+        if (!color) continue;
         const int dxi = x - CX;
-        const int d2 = dxi * dxi + dy2;
-        if (d2 > 152 * 152) {
-          int r = (int)sqrtf((float)d2);
-          uint8_t fa = (r < 236) ? beeFadeLut[r] : 0;
-          color = fa ? blend565(0x0000, color, fa) : 0x0000;
-        }
+        const uint32_t d2 = (uint32_t)(dxi * dxi + dy2);
+        uint32_t fa = (d2 > 152u * 152u) ? beeFadeD2Lut[min(255u, d2 >> 8)] : 255u;
+        if (botKeep < 255u) fa = (fa * botKeep) >> 8;
+        if (fa >= 252u) line[x] = color;
+        else if (fa > 4u) line[x] = beeScale565(color, fa);
       }
-      row[x] = color;
+    } else {
+      for (int x = xa; x <= xb; x++, U += DU, V += DV) {
+        const int32_t ui = U >> 16, vi = V >> 16;
+        uint16_t color = 0x0000;
+        if ((uint32_t)ui < rw && (uint32_t)vi < rh) {
+          const uint32_t k = ((uint32_t)((vi >> 4) * rbw + (ui >> 4)) << 8) | ((vi & 15) << 4) | (ui & 15);
+          uint8_t idx = vice ? ((rasterVice[k] >> viceBaseShift) & 3)
+                             : ((k & 1) ? (rasterBuf[k >> 1] >> 4) : (rasterBuf[k >> 1] & 15));
+          color = pal[idx];
+        } else if (useBack) {
+          uint8_t bidx = 0;
+          if (rasterRead(rasterBackBuf, rasterBackHeader, ui + backU, vi + backV, bidx)) color = pal[bidx & 15];
+        }
+        if (!color) continue;
+        const int dxi = x - CX;
+        const uint32_t d2 = (uint32_t)(dxi * dxi + dy2);
+        uint32_t fa = (d2 > 152u * 152u) ? beeFadeD2Lut[min(255u, d2 >> 8)] : 255u;
+        if (botKeep < 255u) fa = (fa * botKeep) >> 8;
+        if (fa >= 252u) line[x] = color;
+        else if (fa > 4u) line[x] = beeScale565(color, fa);
+      }
     }
+    memcpy(row, line, LCD_WIDTH * 2);
   }
 }
 

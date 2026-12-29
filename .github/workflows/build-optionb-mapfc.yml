@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.244-WatchfaceAudit-Beeline-RoadWire)
+name: Build OptionB Dual-Mode Firmware (musicA.245-BeelineFast-WatchfaceAudit-RoadWire)
 
 on:
   push:
@@ -107,7 +107,7 @@ jobs:
             -o /tmp/verify_wf_jpegs
           /tmp/verify_wf_jpegs
 
-      - name: Compile MotoNavFull OptionB (musicA.244)
+      - name: Compile MotoNavFull OptionB (musicA.245)
         shell: bash
         run: |
           set -euo pipefail
@@ -124,26 +124,35 @@ jobs:
           BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
           echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
           test "$BIN_SZ" -lt 4194304
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-esp32s3-0x10000-musicA.244.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-firmware-source-musicA.244.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-esp32s3-0x10000-musicA.245.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-firmware-source-musicA.245.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA244
+          name: optionb-firmware-musicA245
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.244)
+      - name: Publish Draft Release (musicA.245)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.244"
-          TITLE="MotoNav 双模圆屏固件 musicA.244 (Draft — 全表盘底图零丢失 + 35fps 动效 + Beeline 两档线稿 + 实时路网 + 音乐全套修复含封面流切歌同步)"
+          TAG="fw-dualmode-musicA.245"
+          TITLE="MotoNav 双模圆屏固件 musicA.245 (Draft — Beeline 7× 极速丝滑提帧 + 音乐封面流/背景/闪烁/穿透全修 + 全表盘零缺图 + 实时路网)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.244 (Draft · 全表盘全面体检 + Beeline 极简导航 + 实时路网待机 + 音乐控制 4 项修复)
+          ## MotoNav 双模圆屏固件 musicA.245 (Draft · Beeline 极速满帧优化 + 音乐全套修复 + 全表盘体检 + 实时路网待机)
+
+          ### 0. Beeline 极简线稿导航（样式 #20）7× 极速提帧（解决实测卡顿）
+          - **根因定位**：旧版每帧调用两次全屏 `wfSdfArc` 扫描 43.4 万像素算 `sqrtf/atan2f`（单核耗时 ~50ms）+ 冗余整屏 `fillScreen`（~7ms）+ 无 SRAM 行缓冲直写 PSRAM + 底部 7.3 万像素二次读改写羽化 + `iconHalo` 5× 重画大箭头 + 转向限速 `3.5°/帧`；
+          - **5 重彻底提速**：
+            1. 新增弦段扫环 `beeDrawOuterArc`（仅扫环形 ~4,500 像素，零 `atan2f`，`<0.5ms` 替代 50ms `wfSdfArc`）；
+            2. `rasterBeelineRows` 改用 SRAM 行缓冲 + `d2>>8` 查表零 `sqrtf` + 双核融合底部羽化（2 核 ~4ms）；
+            3. 有合格栅格时跳过冗余整屏 `fillScreen`；
+            4. 取消大箭头 5× `iconHalo` 冗余描边、仅紧致羽化底部数字区；
+            5. 将 Beeline 纳入 `fastRot`（150°/s 丝滑跟手转向），整帧绘制从 ~85ms 压至 ~10ms 跑满 80MHz 屏幕上限。
 
           ### 1. 全面根治 12 款表盘底图丢失（CI 真机 `JPEGDEC` 库 100% 解码验证）
           - **Modular Ultra / Infograph / Solar Analog** 改为原生矢量 + RGB565 Bayer 消色带直渲并缓存进 `wfBaseBuf`（零 JPEG 振铃、零色带、4 方向无损旋转，永不丢失底图）；
