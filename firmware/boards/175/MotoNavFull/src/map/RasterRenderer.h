@@ -153,14 +153,20 @@ void __attribute__((optimize("O3"))) rasterSatBilinearRows(int y0, int y1, int s
       if (c00 == c10 && c00 == c01 && c00 == c11) {
         line[x] = c00;
       } else {
-        const uint32_t fx = (uint32_t)((U >> 12) & 15);
-        const uint32_t fy = (uint32_t)((V >> 12) & 15);
-        const uint32_t ix = 16u - fx, iy = 16u - fy;
-        const uint32_t w00 = ix * iy, w10 = fx * iy, w01 = ix * fy, w11 = fx * fy;
-        const uint32_t r = ((c00 >> 11) * w00 + (c10 >> 11) * w10 + (c01 >> 11) * w01 + (c11 >> 11) * w11 + 128u) >> 8;
-        const uint32_t g = (((c00 >> 5) & 63u) * w00 + ((c10 >> 5) & 63u) * w10 + ((c01 >> 5) & 63u) * w01 + ((c11 >> 5) & 63u) * w11 + 128u) >> 8;
-        const uint32_t b = ((c00 & 31u) * w00 + (c10 & 31u) * w10 + (c01 & 31u) * w01 + (c11 & 31u) * w11 + 128u) >> 8;
-        line[x] = (uint16_t)((r << 11) | (g << 5) | b);
+        // musicA.248：对称边缘锐化权重 LUT（texel 核心 50% 保持 100% 锐利零糊化，仅像素接缝柔化去马赛克）
+        static const uint8_t kSatSharpW[16] = { 0, 0, 0, 0, 2, 4, 6, 8, 8, 10, 12, 14, 16, 16, 16, 16 };
+        const uint32_t fx = kSatSharpW[(U >> 12) & 15];
+        const uint32_t fy = kSatSharpW[(V >> 12) & 15];
+        if ((fx == 0u || fx == 16u) && (fy == 0u || fy == 16u)) {
+          line[x] = fy ? (fx ? c11 : c01) : (fx ? c10 : c00);
+        } else {
+          const uint32_t ix = 16u - fx, iy = 16u - fy;
+          const uint32_t w00 = ix * iy, w10 = fx * iy, w01 = ix * fy, w11 = fx * fy;
+          const uint32_t r = ((c00 >> 11) * w00 + (c10 >> 11) * w10 + (c01 >> 11) * w01 + (c11 >> 11) * w11 + 128u) >> 8;
+          const uint32_t g = (((c00 >> 5) & 63u) * w00 + ((c10 >> 5) & 63u) * w10 + ((c01 >> 5) & 63u) * w01 + ((c11 >> 5) & 63u) * w11 + 128u) >> 8;
+          const uint32_t b = ((c00 & 31u) * w00 + (c10 & 31u) * w10 + (c01 & 31u) * w01 + (c11 & 31u) * w11 + 128u) >> 8;
+          line[x] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
       }
     }
     memcpy(fb + (size_t)y * LCD_WIDTH + xa, line + xa, (size_t)(xb - xa + 1) * 2);
@@ -291,6 +297,112 @@ void rasterViceRows(int y0, int y1, int step) {
 
 #include "Tilt3DRaster.h"                  // musicA.134 3D 鸟瞰：位图地面 + 楼块拉伸
 
+// musicA.198/248：样式16「晨昏双景(原昼夜通透)」国内单遍融合鸟瞰渲染（M04 3D 建筑 + 全屏 1200m 2D 底图 + 24px 羽化 + SRAM 行缓冲）
+static void __attribute__((optimize("O3"))) mfcRows3DFused(int y0, int y1, int step) {
+  const MfcRowCtx &C = mfcCtx;
+  uint16_t *fb = C.fb;
+  const uint16_t *pal = RM.pal;
+  const uint16_t haze = T3dSt.haze;
+  const float invSc = 1.0f / C.sc;
+  const int W1 = (int)C.W - 1, H1 = (int)C.H - 1;
+  const int OW1 = (int)C.OW - 1, OH1 = (int)C.OH - 1;
+  uint16_t lineBuf[LCD_WIDTH];
+  for (int y = y0; y < y1; y += step) {
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
+    if (xa > xb) {
+      t3dFillRow32(row, 0, LCD_WIDTH, T3D_FILL);
+      continue;
+    }
+    t3dFillRow32(row, 0, xa, T3D_FILL);
+    t3dFillRow32(row, xb + 1, LCD_WIDTH, T3D_FILL);
+
+    const T3dRow &r = t3dRows[y];
+    if (!r.ok) {
+      t3dFillRow32(row, xa, xb + 1, haze);
+      continue;
+    }
+
+    float s = (C.py - (y + 0.5f)) / C.span;
+    if (s < -1.5f) s = -1.5f;
+    const float k = 1.0f - s;
+    const float uc = t3dCompressU(C.D * s / k);
+    const float ry = uc * invSc;
+    const float lat = invSc * (C.D + uc) / C.D;
+    const float rx0 = (xa + 0.5f - CX) * lat;
+
+    const float du0 = (rx0 * C.xf.cs + ry * C.xf.sn) * C.invX;
+    const float dv0 = (rx0 * C.xf.sn - ry * C.xf.cs) * C.invY;
+    int32_t u = (int32_t)lroundf((C.xf.cu + du0 - 0.5f) * 65536.0f);
+    int32_t v = (int32_t)lroundf((C.xf.cv + dv0 - 0.5f) * 65536.0f);
+    const int32_t du = (int32_t)lroundf((lat * C.xf.cs * C.invX) * 65536.0f);
+    const int32_t dv = (int32_t)lroundf((lat * C.xf.sn * C.invY) * 65536.0f);
+
+    int32_t ou = 0, ov = 0, odu = 0, odv = 0;
+    if (C.hasOld) {
+      const float odu0 = (rx0 * C.oxf.cs + ry * C.oxf.sn) * C.oInvX;
+      const float odv0 = (rx0 * C.oxf.sn - ry * C.oxf.cs) * C.oInvY;
+      ou = (int32_t)lroundf((C.oxf.cu + odu0 - 0.5f) * 65536.0f);
+      ov = (int32_t)lroundf((C.oxf.cv + odv0 - 0.5f) * 65536.0f);
+      odu = (int32_t)lroundf((lat * C.oxf.cs * C.oInvX) * 65536.0f);
+      odv = (int32_t)lroundf((lat * C.oxf.sn * C.oInvY) * 65536.0f);
+    }
+
+    int32_t rU = r.U0 + (xa - CX) * r.DU;
+    int32_t rV = r.V0 + (xa - CX) * r.DV;
+    const uint16_t fog = r.fog;
+    const uint16_t bldExtra = mfcBldFogExtra(s);
+
+    for (int x = xa; x <= xb; x++, u += du, v += dv, ou += odu, ov += odv, rU += r.DU, rV += r.DV) {
+      int ui = u >> 16, vi = v >> 16;
+      uint16_t color;
+      bool isBld = false;
+      if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
+        uint8_t midx = mfcSampleIdx(&mfcCur, ui, vi);
+        color = mfcPalCur[midx];
+        isBld = bldExtra && mfcIsBld(&mfcCur, midx);
+        if (C.hasBg2D) {
+          int ex = ui < (W1 - ui) ? ui : (W1 - ui);
+          int ey = vi < (H1 - vi) ? vi : (H1 - vi);
+          int ed = ex < ey ? ex : ey;
+          if (ed < 24) {
+            const int rui = rU >> 16, rvi = rV >> 16;
+            const uint8_t idx = t3dIdx(rui, rvi);
+            uint16_t bg = (idx == 0xFF) ? t3dOutColor(rui, rvi, pal, haze) : pal[idx];
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 11);
+          }
+        }
+      } else if (C.hasOld && (uint32_t)(ou >> 16) < C.OW && (uint32_t)(ov >> 16) < C.OH) {
+        int oui = ou >> 16, ovi = ov >> 16;
+        uint8_t midx = mfcSampleIdx(&mfcOld, oui, ovi);
+        color = mfcPalOld[midx];
+        isBld = bldExtra && mfcIsBld(&mfcOld, midx);
+        if (C.hasBg2D) {
+          int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
+          int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
+          int ed = ex < ey ? ex : ey;
+          if (ed < 24) {
+            const int rui = rU >> 16, rvi = rV >> 16;
+            const uint8_t idx = t3dIdx(rui, rvi);
+            uint16_t bg = (idx == 0xFF) ? t3dOutColor(rui, rvi, pal, haze) : pal[idx];
+            color = blendF(bg, color, (uint32_t)(ed + 1) * 11);
+          }
+        }
+      } else if (C.hasBg2D) {
+        const int rui = rU >> 16, rvi = rV >> 16;
+        const uint8_t idx = t3dIdx(rui, rvi);
+        color = (idx == 0xFF) ? t3dOutColor(rui, rvi, pal, haze) : pal[idx];
+      } else {
+        color = haze;
+      }
+      uint32_t fogEff = fog + (isBld ? bldExtra : 0);
+      if (fogEff >= 6) color = (fogEff >= 256) ? haze : blendF(color, haze, fogEff);
+      lineBuf[x] = color;
+    }
+    memcpy(row + xa, lineBuf + xa, (size_t)(xb - xa + 1) * 2);
+  }
+}
+
 // musicA.245：Beeline 极简黑白线稿导航极速双核行渲染（SRAM 行缓冲 + d2>>8 查表零 sqrtf + 融合底部羽化，2 核 ~4ms/帧）
 static uint8_t beeFadeD2Lut[256];
 static uint8_t beeBotKeepLut[LCD_HEIGHT];
@@ -402,8 +514,9 @@ void __attribute__((optimize("O3"))) rasterBeelineRows(int y0, int y1, int step)
 }
 
 uint32_t rasMsAcc = 0;                     // v5.7 统计：底图用时
+bool t3dAllowBldExt = true;                // musicA.248：海外样式16 已有 B3D1 矢量棱柱时抑制栅格挤出防重叠
 // rasOK：MapFrame 算好的栅格合格标志（帧号对齐或 sticky 覆盖/年龄合格）。
-// 融合与样式18 回退只认 rasOK，不再只看 rasterValid，避免拿过期/错坐标系栅格作底。
+// 融合与回退只认 rasOK，不再只看 rasterValid，避免拿过期/错坐标系栅格作底。
 // 默认 false：其它调用方没传时按无合格栅格降级（填底色+M04），不误用旧栅格。
 void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK = false) {
   unsigned long t0 = millis();
@@ -445,18 +558,26 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
     beeInitFadeLut();
     if (rasOK && rasterValid) parallelRowsSteal(rasterBeelineRows, 0, LCD_HEIGHT, 16);
     else gfx->fillScreen(C_BLACK);
-  } else if (isMapfcStyle() && !isMapfc3dMode() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
-    // musicA.195：国内样式18 晨昏双景前台有可用 M04 3D 语义帧时已双核画完
-  } else if (themeIdx == ST_MAPFC && !isMapfc3dMode()) {
-    // 国内样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片
-    if (rasOK && rasterValid) parallelRowsSteal(rasterRows, (int)(CX - 213), (int)(CX + 213), 16);
+  } else if (isGlassStyle() && t3dActive && rasOK && rasterValid && rasMpp > 0.0f && mfcPrepareCtx(RM.fb, RM.cx, RM.cy, true)) {
+    // musicA.198/248：样式16「晨昏双景(原昼夜通透)」国内单遍融合渲染（M04 3D 建筑 + 全屏 1200m 鸟瞰底图 + 24px 羽化）
+    t3dPrepare(cx, cy, sc, cs, sn, false);
+    mfcCtx.sc = sc;
+    mfcCtx.span = t3dSpan();
+    mfcCtx.py = t3dPy();
+    mfcCtx.D = t3dD();
+    parallelRowsSteal(mfcRows3DFused, 0, LCD_HEIGHT, 16);
+  } else if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
+    // 无 2D 底图时纯 M04 3D 透视渲染
   } else if (p3dModeOn()) {
     p3dDrawScreen(RM.fb);
-  } else if (t3dActive && isPrism3dPipeline()) {            // musicA.226/247：样式19 与海外样式18 自研 3D 地面兜底
+  } else if (t3dActive && isPrismStyle()) {            // musicA.226：样式19「立体城市3D」双核 3D 地面兜底
     t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
     parallelRowsSteal(prismRows3D, 0, LCD_HEIGHT, 16);
+  } else if (t3dActive) {                              // musicA.248：样式16 退后台或海外无矢量时 3D 鸟瞰 2D 瓦片
+    t3dPrepare(cx, cy, sc, cs, sn, t3dAllowBldExt && rasterCarriesBuildings && !rasterViceValid);
+    parallelRowsSteal(rasterRows3D, 0, LCD_HEIGHT, 16);
   } else if (rasHasPal && themeIdx == ST_SAT && !RM.pix2) {
-    // musicA.247：卫星图启用双核 2×2 双线性插值，彻底消除方块马赛克
+    // musicA.248：卫星图双核边缘锐化 2×2 双线性插值
     parallelRowsSteal(rasterSatBilinearRows, (int)(CX - 213), (int)(CX + 213), 16);
   } else if (isViceLikeStyle() && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);

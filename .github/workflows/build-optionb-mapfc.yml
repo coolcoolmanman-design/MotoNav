@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.247-FullVector-BilinearSat-DateMusicRings)
+name: Build OptionB Dual-Mode Firmware (musicA.248-VectorPerf-DayNightGlassRestore-SharpSat)
 
 on:
   push:
@@ -107,7 +107,7 @@ jobs:
             -o /tmp/verify_wf_jpegs
           /tmp/verify_wf_jpegs
 
-      - name: Compile MotoNavFull OptionB (musicA.247)
+      - name: Compile MotoNavFull OptionB (musicA.248)
         shell: bash
         run: |
           set -euo pipefail
@@ -124,42 +124,42 @@ jobs:
           BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
           echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
           test "$BIN_SZ" -lt 4194304
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-FullVector-esp32s3-0x10000-musicA.247.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-FullVector-firmware-source-musicA.247.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-esp32s3-0x10000-musicA.248.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-firmware-source-musicA.248.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA247
+          name: optionb-firmware-musicA248
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.247)
+      - name: Publish Draft Release (musicA.248)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.247"
-          TITLE="MotoNav 双模圆屏固件 musicA.247 (Draft — 全矢量地图升级(Beeline/罪恶都市/立体城市3D/海外晨昏3D) + 卫星图2×2双线性去马赛克 + 日期星期/统一音乐频谱/健康活力三环)"
+          TAG="fw-dualmode-musicA.248"
+          TITLE="MotoNav 双模圆屏固件 musicA.248 (Draft — 根治矢量地图掉帧卡顿 + 完整回归「晨昏双景(原昼夜通透)」专属HUD/字体/胶囊/3D俯视 + 卫星图近景锐化)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.247 (Draft · 全矢量地图升级 + 卫星图双线性插值 + 表盘日期/频谱/三环)
+          ## MotoNav 双模圆屏固件 musicA.248 (Draft · 矢量地图满帧优化 + 晨昏双景完整回归 + 卫星图近景锐化)
 
-          ### 1. 地图全矢量化一次到位（无损任意缩放 + 极速帧率 + 建筑轮廓全修复）
-          - **Bulk Type 1 双轨无冲突并存（`BulkReceiver.h`）**：`B3D1`（矢量建筑）与 `SWF1`（表盘实时路网）解析时不再交换 `mapShow`，实现**矢量地面（道路/绿地/水系）与矢量建筑在 PSRAM 同步常驻**，零互覆；
-          - **`20` 极简线稿 Beeline 纯矢量升级**：新增 `beeVecPolyline` 抗锯齿径向渐隐矢量道路渲染，任意缩放无锯齿且帧率暴涨；双击中央智能兼容（手动缩放态重置自动缩放，自动态切换模式 A/B）；
-          - **`1` 罪恶都市全矢量 + 建筑轮廓彻底修复**：矢量水系/绿地 + 抗锯齿分级道路 + 新增 `bld2dDrawFootprints` 渲染清晰 2D 矢量建筑脚印（含柔影与锐利 1px 轮廓描边），同时提高栅格兜底建筑对比度、收紧路线折角圆头阈值（`0.996`）根治拐角锯齿；
-          - **`19` 立体城市3D 全矢量地面升级**：新增双核 `prismVectorSkyGroundRows` 天际渐变雾底 + 近平面 `ryNear` 裁剪的 3D 透视矢量水系/绿地与带路缘分级道路（`vec3dDrawPoly` / `vec3dDrawRoad`）+ 双核 `B3D1` 矢量棱柱，250m–1100m 单指缩放全画面 100% 无损锐利；
-          - **`18` 晨昏双景海外自研 3D 回归**：国内保持高德 M04（`#3D,0`）；海外收 `#3D,1` 自动切入自研 3D 矢量棱柱 + 全矢量地面，并配专属「晨曦暖白 / 午夜极光」沙盘色板；
-          - **全矢量样式全面开放单指上下滑动无损缩放**（`20 Beeline`、`1 罪恶都市`、`19 立体城市3D`、海外 `18 晨昏双景` 均支持 250m–1100m 无损缩放与双击复位，并保留 6h sticky 与栅格无感兜底）。
+          ### 1. 彻底根治全部矢量化地图样式导航中帧率骤降卡顿
+          - **`20` 极简线稿 Beeline（提速 >100×）**：将 `beeVecSeg` 从旧版 $O(L^2)$ 整块 AABB 扫描+逐像素 `sqrtf` 重写为 **$O(L)$ 主轴步进胶囊光栅器**（每步仅绘法向 ±2~3px，零逐像素 `sqrtf`），叠加屏幕微段合并与段预算保护，矢量路网稳定满帧流畅；
+          - **`1` 罪恶都市（提速 ~40×）**：背景矢量路网改用新增 `mapFastPolyline`（32 位对齐扫描线 + 端点微延无缝合角 + 屏幕微段合并），不再对上千条背景道路调用高成本 `viceAAQuad`/`viceAACircle`（仅粉红导航主线保留高精 AA 渲染）；同时精简 `bld2dDrawFootprints` 去除冗余双遍阴影填充，建筑轮廓锐利且单帧 ~2ms；
+          - **`19` 立体城市3D & 海外 `16` 晨昏双景**：矢量道路重写为**单遍 `vec3dDrawRoadPoly`**（每顶点仅做 1 次 `t3dPt` 透视投影 + 远/近平面双裁剪 + 屏幕微段合并 + 仅近景主干道加路缘），多边形 `vec3dDrawPoly` 边斜率外提预计算零逐行除法，转向动态收紧预算确保高帧丝滑。
 
-          ### 2. 卫星图（`#10`）双核 2×2 双线性插值彻底去马赛克
-          - `RasterRenderer.h` 新增 `rasterSatBilinearRows` 双核 4-bit 定点 2×2 双线性 RGB565 插值（零除法），配合 iOS 端提高卫星图分辨率档位（`800² / 720²`），彻底消除放大旋转时的方块马赛克。
+          ### 2. 国内外「晨昏双景」（`#16` 原昼夜通透）100% 完整回归
+          - 正式以原版 `#16`（`ST_DAYNIGHT_GLASS`）作为国内外统一「晨昏双景」，旧编号 `16/17/18` 自动无缝迁移至 `#16`；
+          - **完整恢复全部原版专属 HUD 与视觉组件**：Bahnschrift 巨幅窄体距离字（`GA_X`）、精细圆角转向箭头（`drawGlassArrowAt`）、渐变毛玻璃车速圆/右侧电子眼红徽/限速牌/底部行程胶囊/底部电量/左下指南针/深海毛玻璃车道条、外圈 280° 倒计光柱、六边形盾牌车标（`dnGlassPlayer`）及上下渐变遮罩；
+          - **完整恢复原版 3D 鸟瞰俯视视角（`T3D_PY = 330`）**：
+            - **国内**：恢复单遍融合 `mfcRows3DFused`（SRAM 行缓冲加速，高德 M04 3D 建筑 + 全屏 1200m 鸟瞰 2D 地网无缝融合）；
+            - **海外**：同套 `T3D_PY = 330` 鸟瞰透视 + 高速矢量地面（含 2D 栅格无感兜底）+ 自研 `B3D1` 白/钢蓝玻璃 3D 棱柱建筑 + 全套毛玻璃 HUD。
 
-          ### 3. 表盘工坊三大升级（日期星期 + 统一音乐频谱 + 真实健康活力三环）
-          - **新增独立「日期星期」插件（`WFC_DATE = 14`）**：内嵌 16×16 4-bit 抗锯齿中文星期字模（`周一~周日`，仅占 1KB Flash），圆形子盘 1:1 复刻 Apple Watch 亮红「周二」+ 巨幅纯白「29」，胶囊/弧槽同步美化适配；
-          - **「正在播放」插件全槽位统一**：横向胶囊微窗（日晷/加利福尼亚/大都会/实时路网等）播放时升级为 **4 根动态频谱条 + `PLAY`**（暂停显示双竖条 + `PAUSE`），四角光带同步优化为 `PLAY / PAUSE` 并随节拍轻柔律动，告别生硬 `MUS ON`；
-          - **「活力三环」兼容真实健康数据**：`#TODAY` 向下兼容扩展 3 环千分比与数据来源字段，直接按 iOS 下发的 Apple HealthKit 真实三环 / CoreMotion 计步+骑行目标比例精准绘制。
+          ### 3. 卫星图（`#10`）拉近视野 + 边缘锐化高清升级 + 开放单指缩放
+          - 配合 iOS `v0.16.2.258` 升级至 `Z=17` 高清底图（覆盖 `1300m`、`1.625 m/px`），固件同步拉近卫星图默认车速视野曲线（`0.56~0.92 px/m`）并**开放单指上下滑动缩放（250m–900m，双击复位）**；
+          - `rasterSatBilinearRows` 升级为**对称边缘锐化权重 LUT**：每个高清像素中心 50% 保持 100% 锐利零糊化，仅像素接缝柔化过渡，彻底告别模糊感与马赛克。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

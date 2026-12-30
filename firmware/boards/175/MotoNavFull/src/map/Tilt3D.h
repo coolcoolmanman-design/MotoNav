@@ -39,11 +39,10 @@
 
 bool t3dOn = false;             // "#3D,1/0"
 bool t3dActive = false;         // 每帧 drawMapFrame 里决定：t3dOn 且当前画法支持透视
-// musicA.247：海外样式18「晨昏双景」开启 #3D,1 走自研 3D 矢量棱柱 + 全矢量地面；国内样式18 发 #3D,0 保持高德 M04。
-static inline bool isMapfc3dMode()     { return themeIdx == ST_MAPFC && t3dOn; }
-static inline bool isPrism3dPipeline() { return isPrismStyle() || isMapfc3dMode(); }
-static inline bool isVectorStyle()     { return themeIdx == ST_BEELINE || themeIdx == 1 || isPrism3dPipeline(); }
-static inline bool isZoomableStyle()   { return isVectorStyle(); }
+// musicA.248：样式 16「晨昏双景」完整回归（国内高德 M04 融合 3D 鸟瞰，海外自研矢量地面 + B3D1 3D 棱柱），
+// 样式 10 卫星图同样开放单指上下缩放（250m–900m）。
+static inline bool isVectorStyle()     { return themeIdx == ST_BEELINE || themeIdx == 1 || isPrismStyle() || isGlassStyle(); }
+static inline bool isZoomableStyle()   { return isPrismStyle() || themeIdx == 1 || themeIdx == ST_BEELINE || themeIdx == ST_SAT; }
 int  t3dQuality = T3D_QUALITY_DEFAULT;  // musicA.136：固定均衡；#TQ 仅回写/ACK 1
 // musicA.142：高架/桥梁悬浮。App 按当前 link 路名（高架/立交/大桥/匝道/桥）发 "#ELV,<0|1|2>"：
 // 0 = 地面；1 = 高架·立交·大桥；2 = 匝道·中小桥。
@@ -56,7 +55,7 @@ static inline float elevTgtPx() { return 0.0f; }   // musicA.172: bridge/overpas
 // musicA.147c：整屏/圆外底色改为变量——样式16 要跟青蓝地面同色，不能再用固定的浅灰白。
 static uint16_t t3dBgCol = 0xEF5D;
 static inline void t3dSyncBg() {
-  if (isGlassStyle() || isPrism3dPipeline()) t3dBgCol = isMapfc3dMode() ? (nightOn ? MFC3D_N_GROUND : MFC3D_D_GROUND) : C_BLOCK;
+  if (isGlassStyle() || isPrismStyle()) t3dBgCol = C_BLOCK;
   else t3dBgCol = T3D_OWN_PALETTE ? (nightOn ? 0x18E5 : 0xEF5D) : C_BLOCK;
 }
 #define T3D_FILL (t3dBgCol)
@@ -70,7 +69,7 @@ static float t3dBlend = 1.0f;
 // 透视常数 / 车头 y / 地平线随 blend 插值；span = D_eff，保证 D→∞ 时精确退化为 u=w。
 static inline float t3dD()    { return (float)T3D_D / (t3dBlend > T3D_BLEND_MIN ? t3dBlend : T3D_BLEND_MIN); }
 static inline float t3dPy()   {
-  const float py3d = isPrism3dPipeline() ? 304.0f : (float)T3D_PY;
+  const float py3d = isPrismStyle() ? 304.0f : (float)T3D_PY;
   return (float)MAP_PY + (py3d - (float)MAP_PY) * t3dBlend;
 }
 static inline float t3dSpan() { return t3dD(); }                 // span = PY - H = D
@@ -115,7 +114,7 @@ static inline float t3dPt(float &x, float &y) {
   const float d = t3dD();                            // musicA.139：随倾斜系数变化（停车时 →∞ 退化平面）
   const float uMin = -0.6f * d;                      // 车后最多看 0.6·d，避免除零
   if (u < uMin) u = uMin;
-  if (isPrism3dPipeline() || isGlassStyle()) {
+  if (isPrismStyle() || isGlassStyle()) {
     // musicA.228/230：u 即压缩后地面像素距，与 t3dPrepare(u_ground = t3dCompressU(u_raw)) 严格互逆，
     // 消除远景 3D 建筑/路线在旋转与缩放时相对底图道路的偏移漂移（样式 16/17/19 统一对齐）。
     const float uc = fminf(u, 558.0f);
@@ -140,7 +139,7 @@ static inline void t3dArray(float *xs, float *ys, int n) {
 // musicA.137：地网/楼块平面尽头的屏幕 y（更小 y = 更远/天空侧）。蓝线与灯以此裁切。
 // musicA.139：随倾斜系数走；blend→0 时 span→∞，edge→负无穷，裁切自然失效（平面模式无天空）。
 static inline float t3dGroundEdgeY() {
-  const float edgeS = isPrism3dPipeline() ? 0.84f : (isGlassStyle() ? 0.82f : (float)T3D_GROUND_EDGE_S);
+  const float edgeS = isPrismStyle() ? 0.84f : (isGlassStyle() ? 0.82f : (float)T3D_GROUND_EDGE_S);
   return t3dPy() - edgeS * t3dSpan();
 }
 // 点是否落在可画地平面上（含圆屏视锥近似）：地平线以上 / 雷达外 = 否

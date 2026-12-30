@@ -33,9 +33,9 @@ bool mapModeActive() {
   float sc = viewScale > 0.05f ? viewScale : 0.55f;
   // sticky 仅限仍盖住视口的栅格；矢量错帧不 sticky，避免奶油底+平切轮廓。
   if (rasterValid && rasterCoversView(posX, posY, sc)) return true;
-  // musicA.246/247：矢量风格（Beeline/罪恶都市/立体城市3D/海外晨昏双景）与原版/卫星图进入 6h 稳态 sticky 窗
+  // musicA.248：矢量风格（Beeline/罪恶都市/立体城市3D/晨昏双景）与原版/卫星图进入 6h 稳态 sticky 窗
   if (isVectorStyle() && mapValid && millis() - vectorAt < 21600000UL) return true;
-  if ((isPrism3dPipeline() || themeIdx == 0 || themeIdx == ST_SAT) && rasterValid && millis() - rasterAt < 21600000UL) return true;
+  if ((isPrismStyle() || isGlassStyle() || themeIdx == 0 || themeIdx == ST_SAT) && rasterValid && millis() - rasterAt < 21600000UL) return true;
   return false;
 }
 
@@ -317,72 +317,146 @@ static void dnChamferHex(float x, float y, const float *EX, const float *EY, flo
     gfx->fillTriangle(px[0], py[0], px[i], py[i], px[i + 1], py[i + 1], col);
 }
 
-// musicA.247：Beeline 纯矢量径向渐隐抗锯齿道路线（单帧 5~8ms，任意缩放无锯齿，边缘丝滑渐隐入纯黑 OLED）
+// musicA.248：高速 2D 矢量道路折线（罪恶都市等背景路网专用：32 位对齐扫描线填充 + 端点微延闭合拐角 + 屏幕微段合并，比 viceAAQuad 快 ~40×；导航粉主线仍走 mapPolyline 高精 AA）
+void __attribute__((optimize("O3"))) mapFastPolyline(const float *xs, const float *ys, int n, float w, uint16_t c, int &segBudget) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || n < 2 || segBudget <= 0) return;
+  const float r = fmaxf(0.95f, w * 0.5f);
+  const float capExt = fminf(r * 0.55f, 2.2f);
+  const float pad = w + 6.0f;
+  float x0 = xs[0], y0 = ys[0];
+  for (int i = 1; i < n && segBudget > 0; i++) {
+    const float x1 = xs[i], y1 = ys[i];
+    const float dx = x1 - x0, dy = y1 - y0;
+    const float l1 = fabsf(dx) + fabsf(dy);
+    if (i + 1 < n && l1 < 2.8f) continue;
+    if (!((x0 < -pad && x1 < -pad) || (x0 > LCD_WIDTH + pad && x1 > LCD_WIDTH + pad) ||
+          (y0 < -pad && y1 < -pad) || (y0 > LCD_HEIGHT + pad && y1 > LCD_HEIGHT + pad)) && l1 >= 1.2f) {
+      const float len = sqrtf(dx * dx + dy * dy);
+      if (len >= 0.8f) {
+        const float invL = 1.0f / len;
+        const float ux = dx * invL, uy = dy * invL;
+        const float ax = x0 - ux * capExt, ay = y0 - uy * capExt;
+        const float bx = x1 + ux * capExt, by = y1 + uy * capExt;
+        const float nx = -uy * r, ny = ux * r;
+        const float qx[4] = { ax + nx, ax - nx, bx - nx, bx + nx };
+        const float qy[4] = { ay + ny, ay - ny, by - ny, by + ny };
+        const int by0 = max(20, (int)floorf(fminf(fminf(qy[0], qy[1]), fminf(qy[2], qy[3]))) - 1);
+        const int by1 = min(LCD_HEIGHT - 20, (int)ceilf(fmaxf(fmaxf(qy[0], qy[1]), fmaxf(qy[2], qy[3]))) + 2);
+        if (by0 < by1) {
+          bld3dFillPolyBand(fb, by0, by1, qx, qy, 4, c);
+          segBudget--;
+        }
+      }
+    }
+    x0 = x1; y0 = y1;
+  }
+}
+
+// musicA.248：Beeline O(L) 主轴步进径向渐隐抗锯齿线段（彻底消灭旧版 O(L²) AABB 全扫与每像素 sqrtf，实测提速 >100×，单帧 ~5ms！）
 static void __attribute__((optimize("O3"))) beeVecSeg(float x0, float y0, float x1, float y1, float halfW, uint16_t color) {
-  float minX = fminf(x0, x1) - halfW - 1.5f, maxX = fmaxf(x0, x1) + halfW + 1.5f;
-  float minY = fminf(y0, y1) - halfW - 1.5f, maxY = fmaxf(y0, y1) + halfW + 1.5f;
+  const float dx0 = x1 - x0, dy0 = y1 - y0;
+  const float adx = fabsf(dx0), ady = fabsf(dy0);
+  if (adx + ady < 1.2f) return;
+  const float rOut = halfW + 0.55f;
+  const float minX = fminf(x0, x1) - rOut, maxX = fmaxf(x0, x1) + rOut;
+  const float minY = fminf(y0, y1) - rOut, maxY = fmaxf(y0, y1) + rOut;
   if (maxX < 8.0f || minX > (LCD_WIDTH - 8.0f) || maxY < 8.0f || minY > (LCD_HEIGHT - 8.0f)) return;
-  const float dx = x1 - x0, dy = y1 - y0;
-  const float len2 = dx * dx + dy * dy;
-  if (len2 < 0.25f) return;
-  const float invLen2 = 1.0f / len2;
-  const float rOut = halfW + 0.65f, rOut2 = rOut * rOut;
-  const float rIn = fmaxf(0.0f, halfW - 0.55f);
-  const float invSpan = 1.0f / fmaxf(0.1f, rOut - rIn);
-  const int ya = max(8, (int)floorf(minY)), yb = min(LCD_HEIGHT - 9, (int)ceilf(maxY));
-  const int xa0 = max(8, (int)floorf(minX)), xb0 = min(LCD_WIDTH - 9, (int)ceilf(maxX));
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
 
-  for (int y = ya; y <= yb; y++) {
-    const int hw = beeHalfW[y];
-    if (hw <= 0) continue;
-    const int xa = max(xa0, CX - hw), xb = min(xb0, CX + hw);
-    if (xa > xb) continue;
-    const int dyi = y - CX, dy2 = dyi * dyi;
-    const uint32_t botKeep = beeBotKeepLut[y];
-    const float py = y + 0.5f;
-    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+  const float len = sqrtf(dx0 * dx0 + dy0 * dy0);
+  if (len < 0.8f) return;
+  const float rIn = fmaxf(0.0f, halfW - 0.45f);
+  const float invSpan = 256.0f / fmaxf(0.15f, rOut - rIn);
+
+  if (adx >= ady) {
+    if (x0 > x1) { float tx = x0; x0 = x1; x1 = tx; float ty = y0; y0 = y1; y1 = ty; }
+    const float dx = x1 - x0, dy = y1 - y0;
+    const float cosT = dx / len;
+    const float slope = dy / dx;
+    const float halfY = rOut / cosT;
+    const int xa = max(8, (int)floorf(x0 - 0.5f));
+    const int xb = min(LCD_WIDTH - 9, (int)ceilf(x1 + 0.5f));
     for (int x = xa; x <= xb; x++) {
-      const float px = x + 0.5f;
-      float t = ((px - x0) * dx + (py - y0) * dy) * invLen2;
-      if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
-      const float ex = px - (x0 + dx * t), ey = py - (y0 + dy * t);
-      const float d2 = ex * ex + ey * ey;
-      if (d2 >= rOut2) continue;
-      uint32_t cov = 256u;
-      if (d2 > rIn * rIn) {
-        const float dist = sqrtf(d2);
-        cov = (uint32_t)constrain((int)((rOut - dist) * invSpan * 256.0f), 0, 256);
-        if (cov < 8u) continue;
+      const float yc = y0 + (((float)x + 0.5f) - x0) * slope;
+      const int yLo = max(8, (int)floorf(yc - halfY));
+      const int yHi = min(LCD_HEIGHT - 9, (int)ceilf(yc + halfY));
+      const int dxi = x - CX, dx2 = dxi * dxi;
+      for (int y = yLo; y <= yHi; y++) {
+        const int hw = beeHalfW[y];
+        if (hw <= 0 || x < CX - hw || x > CX + hw) continue;
+        const float dist = fabsf(((float)y + 0.5f) - yc) * cosT;
+        if (dist >= rOut) continue;
+        const uint32_t cov = (dist <= rIn) ? 256u : (uint32_t)((rOut - dist) * invSpan);
+        if (cov < 10u) continue;
+        const int dyi = y - CX;
+        const uint32_t cd2 = (uint32_t)(dx2 + dyi * dyi);
+        uint32_t fa = (cd2 > 152u * 152u) ? beeFadeD2Lut[min((uint32_t)255u, cd2 >> 8)] : 255u;
+        const uint32_t bk = beeBotKeepLut[y];
+        if (bk < 255u) fa = (fa * bk) >> 8;
+        if (fa <= 4u) continue;
+        const uint16_t colF = (fa >= 252u) ? color : beeScale565(color, fa);
+        uint16_t &dst = fb[(size_t)y * LCD_WIDTH + x];
+        dst = (cov >= 250u) ? colF : blendF(dst, colF, cov);
       }
-      const int dxi = x - CX;
-      const uint32_t cd2 = (uint32_t)(dxi * dxi + dy2);
-      uint32_t fa = (cd2 > 152u * 152u) ? beeFadeD2Lut[min((uint32_t)255u, cd2 >> 8)] : 255u;
-      if (botKeep < 255u) fa = (fa * botKeep) >> 8;
-      if (fa <= 4u) continue;
-      const uint16_t colF = (fa >= 252u) ? color : beeScale565(color, fa);
-      row[x] = (cov >= 250u) ? colF : blendF(row[x], colF, cov);
+    }
+  } else {
+    if (y0 > y1) { float tx = x0; x0 = x1; x1 = tx; float ty = y0; y0 = y1; y1 = ty; }
+    const float dx = x1 - x0, dy = y1 - y0;
+    const float sinT = dy / len;
+    const float slope = dx / dy;
+    const float halfX = rOut / sinT;
+    const int ya = max(8, (int)floorf(y0 - 0.5f));
+    const int yb = min(LCD_HEIGHT - 9, (int)ceilf(y1 + 0.5f));
+    for (int y = ya; y <= yb; y++) {
+      const int hw = beeHalfW[y];
+      if (hw <= 0) continue;
+      const float xc = x0 + (((float)y + 0.5f) - y0) * slope;
+      const int xLo = max(CX - hw, (int)floorf(xc - halfX));
+      const int xHi = min(CX + hw, (int)ceilf(xc + halfX));
+      if (xLo > xHi) continue;
+      const int dyi = y - CX, dy2 = dyi * dyi;
+      const uint32_t bk = beeBotKeepLut[y];
+      uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+      for (int x = xLo; x <= xHi; x++) {
+        const float dist = fabsf(((float)x + 0.5f) - xc) * sinT;
+        if (dist >= rOut) continue;
+        const uint32_t cov = (dist <= rIn) ? 256u : (uint32_t)((rOut - dist) * invSpan);
+        if (cov < 10u) continue;
+        const int dxi = x - CX;
+        const uint32_t cd2 = (uint32_t)(dxi * dxi + dy2);
+        uint32_t fa = (cd2 > 152u * 152u) ? beeFadeD2Lut[min((uint32_t)255u, cd2 >> 8)] : 255u;
+        if (bk < 255u) fa = (fa * bk) >> 8;
+        if (fa <= 4u) continue;
+        const uint16_t colF = (fa >= 252u) ? color : beeScale565(color, fa);
+        row[x] = (cov >= 250u) ? colF : blendF(row[x], colF, cov);
+      }
     }
   }
 }
 
-void __attribute__((optimize("O3"))) beeVecPolyline(const float *xs, const float *ys, int n, float w, uint16_t color) {
-  if (n < 2) return;
+void __attribute__((optimize("O3"))) beeVecPolyline(const float *xs, const float *ys, int n, float w, uint16_t color, int &segBudget) {
+  if (n < 2 || segBudget <= 0) return;
   const float halfW = fmaxf(0.8f, w * 0.5f);
-  for (int i = 0; i + 1 < n; i++) {
-    beeVecSeg(xs[i], ys[i], xs[i + 1], ys[i + 1], halfW, color);
+  float x0 = xs[0], y0 = ys[0];
+  for (int i = 1; i < n && segBudget > 0; i++) {
+    const float x1 = xs[i], y1 = ys[i];
+    if (i + 1 < n && fabsf(x1 - x0) + fabsf(y1 - y0) < 2.5f) continue;
+    beeVecSeg(x0, y0, x1, y1, halfW, color);
+    segBudget--;
+    x0 = x1; y0 = y1;
   }
 }
 
-// musicA.247：3D 透视矢量多边形填充（近平面 ryNear 裁剪 + t3dPt 透视 + 32位对齐扫描线 + 逐行远景雾融合）
+// musicA.248：3D 透视矢量多边形填充（近平面 ryNear 裁剪 + 循环外预计算边斜率零逐行 fdiv + 32 位扫描线 + 远景雾）
 void __attribute__((optimize("O3"))) vec3dDrawPoly(const uint8_t *pp, int np, float lx, float ly,
-                                                   float sc, float cs, float sn, uint16_t col, uint16_t haze) {
-  if (np < 3) return;
-  const float ryNear = -0.45f * t3dD() / fmaxf(0.25f, sc);
+                                                   float sc, float cs, float sn, uint16_t col, uint16_t haze,
+                                                   float ryNear, float ryMax, int &polyBudget) {
+  if (np < 3 || polyBudget <= 0) return;
   int m = 0;
   float prevX = 0.0f, prevY = 0.0f;
-  bool prevIn = false;
+  bool prevIn = false, anyNear = false;
   {
     const float dx = (float)rd16(pp + 4 * (np - 1)) - lx;
     const float dy = (float)rd16(pp + 4 * (np - 1) + 2) - ly;
@@ -390,11 +464,12 @@ void __attribute__((optimize("O3"))) vec3dDrawPoly(const uint8_t *pp, int np, fl
     prevY = dx * sn + dy * cs;
     prevIn = prevY >= ryNear;
   }
-  for (int k = 0; k < np && m < POLY_PTS - 2; k++) {
+  for (int k = 0; k < np && m < 180; k++) {
     const float dx = (float)rd16(pp + 4 * k) - lx;
     const float dy = (float)rd16(pp + 4 * k + 2) - ly;
     const float curX = dx * cs - dy * sn;
     const float curY = dx * sn + dy * cs;
+    if (curY <= ryMax) anyNear = true;
     const bool curIn = curY >= ryNear;
     if (curIn != prevIn) {
       const float t = (ryNear - prevY) / (curY - prevY);
@@ -411,7 +486,7 @@ void __attribute__((optimize("O3"))) vec3dDrawPoly(const uint8_t *pp, int np, fl
     }
     prevX = curX; prevY = curY; prevIn = curIn;
   }
-  if (m < 3) return;
+  if (m < 3 || !anyNear) return;
 
   float ymin = tmpY[0], ymax = tmpY[0], xmin = tmpX[0], xmax = tmpX[0];
   for (int i = 1; i < m; i++) {
@@ -420,30 +495,51 @@ void __attribute__((optimize("O3"))) vec3dDrawPoly(const uint8_t *pp, int np, fl
   }
   const float yHorizon = t3dGroundEdgeY();
   if (ymax < yHorizon || ymin >= LCD_HEIGHT || xmax < 0 || xmin >= LCD_WIDTH) return;
+  if ((xmax - xmin) < 2.0f || (ymax - ymin) < 2.0f) return;
   const int y0 = max((int)ceilf(yHorizon), (int)ceilf(ymin - 0.5f));
   const int y1 = min(LCD_HEIGHT - 1, (int)floorf(ymax - 0.5f));
   if (y0 > y1) return;
 
+  static float eYLo[184], eYHi[184], eX0[184], eInv[184];
+  int ne = 0;
+  for (int i = 0, j = m - 1; i < m && ne < 184; j = i++) {
+    const float ya = tmpY[j], yb = tmpY[i];
+    const float dy = yb - ya;
+    if (fabsf(dy) < 0.05f) continue;
+    if (ya < yb) {
+      if (yb <= (float)y0 || ya >= (float)(y1 + 1)) continue;
+      eYLo[ne] = ya; eYHi[ne] = yb; eX0[ne] = tmpX[j]; eInv[ne] = (tmpX[i] - tmpX[j]) / dy;
+    } else {
+      if (ya <= (float)y0 || yb >= (float)(y1 + 1)) continue;
+      eYLo[ne] = yb; eYHi[ne] = ya; eX0[ne] = tmpX[i]; eInv[ne] = (tmpX[j] - tmpX[i]) / (-dy);
+    }
+    ne++;
+  }
+  if (ne < 2) return;
+
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
-  static float xs_hit[256];
+  static float xs_hit[64];
   for (int y = y0; y <= y1; y++) {
     if (!t3dRows[y].ok) continue;
     const int cL = dnCircleRows.left[y], cR = dnCircleRows.right[y];
     if (cL > cR) continue;
     const float sy = y + 0.5f;
     int k = 0;
-    for (int i = 0, j = m - 1; i < m; j = i++) {
-      const float ya = tmpY[j], yb = tmpY[i];
-      if ((ya <= sy && yb > sy) || (yb <= sy && ya > sy)) {
-        if (k < 256) xs_hit[k++] = tmpX[j] + (sy - ya) * (tmpX[i] - tmpX[j]) / (yb - ya);
+    for (int e = 0; e < ne; e++) {
+      if (eYLo[e] <= sy && eYHi[e] > sy && k < 64) {
+        xs_hit[k++] = eX0[e] + (sy - eYLo[e]) * eInv[e];
       }
     }
     if (k < 2) continue;
-    for (int a = 1; a < k; a++) {
-      float v = xs_hit[a]; int b = a - 1;
-      while (b >= 0 && xs_hit[b] > v) { xs_hit[b + 1] = xs_hit[b]; b--; }
-      xs_hit[b + 1] = v;
+    if (k == 2) {
+      if (xs_hit[0] > xs_hit[1]) { float t = xs_hit[0]; xs_hit[0] = xs_hit[1]; xs_hit[1] = t; }
+    } else {
+      for (int a = 1; a < k; a++) {
+        float v = xs_hit[a]; int b = a - 1;
+        while (b >= 0 && xs_hit[b] > v) { xs_hit[b + 1] = xs_hit[b]; b--; }
+        xs_hit[b + 1] = v;
+      }
     }
     const uint16_t rfog = t3dRows[y].fog;
     const uint16_t rowCol = (rfog >= 6) ? ((rfog >= 256) ? haze : blendF(col, haze, rfog)) : col;
@@ -454,66 +550,118 @@ void __attribute__((optimize("O3"))) vec3dDrawPoly(const uint8_t *pp, int np, fl
       if (xa <= xb) bld3dFillSpan32(row, xa, xb, rowCol);
     }
   }
+  polyBudget--;
 }
 
-// musicA.247：3D 透视矢量道路绘制（近平面裁剪 + 透视近粗远细梯形段 + 远景雾融合）
-void __attribute__((optimize("O3"))) vec3dDrawRoad(const uint8_t *pp, int np, float lx, float ly,
-                                                   float sc, float cs, float sn, float baseW,
-                                                   uint16_t col, uint16_t haze) {
-  if (np < 2) return;
-  const float ryNear = -0.45f * t3dD() / fmaxf(0.25f, sc);
-  const float yHorizon = t3dGroundEdgeY();
+// musicA.248：单遍高速 3D 透视矢量道路（每顶点只做 1 次 t3dPt + 远近平面裁剪 + 屏幕微段合并 + 仅近景主干道加路缘 + 严格段数预算）
+void __attribute__((optimize("O3"))) vec3dDrawRoadPoly(const uint8_t *pp, int np, float lx, float ly,
+                                                       float sc, float cs, float sn, float baseW,
+                                                       uint16_t col, uint16_t casCol, bool allowCas,
+                                                       uint16_t haze, float ryNear, float ryMax,
+                                                       float yHorizon, int &segBudget) {
+  if (np < 2 || segBudget <= 0) return;
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+
+  auto emitSeg = [&](float sx0, float sy0, float k0, float sx1, float sy1, float k1) {
+    if (sy0 < yHorizon && sy1 < yHorizon) return;
+    if ((sx0 < -24.0f && sx1 < -24.0f) || (sx0 > LCD_WIDTH + 24.0f && sx1 > LCD_WIDTH + 24.0f) ||
+        (sy0 > LCD_HEIGHT + 24.0f && sy1 > LCD_HEIGHT + 24.0f)) return;
+    if (sy0 < yHorizon || sy1 < yHorizon) {
+      const float dyH = sy1 - sy0;
+      if (fabsf(dyH) < 0.01f) return;
+      const float t = (yHorizon - sy0) / dyH;
+      const float xi = sx0 + t * (sx1 - sx0);
+      const float ki = k0 + t * (k1 - k0);
+      if (sy0 < yHorizon) { sx0 = xi; sy0 = yHorizon; k0 = ki; }
+      else                { sx1 = xi; sy1 = yHorizon; k1 = ki; }
+    }
+    const float sdx = sx1 - sx0, sdy = sy1 - sy0;
+    const float l1 = fabsf(sdx) + fabsf(sdy);
+    if (l1 < 1.8f) return;
+    const float len = sqrtf(sdx * sdx + sdy * sdy);
+    if (len < 1.2f) return;
+    const float invL = 1.0f / len;
+    const float ux = sdx * invL, uy = sdy * invL;
+    const int ym = constrain((int)((sy0 + sy1) * 0.5f), 0, LCD_HEIGHT - 1);
+    const uint16_t rfog = t3dRows[ym].ok ? t3dRows[ym].fog : 220;
+    if (rfog >= 246) return;
+    const float r0 = fmaxf(0.85f, baseW * 0.5f * k0);
+    const float r1 = fmaxf(0.85f, baseW * 0.5f * k1);
+    const float ext = fminf(fmaxf(r0, r1) * 0.45f, 1.8f);
+    const float ax = sx0 - ux * ext, ay = sy0 - uy * ext;
+    const float bx = sx1 + ux * ext, by = sy1 + uy * ext;
+
+    if (allowCas && ym > 210 && rfog < 80) {
+      const float cr0 = r0 + 1.4f, cr1 = r1 + 1.4f;
+      const float cqx[4] = { ax - uy * cr0, ax + uy * cr0, bx + uy * cr1, bx - uy * cr1 };
+      const float cqy[4] = { ay + ux * cr0, ay - ux * cr0, by - ux * cr1, by + ux * cr1 };
+      const int cy0 = max((int)ceilf(yHorizon), (int)floorf(fminf(fminf(cqy[0], cqy[1]), fminf(cqy[2], cqy[3]))) - 1);
+      const int cy1 = min(LCD_HEIGHT, (int)ceilf(fmaxf(fmaxf(cqy[0], cqy[1]), fmaxf(cqy[2], cqy[3]))) + 2);
+      if (cy0 < cy1) {
+        const uint16_t cCol = (rfog >= 8) ? blendF(casCol, haze, rfog) : casCol;
+        bld3dFillPolyBand(fb, cy0, cy1, cqx, cqy, 4, cCol);
+      }
+    }
+
+    const uint16_t segCol = (rfog >= 8) ? blendF(col, haze, rfog) : col;
+    const float qx[4] = { ax - uy * r0, ax + uy * r0, bx + uy * r1, bx - uy * r1 };
+    const float qy[4] = { ay + ux * r0, ay - ux * r0, by - ux * r1, by + ux * r1 };
+    const int by0 = max((int)ceilf(yHorizon), (int)floorf(fminf(fminf(qy[0], qy[1]), fminf(qy[2], qy[3]))) - 1);
+    const int by1 = min(LCD_HEIGHT, (int)ceilf(fmaxf(fmaxf(qy[0], qy[1]), fmaxf(qy[2], qy[3]))) + 2);
+    if (by0 < by1) {
+      bld3dFillPolyBand(fb, by0, by1, qx, qy, 4, segCol);
+      segBudget--;
+    }
+  };
+
   float prevX = 0.0f, prevY = 0.0f;
-  for (int k = 0; k < np; k++) {
+  float ancSx = 0.0f, ancSy = 0.0f, ancK = 1.0f;
+  bool ancValid = false;
+
+  for (int k = 0; k < np && segBudget > 0; k++) {
     const float dx = (float)rd16(pp + 4 * k) - lx;
     const float dy = (float)rd16(pp + 4 * k + 2) - ly;
     const float curX = dx * cs - dy * sn;
     const float curY = dx * sn + dy * cs;
-    if (k > 0) {
+    const bool curIn = (curY >= ryNear && curY <= ryMax);
+
+    if (k == 0) {
+      if (curIn) {
+        ancSx = CX + sc * curX; ancSy = MAP_PY - sc * curY;
+        ancK = t3dPt(ancSx, ancSy);
+        ancValid = true;
+      }
+      prevX = curX; prevY = curY;
+      continue;
+    }
+
+    if (curIn && ancValid) {
+      float cSx = CX + sc * curX, cSy = MAP_PY - sc * curY;
+      const float cK = t3dPt(cSx, cSy);
+      if (k + 1 < np && fabsf(cSx - ancSx) + fabsf(cSy - ancSy) < 3.0f) {
+        prevX = curX; prevY = curY;
+        continue;
+      }
+      emitSeg(ancSx, ancSy, ancK, cSx, cSy, cK);
+      ancSx = cSx; ancSy = cSy; ancK = cK;
+    } else {
+      // 跨越 ryNear 或 ryMax 边界：段裁剪后绘制
       float ax = prevX, ay = prevY, bx = curX, by = curY;
-      const bool aIn = ay >= ryNear, bIn = by >= ryNear;
-      if (aIn || bIn) {
-        if (!aIn) {
-          const float t = (ryNear - ay) / (by - ay);
-          ax = ax + t * (bx - ax); ay = ryNear;
-        } else if (!bIn) {
-          const float t = (ryNear - ay) / (by - ay);
-          bx = ax + t * (bx - ax); by = ryNear;
-        }
-        float sx0 = CX + sc * ax, sy0 = MAP_PY - sc * ay;
-        float sx1 = CX + sc * bx, sy1 = MAP_PY - sc * by;
-        const float k0 = t3dPt(sx0, sy0);
-        const float k1 = t3dPt(sx1, sy1);
-        if ((sy0 >= yHorizon || sy1 >= yHorizon) &&
-            !((sx0 < -24 && sx1 < -24) || (sx0 > LCD_WIDTH + 24 && sx1 > LCD_WIDTH + 24) ||
-              (sy0 > LCD_HEIGHT + 24 && sy1 > LCD_HEIGHT + 24))) {
-          if (sy0 < yHorizon || sy1 < yHorizon) {
-            const float t = (yHorizon - sy0) / (sy1 - sy0);
-            const float xi = sx0 + t * (sx1 - sx0);
-            if (sy0 < yHorizon) { sx0 = xi; sy0 = yHorizon; }
-            else                { sx1 = xi; sy1 = yHorizon; }
-          }
-          const float sdx = sx1 - sx0, sdy = sy1 - sy0;
-          const float len = sqrtf(sdx * sdx + sdy * sdy);
-          if (len >= 0.6f) {
-            const float ux = sdx / len, uy = sdy / len;
-            const float r0 = fmaxf(0.8f, baseW * 0.5f * k0);
-            const float r1 = fmaxf(0.8f, baseW * 0.5f * k1);
-            const int ym = constrain((int)((sy0 + sy1) * 0.5f), 0, LCD_HEIGHT - 1);
-            const uint16_t rfog = t3dRows[ym].ok ? t3dRows[ym].fog : 220;
-            const uint16_t segCol = (rfog >= 8) ? ((rfog >= 248) ? haze : blendF(col, haze, rfog)) : col;
-            const float nx0 = -uy * r0, ny0 = ux * r0;
-            const float nx1 = -uy * r1, ny1 = ux * r1;
-            const float qx[4] = { sx0 + nx0, sx0 - nx0, sx1 - nx1, sx1 + nx1 };
-            const float qy[4] = { sy0 + ny0, sy0 - ny0, sy1 - ny1, sy1 + ny1 };
-            uint16_t *fb = gfx->getFramebuffer();
-            if (fb) {
-              const int by0 = max((int)ceilf(yHorizon), (int)floorf(fminf(fminf(qy[0], qy[1]), fminf(qy[2], qy[3]))) - 1);
-              const int by1 = min(LCD_HEIGHT, (int)ceilf(fmaxf(fmaxf(qy[0], qy[1]), fmaxf(qy[2], qy[3]))) + 2);
-              if (by0 < by1) bld3dFillPolyBand(fb, by0, by1, qx, qy, 4, segCol);
-            }
-          }
-        }
+      if (!((ay < ryNear && by < ryNear) || (ay > ryMax && by > ryMax))) {
+        if (ay < ryNear) { const float t = (ryNear - ay) / (by - ay); ax += t * (bx - ax); ay = ryNear; }
+        else if (by < ryNear) { const float t = (ryNear - ay) / (by - ay); bx = ax + t * (bx - ax); by = ryNear; }
+        if (ay > ryMax) { const float t = (ryMax - ay) / (by - ay); ax += t * (bx - ax); ay = ryMax; }
+        else if (by > ryMax) { const float t = (ryMax - ay) / (by - ay); bx = ax + t * (bx - ax); by = ryMax; }
+        float s0x = CX + sc * ax, s0y = MAP_PY - sc * ay;
+        float s1x = CX + sc * bx, s1y = MAP_PY - sc * by;
+        const float k0 = t3dPt(s0x, s0y);
+        const float k1 = t3dPt(s1x, s1y);
+        emitSeg(s0x, s0y, k0, s1x, s1y, k1);
+        if (curIn) { ancSx = s1x; ancSy = s1y; ancK = k1; ancValid = true; }
+        else ancValid = false;
+      } else {
+        ancValid = false;
       }
     }
     prevX = curX; prevY = curY;

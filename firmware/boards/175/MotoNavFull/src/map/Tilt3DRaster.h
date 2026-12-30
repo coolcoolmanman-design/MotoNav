@@ -46,10 +46,9 @@ static bool t3dUseBack = false;
 static int t3dBackU = 0, t3dBackV = 0;
 
 // 屏幕行 → 位图采样起点/步长；同时准备本帧的颜色。必须在 RM.pal 填好之后调用。
-static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool buildings) {
+static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool buildings, bool forceThemePal = false) {
   const bool dn = isGlassStyle();
-  const bool mf3d = isMapfc3dMode();
-  const bool pr = isPrism3dPipeline();
+  const bool pr = isPrismStyle();
   const bool fullCircle = dn || pr;
   t3dUseBack = rasterBackValid && rasterBackHeader.frame == rasterFrame && !rasterViceValid && rasterBackBuf != nullptr && rasMpp > 0.0f;
   t3dBackU = t3dUseBack ? (int)lroundf((rasX0 - rasterBackHeader.x0) / rasMpp) : 0;
@@ -57,45 +56,32 @@ static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool bu
   t3dSyncBg();
 #if T3D_OWN_PALETTE
   if (pr) {
-    // musicA.227/247：样式19「立体城市3D」与海外样式18「晨昏双景」共用自研矢量 3D 棱柱管线
-    if (!rasHasPal) {
-      if (mf3d) {
-        const uint16_t pad = nightOn ? MFC3D_N_PAD : MFC3D_D_PAD;
-        RM.pal[0] = nightOn ? MFC3D_N_GROUND : MFC3D_D_GROUND;
-        RM.pal[1] = nightOn ? MFC3D_N_ROAD   : MFC3D_D_ROAD;
-        RM.pal[2] = nightOn ? MFC3D_N_PARK   : MFC3D_D_PARK;
-        RM.pal[3] = nightOn ? MFC3D_N_WATER  : MFC3D_D_WATER;
-        RM.pal[4] = RM.pal[5] = RM.pal[6] = RM.pal[7] = pad;
-        RM.pal[8]  = nightOn ? MFC3D_N_ROAD_CAS : MFC3D_D_ROAD_CAS;
-        RM.pal[9]  = nightOn ? MFC3D_N_ROAD_ART : MFC3D_D_ROAD_ART;
-        RM.pal[10] = nightOn ? MFC3D_N_SHADOW   : MFC3D_D_SHADOW;
-        RM.pal[11] = RM.pal[12] = pad;
-      } else {
-        const uint16_t pad = nightOn ? PRISM_N_PAD : PRISM_D_PAD;
-        RM.pal[0] = nightOn ? PRISM_N_GROUND : PRISM_D_GROUND;
-        RM.pal[1] = nightOn ? PRISM_N_ROAD   : PRISM_D_ROAD;
-        RM.pal[2] = nightOn ? PRISM_N_PARK   : PRISM_D_PARK;
-        RM.pal[3] = nightOn ? PRISM_N_WATER  : PRISM_D_WATER;
-        RM.pal[4] = RM.pal[5] = RM.pal[6] = RM.pal[7] = pad;
-        RM.pal[8]  = nightOn ? PRISM_N_ROAD_CAS : PRISM_D_ROAD_CAS;
-        RM.pal[9]  = nightOn ? PRISM_N_ROAD_ART : PRISM_D_ROAD_ART;
-        RM.pal[10] = nightOn ? PRISM_N_SHADOW   : PRISM_D_SHADOW;
-        RM.pal[11] = RM.pal[12] = pad;
-      }
+    // musicA.227：样式19「立体城市3D」地面专用调色板（冷蓝灰地 / 亮白路 / 清晰路缘 / 建筑基底垫色）
+    if (!rasHasPal || forceThemePal) {
+      const uint16_t pad = nightOn ? PRISM_N_PAD : PRISM_D_PAD;
+      RM.pal[0] = nightOn ? PRISM_N_GROUND : PRISM_D_GROUND;
+      RM.pal[1] = nightOn ? PRISM_N_ROAD   : PRISM_D_ROAD;
+      RM.pal[2] = nightOn ? PRISM_N_PARK   : PRISM_D_PARK;
+      RM.pal[3] = nightOn ? PRISM_N_WATER  : PRISM_D_WATER;
+      RM.pal[4] = RM.pal[5] = RM.pal[6] = RM.pal[7] = pad;
+      RM.pal[8]  = nightOn ? PRISM_N_ROAD_CAS : PRISM_D_ROAD_CAS;
+      RM.pal[9]  = nightOn ? PRISM_N_ROAD_ART : PRISM_D_ROAD_ART;
+      RM.pal[10] = nightOn ? PRISM_N_SHADOW   : PRISM_D_SHADOW;
+      RM.pal[11] = RM.pal[12] = pad;
     }
   } else if (dn) {
-    // musicA.147c / Option B 样式16「昼夜通透」：地面直接用主题表，扩展索引 8..12 负责路缘描边/投影/高层楼顶
-    if (!rasHasPal) {
+    // musicA.147c / Option B 样式16「晨昏双景(昼夜通透)」：地面直接用主题表，扩展索引 8..12 负责路缘描边/投影/高层楼顶
+    if (!rasHasPal || forceThemePal) {
       RM.pal[0] = C_BLOCK; RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
       RM.pal[4] = RM.pal[6] = nightOn ? DN_N_ROOF : DN_D_ROOF;
       RM.pal[5] = RM.pal[7] = nightOn ? DN_N_ROOF_E : DN_D_ROOF_E;
-      RM.pal[8]  = nightOn ? DN_N_ROAD_CAS : DN_D_ROAD_CAS;
+      RM.pal[8]  = nightOn ? DN_N_ROAD_CAS : (uint16_t)0x7BF2;
       RM.pal[9]  = nightOn ? DN_N_ROAD_ART : DN_D_ROAD_ART;
       RM.pal[10] = nightOn ? DN_N_SHADOW   : DN_D_SHADOW;
       RM.pal[11] = nightOn ? DN_N_ROOF_T   : DN_D_ROOF_T;
       RM.pal[12] = nightOn ? DN_N_ROOF_E   : DN_D_ROOF_E;
     }
-  } else if (!rasHasPal) {
+  } else if (!rasHasPal || forceThemePal) {
     RM.pal[0] = nightOn ? T3D_N_GROUND : T3D_D_GROUND;
     RM.pal[1] = nightOn ? T3D_N_ROAD   : T3D_D_ROAD;
     RM.pal[2] = nightOn ? T3D_N_PARK   : T3D_D_PARK;
@@ -106,23 +92,23 @@ static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool bu
     RM.pal[5] = RM.pal[7] = nightOn ? T3D_N_ROOF_E : T3D_D_ROOF_E;
   }
 #endif
-  const uint16_t roof = pr ? (mf3d ? (nightOn ? MFC3D_N_ROOF : MFC3D_D_ROOF) : (nightOn ? PRISM_N_ROOF : PRISM_D_ROOF))
+  const uint16_t roof = pr ? (nightOn ? PRISM_N_ROOF : PRISM_D_ROOF)
                            : (dn ? (nightOn ? DN_N_ROOF : DN_D_ROOF)
                                  : (nightOn ? T3D_N_ROOF : T3D_D_ROOF));
-  const uint16_t wall = pr ? (mf3d ? (nightOn ? MFC3D_N_WALL_MID : MFC3D_D_WALL_MID) : (nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID))
+  const uint16_t wall = pr ? (nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID)
                            : (dn ? (nightOn ? DN_N_WALL : DN_D_WALL)
                                  : (nightOn ? T3D_N_WALL : T3D_D_WALL));
-  const uint16_t roofE = pr ? (mf3d ? (nightOn ? MFC3D_N_ROOF_E : MFC3D_D_ROOF_E) : (nightOn ? PRISM_N_ROOF_E : PRISM_D_ROOF_E))
+  const uint16_t roofE = pr ? (nightOn ? PRISM_N_ROOF_E : PRISM_D_ROOF_E)
                             : (dn ? (nightOn ? DN_N_ROOF_E : DN_D_ROOF_E)
                                   : (nightOn ? T3D_N_ROOF_E : T3D_D_ROOF_E));
   const float blend = t3dDrawnBlend();
   T3dSt.ext = !pr && buildings && T3D_QUALITY > 0 && !rasHasPal && blend >= 0.15f;
   T3dSt.glass2Tier = (styleIdx() == ST_DAYNIGHT_GLASS);
   T3dSt.prism3d = pr;
-  T3dSt.haze   = pr ? (mf3d ? (nightOn ? MFC3D_N_HAZE : MFC3D_D_HAZE) : (nightOn ? PRISM_N_HAZE : PRISM_D_HAZE)) : RM.pal[0];
-  T3dSt.skyTop = pr ? (mf3d ? (nightOn ? MFC3D_N_SKY  : MFC3D_D_SKY)  : (nightOn ? PRISM_N_SKY  : PRISM_D_SKY))  : T3dSt.haze;
+  T3dSt.haze   = pr ? (nightOn ? PRISM_N_HAZE : PRISM_D_HAZE) : RM.pal[0];
+  T3dSt.skyTop = pr ? (nightOn ? PRISM_N_SKY  : PRISM_D_SKY)  : T3dSt.haze;
   T3dSt.roofL = roof;
-  T3dSt.roofT = pr ? (mf3d ? (nightOn ? MFC3D_N_ROOF_T : MFC3D_D_ROOF_T) : (nightOn ? PRISM_N_ROOF_T : PRISM_D_ROOF_T))
+  T3dSt.roofT = pr ? (nightOn ? PRISM_N_ROOF_T : PRISM_D_ROOF_T)
                    : (T3dSt.glass2Tier ? (nightOn ? DN_N_ROOF_T : DN_D_ROOF_T)
                                        : (nightOn ? blendF(roof, C_WHITE, 40) : roof));
   T3dSt.roofLe = roofE;                                   // musicA.142：轮廓不再按 roof 混黑，直接给深灰

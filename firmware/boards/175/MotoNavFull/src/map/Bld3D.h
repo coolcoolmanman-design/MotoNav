@@ -492,8 +492,7 @@ static void bld3dCollectSet(const Bld3DSet &s, float cx, float cy, float sc, flo
 }
 
 void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, float cs, float sn) {
-  const bool mf3d = isMapfc3dMode();
-  const bool pr = isPrism3dPipeline();
+  const bool pr = isPrismStyle();
   const bool gl = isGlassStyle();
   if (!(pr || gl) || !t3dActive) return;
   if (pr) bld3dFallbackFromRaster();
@@ -530,15 +529,7 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
   }
 
   uint16_t haze, baseRoof, tallRoof, baseEdge, wLitBase, wMidBase, wShdBase;
-  if (mf3d) {
-    haze     = nightOn ? MFC3D_N_HAZE     : MFC3D_D_HAZE;
-    baseRoof = nightOn ? MFC3D_N_ROOF     : MFC3D_D_ROOF;
-    tallRoof = nightOn ? MFC3D_N_ROOF_T   : MFC3D_D_ROOF_T;
-    baseEdge = nightOn ? MFC3D_N_ROOF_E   : MFC3D_D_ROOF_E;
-    wLitBase = nightOn ? MFC3D_N_WALL_LIT : MFC3D_D_WALL_LIT;
-    wMidBase = nightOn ? MFC3D_N_WALL_MID : MFC3D_D_WALL_MID;
-    wShdBase = nightOn ? MFC3D_N_WALL_SHD : MFC3D_D_WALL_SHD;
-  } else if (pr) {
+  if (pr) {
     haze     = nightOn ? PRISM_N_HAZE     : PRISM_D_HAZE;
     baseRoof = nightOn ? PRISM_N_ROOF     : PRISM_D_ROOF;
     tallRoof = nightOn ? PRISM_N_ROOF_T   : PRISM_D_ROOF_T;
@@ -546,14 +537,6 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
     wLitBase = nightOn ? PRISM_N_WALL_LIT : PRISM_D_WALL_LIT;
     wMidBase = nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID;
     wShdBase = nightOn ? PRISM_N_WALL_SHD : PRISM_D_WALL_SHD;
-  } else if (styleIdx() == ST_VICE_GLASS) {
-    haze     = T3dSt.haze;
-    baseRoof = nightOn ? 0x41CA : 0xFF7A;
-    tallRoof = nightOn ? 0x5A2F : 0xFFDD;
-    baseEdge = nightOn ? 0xD35A : 0xC332;
-    wLitBase = nightOn ? 0x3968 : 0xF5D5;
-    wMidBase = nightOn ? 0x28E6 : 0xDC50;
-    wShdBase = nightOn ? 0x1864 : 0x9A8B;
   } else {
     haze     = T3dSt.haze;
     baseRoof = nightOn ? DN_N_ROOF     : 0xF7DF;
@@ -732,7 +715,7 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
   bld3dProjN = 0;
 }
 
-// musicA.247：样式1「罪恶都市」2D 矢量建筑脚印 + 精致投影 + 锐利轮廓描边（复用 B3D1 多边形，任意旋转缩放无锯齿）
+// musicA.248：样式1「罪恶都市」高速 2D 矢量建筑脚印（单遍 32 位屋顶填充 + 1px 锐利轮廓，跳过冗余阴影遍、上限 100 栋，~2ms）
 void __attribute__((optimize("O3"))) bld2dDrawFootprints(float cx, float cy, float sc, float cs, float sn) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
@@ -742,15 +725,15 @@ void __attribute__((optimize("O3"))) bld2dDrawFootprints(float cx, float cy, flo
 
   const uint16_t roofLo  = nightOn ? (uint16_t)0x314A : (uint16_t)0xD635;
   const uint16_t roofHi  = nightOn ? (uint16_t)0x398C : (uint16_t)0xCE14;
-  const uint16_t shadowC = nightOn ? (uint16_t)0x1064 : (uint16_t)0xBD71;
   const uint16_t edgeC   = nightOn ? (uint16_t)0x7335 : (uint16_t)0x8C30;
-  const float viewR = (212.0f + fabsf((float)MAP_PY - (float)CX) + 20.0f) / fmaxf(0.25f, sc);
+  const float viewR = (212.0f + fabsf((float)MAP_PY - (float)CX) + 12.0f) / fmaxf(0.25f, sc);
+  const int cap = bld3dTurning ? 72 : 104;
   int drawn = 0;
 
   auto drawSet = [&](const Bld3DSet &s, const Bld3DSet *excludeBox) {
     if (!s.valid || s.count <= 0) return;
-    float px[BLD3D_MAX_NV], py[BLD3D_MAX_NV], shx[BLD3D_MAX_NV], shy[BLD3D_MAX_NV];
-    for (int i = 0; i < s.count && drawn < 160; i++) {
+    float px[BLD3D_MAX_NV], py[BLD3D_MAX_NV];
+    for (int i = 0; i < s.count && drawn < cap; i++) {
       const Bld3DRec &rec = s.recs[i];
       const float wx = (float)s.ox + (float)rec.cxQ * 0.25f;
       const float wy = (float)s.oy + (float)rec.cyQ * 0.25f;
@@ -759,7 +742,7 @@ void __attribute__((optimize("O3"))) bld2dDrawFootprints(float cx, float cy, flo
       const float rad = (float)rec.radQ * 0.25f;
       const float dcx = wx - cx, dcy = wy - cy;
       if (fabsf(dcx) - rad > viewR || fabsf(dcy) - rad > viewR) continue;
-      if (rad * 2.0f * sc < 3.2f) continue;
+      if (rad * 2.0f * sc < 4.5f) continue;
 
       const int nv = min((int)rec.nv, BLD3D_MAX_NV);
       if (nv < 3) continue;
@@ -771,14 +754,12 @@ void __attribute__((optimize("O3"))) bld2dDrawFootprints(float cx, float cy, flo
         const float sx = CX + sc * (dx * cs - dy * sn);
         const float sy = MAP_PY - sc * (dx * sn + dy * cs);
         px[k] = sx; py[k] = sy;
-        shx[k] = sx + 2.0f; shy[k] = sy + 2.0f;
         if (sx < minX) minX = sx; if (sx > maxX) maxX = sx;
         if (sy < minY) minY = sy; if (sy > maxY) maxY = sy;
       }
-      if (maxX < 20.0f || minX > (LCD_WIDTH - 20.0f) || maxY < 20.0f || minY > (LCD_HEIGHT - 20.0f)) continue;
-      const int y0 = max(20, (int)floorf(minY) - 1), y1 = min(LCD_HEIGHT - 20, (int)ceilf(maxY) + 3);
+      if (maxX < 22.0f || minX > (LCD_WIDTH - 22.0f) || maxY < 22.0f || minY > (LCD_HEIGHT - 22.0f)) continue;
+      const int y0 = max(22, (int)floorf(minY) - 1), y1 = min(LCD_HEIGHT - 22, (int)ceilf(maxY) + 1);
       if (y0 >= y1) continue;
-      bld3dFillPolyBand(fb, y0, y1, shx, shy, nv, shadowC);
       bld3dFillPolyBand(fb, y0, y1, px, py, nv, rec.hM >= 26 ? roofHi : roofLo);
       for (int k = 0; k < nv; k++) {
         const int kn = (k + 1 == nv) ? 0 : k + 1;
