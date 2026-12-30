@@ -22,7 +22,7 @@
 #define WF_COUNT      13
 #define WF_COUNT_V1   12
 #define WF_MAX_SLOTS  8
-#define WF_COMP_COUNT 14  // 0..11 活插件 + 12=隐藏(兼容NVS) + 13=今日日程
+#define WF_COMP_COUNT 15  // 0..11 活插件 + 12=隐藏(兼容NVS) + 13=今日日程 + 14=日期星期
 
 enum WfComp : uint8_t {
   WFC_WEATHER  = 0,
@@ -38,7 +38,8 @@ enum WfComp : uint8_t {
   WFC_BATTERY  = 10,
   WFC_LEAN     = 11,
   WFC_NONE     = 12,
-  WFC_CALENDAR = 13
+  WFC_CALENDAR = 13,
+  WFC_DATE     = 14
 };
 
 enum WfMid : uint8_t {
@@ -114,7 +115,7 @@ static const char *WF_NAMES[WF_COUNT] = {
 };
 
 static const char *WF_PAL_NAMES[5]   = { "ULTRA", "AURORA", "VOLT", "HERMES", "TITAN" };
-static const char *WF_COMP_NAMES[14] = { "TEMP","RAIN","AQI","UVI","COMPASS","SUN","RINGS","TPMS","MUSIC","BPM","BAT","LEAN","OFF","CALENDAR" };
+static const char *WF_COMP_NAMES[15] = { "TEMP","RAIN","AQI","UVI","COMPASS","SUN","RINGS","TPMS","MUSIC","BPM","BAT","LEAN","OFF","CALENDAR","DATE" };
 static const char *WF_MID_NAMES[8]   = { "HR BAR","RAIN BAR","MUSIC","COMPASS","ZELDA","GTA VI","SHENHUA","CALENDAR" };
 static const char *WF_HERO_NAMES[6]  = { "PURE","ZELDA","GTA VI","SHENHUA","RIDER","CUSTOM" };
 
@@ -146,7 +147,7 @@ static int16_t  wfRoadHdg = 0;
 static bool     wfRoadValid = false;
 static unsigned long wfRoadAt = 0;
 
-// 今日骑行三环 & 日出日落/指南针数据（#TODAY）
+// 今日骑行/健康活力三环 & 日出日落/指南针数据（#TODAY）
 static int wfTodayKm10  = 0;
 static int wfTodayMin   = 0;
 static int wfTodayKcal  = 0;
@@ -154,6 +155,56 @@ static int wfTodayTrips = 0;
 static int wfHeadingDeg = 45;
 static int wfSunriseMin = 6 * 60 + 48;
 static int wfSunsetMin  = 17 * 60 + 12;
+// musicA.247：扩展三环千分比（0..1000+，-1 表示旧协议回退骑行公式）+ 来源（0骑行 / 1Apple健康 / 2计步+骑行）
+static int wfRingPerm[3] = { -1, -1, -1 };
+static uint8_t wfRingMode = 0;
+
+static void wfCalcRingFracs(float out[3]) {
+  if (wfRingPerm[0] >= 0) {
+    for (int i = 0; i < 3; i++) out[i] = constrain(wfRingPerm[i] / 1000.0f, 0.08f, 0.98f);
+  } else {
+    out[0] = constrain(wfTodayKm10 / 300.0f, 0.14f, 0.96f);
+    out[1] = constrain(wfTodayMin  / 60.0f,  0.14f, 0.96f);
+    out[2] = constrain(wfTodayKcal / 500.0f, 0.14f, 0.96f);
+  }
+}
+
+// musicA.247：16×16 4-bit 抗锯齿中文星期字模（周 日 一 二 三 四 五 六，总计仅 1KB Flash）
+static const uint8_t WF_CN_WD_GLYPHS[8][128] = {
+  { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x08,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x00,0x08,0xFD,0xBB,0xBF,0xEB,0xBB,0xFF,0x00,0x08,0xF7,0x00,0x3F,0xB0,0x00,0xFF,0x00,0x08,0xF7,0xBF,0xFF,0xFF,0xF4,0xFF,0x00,0x08,0xF7,0x46,0x8F,0xC6,0x62,0xFF,0x00,0x08,0xF9,0xFF,0xFF,0xFF,0xF9,0xFF,0x00,0x08,0xF8,0x77,0x77,0x77,0x74,0xFF,0x00,0x09,0xF6,0x6F,0xFF,0xFF,0xD0,0xFF,0x00,0x0A,0xF6,0x6F,0xA6,0x6F,0xD0,0xFF,0x00,0x0C,0xF4,0x6F,0xFF,0xFF,0xD0,0xFF,0x00,0x1F,0xF1,0x6F,0xA6,0x66,0x50,0xFF,0x00,0x5F,0xD0,0x6F,0x70,0x01,0x04,0xFE,0x00,0xBF,0x80,0x00,0x00,0x0C,0xFF,0xFB,0x00,0x1B,0x10,0x00,0x00,0x08,0xED,0xB2,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 },
+  { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x04,0xFF,0xFF,0xFF,0xFF,0xFF,0xF5,0x00,0x04,0xFF,0xFF,0xFF,0xFF,0xFF,0xF5,0x00,0x04,0xFF,0x11,0x11,0x11,0x1E,0xF5,0x00,0x04,0xFF,0x00,0x00,0x00,0x0E,0xF5,0x00,0x04,0xFF,0x00,0x00,0x00,0x0E,0xF5,0x00,0x04,0xFF,0xFF,0xFF,0xFF,0xFF,0xF5,0x00,0x04,0xFF,0xFF,0xFF,0xFF,0xFF,0xF5,0x00,0x04,0xFF,0x00,0x00,0x00,0x0E,0xF5,0x00,0x04,0xFF,0x00,0x00,0x00,0x0E,0xF5,0x00,0x04,0xFF,0x00,0x00,0x00,0x0E,0xF5,0x00,0x04,0xFF,0x00,0x00,0x00,0x0E,0xF5,0x00,0x04,0xFF,0xFF,0xFF,0xFF,0xFF,0xF5,0x00,0x04,0xFF,0xFF,0xFF,0xFF,0xFF,0xF5,0x00,0x04,0xFF,0x11,0x11,0x11,0x1E,0xF5,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 },
+  { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x8F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x90,0x36,0x66,0x66,0x66,0x66,0x66,0x66,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 },
+  { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x07,0xFF,0xFF,0xFF,0xFF,0xFF,0xF7,0x00,0x07,0xFF,0xFF,0xFF,0xFF,0xFF,0xF7,0x00,0x01,0x33,0x33,0x33,0x33,0x33,0x31,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x8F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x80,0x8F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x80,0x24,0x44,0x44,0x44,0x44,0x44,0x44,0x20,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 },
+  { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x0A,0xFF,0xFF,0xFF,0xFF,0xFF,0xF9,0x00,0x0A,0xFF,0xFF,0xFF,0xFF,0xFF,0xF9,0x00,0x02,0x33,0x33,0x33,0x33,0x33,0x32,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xF0,0x00,0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xF0,0x00,0x00,0x22,0x22,0x22,0x22,0x22,0x20,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x8F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x90,0x8F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x90,0x13,0x33,0x33,0x33,0x33,0x33,0x33,0x20,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 },
+  { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x1F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x10,0x1F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x10,0x1F,0xF0,0x4F,0xA0,0xDF,0x10,0xFF,0x10,0x1F,0xF0,0x4F,0xA0,0xDF,0x10,0xFF,0x10,0x1F,0xF0,0x4F,0xA0,0xDF,0x10,0xFF,0x10,0x1F,0xF0,0x4F,0xA0,0xDF,0x10,0xFF,0x10,0x1F,0xF0,0x6F,0x90,0xDF,0x30,0xFF,0x10,0x1F,0xF0,0xBF,0x50,0xCF,0xFD,0xFF,0x10,0x1F,0xF7,0xFE,0x10,0x5D,0xEA,0xFF,0x10,0x1F,0xF7,0xE5,0x00,0x00,0x00,0xFF,0x10,0x1F,0xF0,0x10,0x00,0x00,0x00,0xFF,0x10,0x1F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x10,0x1F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x10,0x1F,0xF0,0x00,0x00,0x00,0x00,0xFF,0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 },
+  { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x3F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x10,0x2D,0xDD,0xDF,0xFD,0xDD,0xDD,0xDD,0x10,0x00,0x00,0x2F,0xF1,0x00,0x00,0x00,0x00,0x00,0x00,0x5F,0xD0,0x00,0x00,0x00,0x00,0x00,0x00,0x7F,0xB0,0x00,0x00,0x00,0x00,0x0C,0xFF,0xFF,0xFF,0xFF,0xFF,0x90,0x00,0x0A,0xDD,0xFF,0xDD,0xDD,0xEF,0x90,0x00,0x00,0x00,0xFF,0x30,0x00,0x8F,0x90,0x00,0x00,0x02,0xFF,0x10,0x00,0x8F,0x90,0x00,0x00,0x05,0xFD,0x00,0x00,0x8F,0x90,0x00,0x00,0x07,0xFB,0x00,0x00,0x8F,0x90,0x00,0x00,0x0A,0xF8,0x00,0x00,0x8F,0x90,0x00,0xBF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xC0,0x9D,0xDD,0xDD,0xDD,0xDD,0xDD,0xDD,0xA0,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 },
+  { 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0x7C,0x20,0x00,0x00,0x00,0x00,0x00,0x01,0xDF,0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x4E,0x91,0x00,0x00,0x00,0x8F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xA0,0x8F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xA0,0x11,0x11,0x11,0x11,0x11,0x11,0x11,0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x01,0xC5,0x00,0x07,0xB0,0x00,0x00,0x00,0x0A,0xFF,0x20,0x3F,0xF9,0x00,0x00,0x00,0x4F,0xF7,0x00,0x07,0xFF,0x60,0x00,0x02,0xEF,0xC0,0x00,0x00,0xAF,0xF3,0x00,0x1C,0xFE,0x20,0x00,0x00,0x1D,0xFD,0x10,0x8F,0xF4,0x00,0x00,0x00,0x04,0xFF,0x90,0x09,0x70,0x00,0x00,0x00,0x00,0x88,0x10,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00 }
+};
+
+static void wfDrawCnGlyph16(int x0, int y0, int idx, uint16_t col) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || idx < 0 || idx >= 8) return;
+  const uint8_t *g = WF_CN_WD_GLYPHS[idx];
+  for (int r = 0; r < 16; r++) {
+    int py = y0 + r;
+    if ((unsigned)py >= (unsigned)LCD_HEIGHT) continue;
+    uint16_t *dst = fb + (size_t)py * LCD_WIDTH;
+    const uint8_t *src = g + r * 8;
+    for (int c = 0; c < 16; c++) {
+      int px = x0 + c;
+      if ((unsigned)px >= (unsigned)LCD_WIDTH) continue;
+      uint8_t b = src[c >> 1];
+      uint8_t a = (c & 1) ? (b & 0x0F) : (b >> 4);
+      if (a) dst[px] = gaBlend(a, col, dst[px]);
+    }
+  }
+}
+
+static void wfDrawCnWeekday(int cx, int cy, int wd0to6, uint16_t col) {
+  const int g2 = 1 + (wd0to6 % 7);   // 0=周日→1, 1=周一→2 ... 6=周六→7
+  wfDrawCnGlyph16(cx - 17, cy - 8, 0, col);
+  wfDrawCnGlyph16(cx + 1,  cy - 8, g2, col);
+}
 
 // 今日系统日程数据（#CAL,<count>,<nextHHMM>,<minsLeft> + Slot 11 中文位图）
 static int wfCalCount    = -1;       // -1=未同步, 0=今天无日程, >0=今日剩余日程数
@@ -165,7 +216,8 @@ String pendingWfAck = "";
 static uint8_t wfCycleComp(uint8_t cur) {
   if (cur < 11) return (uint8_t)(cur + 1);
   if (cur == 11) return WFC_CALENDAR;
-  if (cur == WFC_CALENDAR) return WFC_NONE;
+  if (cur == WFC_CALENDAR) return WFC_DATE;
+  if (cur == WFC_DATE) return WFC_NONE;
   return 0;
 }
 
@@ -322,12 +374,21 @@ void wfHandleCmd(const String &m) {
 
 void wfHandleTodayCmd(const String &m) {
   int km10 = 0, mn = 0, kc = 0, tr = 0, hdg = wfHeadingDeg, sr = wfSunriseMin, ss = wfSunsetMin;
-  int cnt = sscanf(m.c_str(), "#TODAY,%d,%d,%d,%d,%d,%d,%d", &km10, &mn, &kc, &tr, &hdg, &sr, &ss);
+  int r0 = -1, r1 = -1, r2 = -1, rm = 0;
+  int cnt = sscanf(m.c_str(), "#TODAY,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+                   &km10, &mn, &kc, &tr, &hdg, &sr, &ss, &r0, &r1, &r2, &rm);
   if (cnt >= 4) {
     wfTodayKm10 = max(0, km10); wfTodayMin = max(0, mn); wfTodayKcal = max(0, kc); wfTodayTrips = max(0, tr);
     if (cnt >= 5 && hdg >= 0 && hdg < 360) wfHeadingDeg = hdg;
     if (cnt >= 6 && sr > 0 && sr < 1440) wfSunriseMin = sr;
     if (cnt >= 7 && ss > 0 && ss < 1440) wfSunsetMin = ss;
+    if (cnt >= 10 && r0 >= 0 && r1 >= 0 && r2 >= 0) {
+      wfRingPerm[0] = r0; wfRingPerm[1] = r1; wfRingPerm[2] = r2;
+      wfRingMode = (cnt >= 11) ? (uint8_t)constrain(rm, 0, 2) : 1;
+    } else {
+      wfRingPerm[0] = wfRingPerm[1] = wfRingPerm[2] = -1;
+      wfRingMode = 0;
+    }
     wfDirty = true;
   }
 }
@@ -586,7 +647,7 @@ static uint32_t wfNikeCalcHash(const WfFaceCfg &c) {
   h = h * 31u + (uint32_t)(batPct + 10);
   h = h * 31u + (uint32_t)(tpValid ? tpFrontKpa : 0);
   h = h * 31u + (uint32_t)(musicPlaying ? 2 : (musicHave ? 1 : 0));
-  h = h * 31u + (uint32_t)(wfTodayKm10 + wfCalCount * 17 + (wxAQI + 2) * 3 + (wxUVI + 2) * 7 + (cyc.hr * 5));
+  h = h * 31u + (uint32_t)(wfTodayKm10 + wfRingPerm[0] + wfCalCount * 17 + (wxAQI + 2) * 3 + (wxUVI + 2) * 7 + (cyc.hr * 5));
   return h;
 }
 
@@ -1198,11 +1259,20 @@ static void wfBuildComp(uint8_t id, WfCompView &v) {
       v.frac = toSet ? constrain((float)(curM - wfSunriseMin) / (float)max(60, wfSunsetMin - wfSunriseMin), 0.08f, 0.96f) : 0.25f;
       break;
     }
-    case WFC_RINGS:
-      strcpy(v.shortLb, "KM"); snprintf(v.val, sizeof(v.val), "%.1f", wfTodayKm10 / 10.0f);
-      strcpy(v.sub, "RIDE"); v.colA = 0xF889; v.colM = 0x9745; v.colB = 0x06DF;
-      v.frac = constrain(wfTodayKm10 / 300.0f, 0.10f, 0.96f);
+    case WFC_RINGS: {
+      float rf[3]; wfCalcRingFracs(rf);
+      if (wfRingMode >= 1) {
+        strcpy(v.shortLb, "ACT");
+        snprintf(v.val, sizeof(v.val), "%d", wfTodayKcal);
+        snprintf(v.sub, sizeof(v.sub), "%dM", wfTodayMin);
+      } else {
+        strcpy(v.shortLb, "KM"); snprintf(v.val, sizeof(v.val), "%.1f", wfTodayKm10 / 10.0f);
+        strcpy(v.sub, "RIDE");
+      }
+      v.colA = 0xF889; v.colM = 0x9745; v.colB = 0x06DF;
+      v.frac = rf[0];
       break;
+    }
     case WFC_TPMS:
       strcpy(v.shortLb, "TPMS");
       if (tpValid) {
@@ -1215,8 +1285,8 @@ static void wfBuildComp(uint8_t id, WfCompView &v) {
       break;
     case WFC_MUSIC:
       strcpy(v.shortLb, "MUS");
-      strcpy(v.val, musicPlaying ? "ON" : (musicHave ? "II" : "--"));
-      strcpy(v.sub, musicPlaying ? "PLAY" : "TAP");
+      strcpy(v.val, musicPlaying ? "PLAY" : (musicHave ? "PAUSE" : "--"));
+      strcpy(v.sub, musicPlaying ? "PLAY" : (musicHave ? "PAUSE" : "TAP"));
       v.colA = 0x3DFD; v.colM = 0x6C9F; v.colB = 0xB47F; v.frac = musicPlaying ? 0.78f : 0.18f;
       break;
     case WFC_HR:
@@ -1263,6 +1333,17 @@ static void wfBuildComp(uint8_t id, WfCompView &v) {
       }
       break;
     }
+    case WFC_DATE: {
+      int Y = 2026, Mo = 12, D = 29, H = 10, Mi = 9, S = 0;
+      static const char *WD[7] = {"SUN","MON","TUE","WED","THU","FRI","SAT"};
+      if (clkSyncMs) clkNow(Y, Mo, D, H, Mi, S);
+      strcpy(v.shortLb, WD[csWeekday(Y, Mo, D) % 7]);
+      snprintf(v.val, sizeof(v.val), "%d", D);
+      snprintf(v.sub, sizeof(v.sub), "%d/%d", Mo, D);
+      v.colA = 0xFA23; v.colM = 0xFC84; v.colB = 0xFFFF;
+      v.frac = constrain(D / 31.0f, 0.08f, 0.96f);
+      break;
+    }
     default: break;
   }
 }
@@ -1280,9 +1361,7 @@ static void wfDrawCompCircle(int cx, int cy, int r, uint8_t compId, uint16_t mon
     const uint16_t rc[3] = { monoCol ? monoCol : (uint16_t)0xF889,
                              monoCol ? monoCol : (uint16_t)0x9745,
                              monoCol ? monoCol : (uint16_t)0x06DF };
-    const float rf[3] = { constrain(wfTodayKm10 / 300.0f, 0.14f, 0.96f),
-                          constrain(wfTodayMin  / 60.0f,  0.14f, 0.96f),
-                          constrain(wfTodayKcal / 500.0f, 0.14f, 0.96f) };
+    float rf[3]; wfCalcRingFracs(rf);
     const float rr[3] = { r * 0.72f, r * 0.50f, r * 0.28f };
     float th = max(4.4f, r * 0.16f);
     for (int i = 0; i < 3; i++) {
@@ -1292,11 +1371,22 @@ static void wfDrawCompCircle(int cx, int cy, int r, uint8_t compId, uint16_t mon
     return;
   }
 
+  // musicA.247：Apple Watch 实机风格独立「日期星期」子盘（亮红中文「周二」+ 巨幅纯白日期「29」）
+  if (compId == WFC_DATE) {
+    int Y = 2026, Mo = 12, D = 29, H = 10, Mi = 9, S = 0;
+    if (clkSyncMs) clkNow(Y, Mo, D, H, Mi, S);
+    wfDrawCnWeekday(cx, cy - r * 36 / 100, csWeekday(Y, Mo, D), monoCol ? monoCol : (uint16_t)0xFA23);
+    wfTextC(WF_F24, String(D), cx, cy + r * 22 / 100, C_WHITE);
+    return;
+  }
+
   // Apple Watch 风格日历/日期子盘（无即将开始日程时：红星期 + 巨幅白日期 + FREE，极简质感！）
   if (compId == WFC_CALENDAR && wfCalCount <= 0) {
-    wfTextC(WF_F12, String(v.shortLb), cx, cy - r * 42 / 100, monoCol ? monoCol : (uint16_t)0xFA23);
-    wfTextC(WF_F24, String(v.val),     cx, cy + 4,           C_WHITE);
-    wfTextC(WF_F12, String(v.sub),     cx, cy + r * 52 / 100, 0x9CF3);
+    int Y = 2026, Mo = 12, D = 29, H = 10, Mi = 9, S = 0;
+    if (clkSyncMs) clkNow(Y, Mo, D, H, Mi, S);
+    wfDrawCnWeekday(cx, cy - r * 42 / 100, csWeekday(Y, Mo, D), monoCol ? monoCol : (uint16_t)0xFA23);
+    wfTextC(WF_F24, String(v.val),     cx, cy + 6,           C_WHITE);
+    wfTextC(WF_F12, String(v.sub),     cx, cy + r * 54 / 100, 0x9CF3);
     return;
   }
 
@@ -1306,12 +1396,18 @@ static void wfDrawCompCircle(int cx, int cy, int r, uint8_t compId, uint16_t mon
 
   wfTextC(WF_F12, String(v.shortLb), cx, cy - r * 46 / 100, cB);
   if (compId == WFC_MUSIC && musicPlaying) {
-    // 顶部 MUS + 中央律动条 + 底部 PLAY（修掉旧版 PLAY / PLAY 重复字）
+    // 顶部 MUS + 中央律动条 + 底部 PLAY
+    unsigned long tn = now ? now : millis();
     for (int b = 0; b < 4; b++) {
-      int bh = 9 + (int)(12.0f * (0.5f + 0.5f * sinf((now / 130.0f) + b * 1.4f)));
+      int bh = 9 + (int)(12.0f * (0.5f + 0.5f * sinf((tn / 130.0f) + b * 1.4f)));
       gfx->fillRoundRect(cx - 14 + b * 8, cy + 9 - bh, 5, bh, 2, cA);
     }
     wfTextC(WF_F12, "PLAY", cx, cy + r * 46 / 100, 0xAD55);
+  } else if (compId == WFC_MUSIC && musicHave) {
+    // 暂停态精致双竖条图标 + PAUSE
+    gfx->fillRoundRect(cx - 8, cy - 8, 5, 16, 2, C_WHITE);
+    gfx->fillRoundRect(cx + 3, cy - 8, 5, 16, 2, C_WHITE);
+    wfTextC(WF_F12, "PAUSE", cx, cy + r * 46 / 100, 0xAD55);
   } else {
     bool useSmall = (strlen(v.val) >= 5) || (r < 34);
     wfTextC(useSmall ? WF_F12 : WF_F18, String(v.val), cx, cy + 1, C_WHITE);
@@ -1329,7 +1425,6 @@ static void wfDrawCornerArc1B(uint8_t quad, uint8_t compId, uint16_t monoCol) {
 
   const float R_ARC = 212.5f;
   const float BAR_W = 21.0f;
-  // 四象限全部自然从左往右正立排版；12 点位留出 253°..287° 给顶置中文日程 / TUE 29！
   static const float A0[4]     = { 210.0f, 305.0f, 105.0f,  15.0f };
   static const float A1[4]     = { 250.0f, 345.0f, 145.0f,  55.0f };
   static const float LB_DEG[4] = { 195.5f, 291.5f, 160.5f,  68.5f };
@@ -1341,8 +1436,9 @@ static void wfDrawCornerArc1B(uint8_t quad, uint8_t compId, uint16_t monoCol) {
   // 1. 满亮 21px 炫彩光谱渐变宽光带（按阅读方向从左到右渐变）
   wfSdfArc3(CX, CX, R_ARC, BAR_W, a0, a1, cA, cM, cB, false, bot);
 
-  // 2. 光带正中 100% 完全内嵌纯黑激光蚀刻弯曲数值（1~4字符用 17px 粗体 WF_F16，5+字符自动用 15px WF_F12）
-  const char *valStr = (compId == WFC_CALENDAR && wfCalCount == 0) ? "FREE" : v.val;
+  // 2. 光带正中 100% 完全内嵌纯黑激光蚀刻弯曲数值
+  const char *valStr = (compId == WFC_CALENDAR && wfCalCount == 0) ? "FREE"
+                     : (compId == WFC_DATE ? v.sub : v.val);
   const GlyphTier &vt = (strlen(valStr) >= 5) ? WF_F12 : WF_F16;
   wfCurvedText(vt, valStr, R_ARC, (a0 + a1) * 0.5f, 0x0000, bot, 0.8f);
 
@@ -1350,8 +1446,10 @@ static void wfDrawCornerArc1B(uint8_t quad, uint8_t compId, uint16_t monoCol) {
   const char *lbStr = (compId == WFC_CALENDAR) ? "CAL" : v.shortLb;
   wfCurvedText(WF_F12, lbStr, R_ARC, LB_DEG[quad], cA, bot, 1.0f);
 
-  // 4. 光带内沿精致白三角进度指示标（带黑底轮廓，绝不与正中数字冲突）
-  float ft = constrain(v.frac, 0.05f, 0.95f);
+  // 4. 光带内沿精致白三角进度指示标（播放中随节拍轻柔律动）
+  float ft = (compId == WFC_MUSIC && musicPlaying)
+    ? (0.50f + 0.34f * sinf(millis() / 220.0f))
+    : constrain(v.frac, 0.05f, 0.95f);
   float ptrDeg = bot ? (a1 - (a1 - a0) * ft) : (a0 + (a1 - a0) * ft);
   float pa = ptrDeg * 0.01745329f;
   float ux = cosf(pa), uy = sinf(pa), nx = -uy, ny = ux;
@@ -1362,13 +1460,44 @@ static void wfDrawCornerArc1B(uint8_t quad, uint8_t compId, uint16_t monoCol) {
   gfx->fillTriangle(tx, ty, b1x, b1y, b2x, b2y, C_WHITE);
 }
 
-static void wfDrawCompPill(int x, int y, int w, int h, uint8_t compId, uint16_t monoCol) {
+static void wfDrawCompPill(int x, int y, int w, int h, uint8_t compId, uint16_t monoCol, unsigned long now = 0) {
   if (compId == WFC_NONE || compId >= WF_COMP_COUNT) return;
   WfCompView v; wfBuildComp(compId, v);
   uint16_t col = monoCol ? monoCol : v.colB;
   wfFillGlassRect(x, y, w, h, h / 2, 0x10A3, 224, 0x6B4D);
   if (compId == WFC_CALENDAR && imgs[11].showW > 0) {
     drawTextImgC(11, y + (h - min((int)imgs[11].showH, h - 8)) / 2, 0xEE, col);
+    return;
+  }
+  // musicA.247：独立「日期星期」胶囊（红中文「周二」+ 纯白「29」）
+  if (compId == WFC_DATE) {
+    int Y = 2026, Mo = 12, D = 29, H = 10, Mi = 9, S = 0;
+    if (clkSyncMs) clkNow(Y, Mo, D, H, Mi, S);
+    int cy = y + h / 2;
+    wfDrawCnWeekday(x + w / 2 - 22, cy, csWeekday(Y, Mo, D), 0xFA23);
+    wfTextC(WF_F18, String(D), x + w / 2 + 24, cy, C_WHITE);
+    return;
+  }
+  // musicA.247：胶囊音乐插件统一升级为 4 根动态频谱条 + PLAY / 暂停双竖条 + PAUSE（告别生硬 MUS ON）
+  if (compId == WFC_MUSIC) {
+    int cy = y + h / 2;
+    uint16_t barCol = monoCol ? monoCol : (uint16_t)0x3DFD;
+    if (musicPlaying) {
+      unsigned long tn = now ? now : millis();
+      int bx0 = x + w / 2 - 44;
+      for (int b = 0; b < 4; b++) {
+        int bh = 7 + (int)(11.0f * (0.5f + 0.5f * sinf((tn / 130.0f) + b * 1.4f)));
+        gfx->fillRoundRect(bx0 + b * 7, cy + 9 - bh, 4, bh, 2, barCol);
+      }
+      wfTextC(WF_F18, "PLAY", x + w / 2 + 18, cy, C_WHITE);
+    } else if (musicHave) {
+      int bx0 = x + w / 2 - 44;
+      gfx->fillRoundRect(bx0 + 4,  cy - 7, 4, 14, 1, barCol);
+      gfx->fillRoundRect(bx0 + 12, cy - 7, 4, 14, 1, barCol);
+      wfTextC(WF_F12, "PAUSE", x + w / 2 + 14, cy, 0xCE79);
+    } else {
+      wfTextC(WF_F12, "MUSIC", x + w / 2, cy, 0x9CF3);
+    }
     return;
   }
   String s = String(v.shortLb) + " " + String(v.val);
@@ -1538,8 +1667,8 @@ static void wfDrawRoadWireframeFace(const WfFaceCfg &c, unsigned long now, const
 
   if (c.variant & 1) {
     // STYLE 2：底部两枚极简黑白半透微胶囊（可编辑槽位）
-    wfDrawCompPill(94,  344, 128, 34, c.slots[0], C_WHITE);
-    wfDrawCompPill(244, 344, 128, 34, c.slots[1], acc);
+    wfDrawCompPill(94,  344, 128, 34, c.slots[0], C_WHITE, now);
+    wfDrawCompPill(244, 344, 128, 34, c.slots[1], acc, now);
   } else {
     // STYLE 1：纯净极简（底部仅 1 行细字电量与状态）
     char sub[28];
@@ -1759,8 +1888,8 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
     // -------- 6: Solar Analog 暗夜日晷（Bayer 消色带钴蓝光影 + 大胶囊） --------
     case 6: {
       wfBlitOrDirect(6, c.variant, 0);
-      wfDrawCompPill(158, 114, 150, 38, c.slots[0], 0x967F);
-      wfDrawCompPill(158, 314, 150, 38, c.slots[1], 0x967F);
+      wfDrawCompPill(158, 114, 150, 38, c.slots[0], 0x967F, now);
+      wfDrawCompPill(158, 314, 150, 38, c.slots[1], 0x967F, now);
       wfDrawProHands(CX, CX, 186, H, Mi, S, 0x3DFD);
       break;
     }
@@ -1778,7 +1907,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
     // -------- 8: California 加利福尼亚（Bayer 消色带 + 大号混排字 + 大子盘） --------
     case 8: {
       wfBlitOrDirect(8, c.variant, 0);
-      wfDrawCompPill(158, 118, 150, 38, c.slots[0], 0xFDE4);
+      wfDrawCompPill(158, 118, 150, 38, c.slots[0], 0xFDE4, now);
       wfDrawCompCircle(233, 308, 42, c.slots[1], 0, false, now);
       wfDrawProHands(CX, CX, 182, H, Mi, S, 0xFDE4);
       break;
@@ -1787,7 +1916,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
     // -------- 9: Metropolitan 大都会（Bayer 消色带英伦暗墨绿 + 大号拉伸数字） --------
     case 9: {
       wfBlitOrDirect(9, 0, 0);
-      wfDrawCompPill(161, 304, 144, 38, c.slots[0], 0x8775);
+      wfDrawCompPill(161, 304, 144, 38, c.slots[0], 0x8775, now);
       wfDrawProHands(CX, CX, 184, H, Mi, S, 0xE73C);
       break;
     }
@@ -1837,8 +1966,8 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
         wfScaledTextC(WF_FLUX, hhStr, CX, 170, 1.56f, 1.56f, C_WHITE, true);
         wfScaledTextC(WF_FLUX, mmStr, CX, 306, 1.56f, 1.56f, C_WHITE, true);
       }
-      wfDrawCompPill(135, 42,  196, 40, c.slots[0], C_WHITE);
-      wfDrawCompPill(135, 384, 196, 40, c.slots[1], C_WHITE);
+      wfDrawCompPill(135, 42,  196, 40, c.slots[0], C_WHITE, now);
+      wfDrawCompPill(135, 384, 196, 40, c.slots[1], C_WHITE, now);
       break;
     }
 
@@ -1849,9 +1978,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
       const uint16_t cA[3] = { 0xE008, 0x4EA3, 0x059F };
       const uint16_t cB[3] = { 0xF9CE, 0xB7E4, 0x57FF };
       const uint16_t bg[3] = { 0x3002, 0x11A0, 0x0164 };
-      const float rf[3] = { constrain(wfTodayKm10 / 300.0f, 0.14f, 0.96f),
-                            constrain(wfTodayMin  / 60.0f,  0.14f, 0.96f),
-                            constrain(wfTodayKcal / 500.0f, 0.14f, 0.96f) };
+      float rf[3]; wfCalcRingFracs(rf);
       const float rr[3] = { 100.0f, 72.0f, 44.0f };
       for (int i = 0; i < 3; i++) {
         wfSdfArc(CX, 222, rr[i], 21.0f, -90.0f, 269.5f, bg[i], bg[i]);
@@ -1971,6 +2098,16 @@ void wfDrawStandby(bool force) {
   }
 
   // ---- 整屏重绘路径（表盘廊/编辑态 + Stage/Flux/旋转态Nike 均走双缓冲核心0异步推屏 30~45fps！） ----
+  bool hasMusicAnim = false;
+  if (wfUiMode == 0 && musicPlaying && !lpModeOn) {
+    WfSlotHit sh[WF_MAX_SLOTS]; int sn = 0; wfGetSlots(targetFace, sh, sn);
+    const WfFaceCfg &mc = wfState.faces[targetFace];
+    for (int i = 0; i < sn; i++) {
+      if ((sh[i].type == 0 && mc.slots[i] == WFC_MUSIC) || (sh[i].type == 1 && mc.slots[i] == WFM_MUSIC)) {
+        hasMusicAnim = true; break;
+      }
+    }
+  }
   const bool asyncAnim = (wfUiMode != 0) || (!lpModeOn && (
       (targetFace == 0 && (wfState.stageHero != WFH_PURE || dynBgActive())) ||
       (targetFace == 10 && !(wfState.faces[10].variant & 1)) ||
@@ -1978,8 +2115,8 @@ void wfDrawStandby(bool force) {
           (targetFace == 5 && !(wfState.faces[5].variant & 1)) ||
           (targetFace == 1 && wfState.faces[1].slots[3] >= WFM_ANIM_ZELDA && wfState.faces[1].slots[3] <= WFM_ANIM_SHENHUA)))
   ));
-  const unsigned long minInterval = (wfUiMode == 0 && asyncAnim) ? 28UL : 220UL;
-  if (!force && !wfDirty && !(wfUiMode == 0 && asyncAnim) && S == wfLastSec) return;
+  const unsigned long minInterval = (wfUiMode == 0 && asyncAnim) ? 28UL : (hasMusicAnim ? 160UL : 220UL);
+  if (!force && !wfDirty && !(wfUiMode == 0 && (asyncAnim || hasMusicAnim)) && S == wfLastSec) return;
   if (!force && !wfDirty && (now - wfLastDrawMs < minInterval)) return;
 
   wfLastDrawMs = now; wfLastSec = S; wfLastMin = Mi; wfDirty = false; wfDotsShown = dotsNow;

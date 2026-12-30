@@ -159,6 +159,7 @@ void drawPrismCompass(float hdgDeg);
 void drawPrismZoomPill();
 bool parseBld3D(const uint8_t *p, uint32_t len);
 void bld3dDraw(float cx, float cy, float sc, float cs, float sn);
+void bld2dDrawFootprints(float cx, float cy, float sc, float cs, float sn);
 void bld3dClear();
 void showPageAnimated(int target, int sx, int sy);
 void musicTick();

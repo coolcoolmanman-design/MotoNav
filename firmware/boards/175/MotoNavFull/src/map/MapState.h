@@ -262,6 +262,41 @@ static inline bool isVectorHeroTheme() { return false; }
 #define PRISM_N_HAZE      0x0927   // #08243A 夜间地平线雾
 #define PRISM_N_SKY       0x0062   // #030C16 夜间深空
 
+// musicA.247：样式18「晨昏双景」海外自研矢量 3D 棱柱与地面色板（晨曦暖白沙盘 / 午夜极光沙盘）
+#define MFC3D_D_GROUND    0xDF19   // #DDD8CE 温润浅米灰沙盘地
+#define MFC3D_D_PAD       0xD6B8   // #D4CFC4 建筑基底垫色
+#define MFC3D_D_ROAD      0xFFFF   // #FFFFFF 纯白街道
+#define MFC3D_D_ROAD_CAS  0xAD55   // #AAA8A2 暖灰路缘
+#define MFC3D_D_ROAD_ART  0xFFF6   // #FFF8D8 晨曦暖白主干道
+#define MFC3D_D_PARK      0xB6D6   // #B2D8B2 清新薄荷绿地
+#define MFC3D_D_WATER     0x861D   // #84C0E8 晴空蓝水系
+#define MFC3D_D_SHADOW    0xC636   // #C2BEB4 地面柔影
+#define MFC3D_D_ROOF      0xFFDF   // #FAF9F5 雪白楼顶
+#define MFC3D_D_ROOF_T    0xFFFF   // #FFFFFF 高层雪白顶
+#define MFC3D_D_ROOF_E    0x8C50   // #8A8880 石板棱线
+#define MFC3D_D_WALL_LIT  0xE71C   // #E6E3DC 晨光受光墙
+#define MFC3D_D_WALL_MID  0xBDF6   // #BCB9B0 石板中墙
+#define MFC3D_D_WALL_SHD  0x7BCE   // #7A7870 深石板暗墙
+#define MFC3D_D_HAZE      0xE73B   // #E8E4DA 晨雾地平线
+#define MFC3D_D_SKY       0xC69F   // #C6D2F8 晨空微蓝
+
+#define MFC3D_N_GROUND    0x0842   // #060A10 OLED 午夜深黑地
+#define MFC3D_N_PAD       0x0883   // #09121B 夜间建筑基底
+#define MFC3D_N_ROAD      0x21CA   // #1F3850 钢蓝街道
+#define MFC3D_N_ROAD_CAS  0x10C5   // #111A28 深青路缘
+#define MFC3D_N_ROAD_ART  0x3B10   // #3A6284 极光钢蓝主干道
+#define MFC3D_N_PARK      0x08E3   // #091D19 深林绿地
+#define MFC3D_N_WATER     0x08E6   // #091C30 午夜深蓝水
+#define MFC3D_N_SHADOW    0x0021   // #020508 地面投影
+#define MFC3D_N_ROOF      0x2A6E   // #264B6E 深青灰楼顶
+#define MFC3D_N_ROOF_T    0x3B53   // #3B6A96 高层微光青顶
+#define MFC3D_N_ROOF_E    0x6C97   // #6C92B8 极光冰青棱边
+#define MFC3D_N_WALL_LIT  0x21C9   // #1E384C 受光青灰墙
+#define MFC3D_N_WALL_MID  0x1147   // #12283A 中调午夜墙
+#define MFC3D_N_WALL_SHD  0x08A4   // #0A141E 深暗背光墙
+#define MFC3D_N_HAZE      0x08C5   // #0A1A28 午夜地平线雾
+#define MFC3D_N_SKY       0x0041   // #02080E 午夜深空
+
 // musicA.226：导航页单指上下滑动缩放（250m–1100m，25m 步进显示，双击恢复车速自适应）
 #define PRISM_ZOOM_MIN_M  250.0f
 #define PRISM_ZOOM_MAX_M  1100.0f

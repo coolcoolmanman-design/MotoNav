@@ -48,7 +48,8 @@ static int t3dBackU = 0, t3dBackV = 0;
 // 屏幕行 → 位图采样起点/步长；同时准备本帧的颜色。必须在 RM.pal 填好之后调用。
 static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool buildings) {
   const bool dn = isGlassStyle();
-  const bool pr = isPrismStyle();
+  const bool mf3d = isMapfc3dMode();
+  const bool pr = isPrism3dPipeline();
   const bool fullCircle = dn || pr;
   t3dUseBack = rasterBackValid && rasterBackHeader.frame == rasterFrame && !rasterViceValid && rasterBackBuf != nullptr && rasMpp > 0.0f;
   t3dBackU = t3dUseBack ? (int)lroundf((rasX0 - rasterBackHeader.x0) / rasMpp) : 0;
@@ -56,18 +57,31 @@ static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool bu
   t3dSyncBg();
 #if T3D_OWN_PALETTE
   if (pr) {
-    // musicA.227 样式19「立体城市3D」：地面层只做双核纯 2D 透视采样（不跑逐像素垂直楼块射线），楼块脚印作为基底垫色，真 3D 建筑由 Bld3D.h 矢量棱柱高速绘制
+    // musicA.227/247：样式19「立体城市3D」与海外样式18「晨昏双景」共用自研矢量 3D 棱柱管线
     if (!rasHasPal) {
-      const uint16_t pad = nightOn ? PRISM_N_PAD : PRISM_D_PAD;
-      RM.pal[0] = nightOn ? PRISM_N_GROUND : PRISM_D_GROUND;
-      RM.pal[1] = nightOn ? PRISM_N_ROAD   : PRISM_D_ROAD;
-      RM.pal[2] = nightOn ? PRISM_N_PARK   : PRISM_D_PARK;
-      RM.pal[3] = nightOn ? PRISM_N_WATER  : PRISM_D_WATER;
-      RM.pal[4] = RM.pal[5] = RM.pal[6] = RM.pal[7] = pad;
-      RM.pal[8]  = nightOn ? PRISM_N_ROAD_CAS : PRISM_D_ROAD_CAS;
-      RM.pal[9]  = nightOn ? PRISM_N_ROAD_ART : PRISM_D_ROAD_ART;
-      RM.pal[10] = nightOn ? PRISM_N_SHADOW   : PRISM_D_SHADOW;
-      RM.pal[11] = RM.pal[12] = pad;
+      if (mf3d) {
+        const uint16_t pad = nightOn ? MFC3D_N_PAD : MFC3D_D_PAD;
+        RM.pal[0] = nightOn ? MFC3D_N_GROUND : MFC3D_D_GROUND;
+        RM.pal[1] = nightOn ? MFC3D_N_ROAD   : MFC3D_D_ROAD;
+        RM.pal[2] = nightOn ? MFC3D_N_PARK   : MFC3D_D_PARK;
+        RM.pal[3] = nightOn ? MFC3D_N_WATER  : MFC3D_D_WATER;
+        RM.pal[4] = RM.pal[5] = RM.pal[6] = RM.pal[7] = pad;
+        RM.pal[8]  = nightOn ? MFC3D_N_ROAD_CAS : MFC3D_D_ROAD_CAS;
+        RM.pal[9]  = nightOn ? MFC3D_N_ROAD_ART : MFC3D_D_ROAD_ART;
+        RM.pal[10] = nightOn ? MFC3D_N_SHADOW   : MFC3D_D_SHADOW;
+        RM.pal[11] = RM.pal[12] = pad;
+      } else {
+        const uint16_t pad = nightOn ? PRISM_N_PAD : PRISM_D_PAD;
+        RM.pal[0] = nightOn ? PRISM_N_GROUND : PRISM_D_GROUND;
+        RM.pal[1] = nightOn ? PRISM_N_ROAD   : PRISM_D_ROAD;
+        RM.pal[2] = nightOn ? PRISM_N_PARK   : PRISM_D_PARK;
+        RM.pal[3] = nightOn ? PRISM_N_WATER  : PRISM_D_WATER;
+        RM.pal[4] = RM.pal[5] = RM.pal[6] = RM.pal[7] = pad;
+        RM.pal[8]  = nightOn ? PRISM_N_ROAD_CAS : PRISM_D_ROAD_CAS;
+        RM.pal[9]  = nightOn ? PRISM_N_ROAD_ART : PRISM_D_ROAD_ART;
+        RM.pal[10] = nightOn ? PRISM_N_SHADOW   : PRISM_D_SHADOW;
+        RM.pal[11] = RM.pal[12] = pad;
+      }
     }
   } else if (dn) {
     // musicA.147c / Option B 样式16「昼夜通透」：地面直接用主题表，扩展索引 8..12 负责路缘描边/投影/高层楼顶
@@ -92,25 +106,23 @@ static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool bu
     RM.pal[5] = RM.pal[7] = nightOn ? T3D_N_ROOF_E : T3D_D_ROOF_E;
   }
 #endif
-  const uint16_t roof = pr ? (nightOn ? PRISM_N_ROOF : PRISM_D_ROOF)
+  const uint16_t roof = pr ? (mf3d ? (nightOn ? MFC3D_N_ROOF : MFC3D_D_ROOF) : (nightOn ? PRISM_N_ROOF : PRISM_D_ROOF))
                            : (dn ? (nightOn ? DN_N_ROOF : DN_D_ROOF)
                                  : (nightOn ? T3D_N_ROOF : T3D_D_ROOF));
-  const uint16_t wall = pr ? (nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID)
+  const uint16_t wall = pr ? (mf3d ? (nightOn ? MFC3D_N_WALL_MID : MFC3D_D_WALL_MID) : (nightOn ? PRISM_N_WALL_MID : PRISM_D_WALL_MID))
                            : (dn ? (nightOn ? DN_N_WALL : DN_D_WALL)
                                  : (nightOn ? T3D_N_WALL : T3D_D_WALL));
-  const uint16_t roofE = pr ? (nightOn ? PRISM_N_ROOF_E : PRISM_D_ROOF_E)
+  const uint16_t roofE = pr ? (mf3d ? (nightOn ? MFC3D_N_ROOF_E : MFC3D_D_ROOF_E) : (nightOn ? PRISM_N_ROOF_E : PRISM_D_ROOF_E))
                             : (dn ? (nightOn ? DN_N_ROOF_E : DN_D_ROOF_E)
                                   : (nightOn ? T3D_N_ROOF_E : T3D_D_ROOF_E));
-  // musicA.136：画质固定「均衡」密楼（对齐 musicA.134）；不再按 TQ 关掉挤出 / 远场清零
-  // musicA.139：等红灯平视化时楼块随倾斜系数压平；blend<0.15 直接关楼块探测（省性能且视觉已平）
   const float blend = t3dDrawnBlend();
   T3dSt.ext = !pr && buildings && T3D_QUALITY > 0 && !rasHasPal && blend >= 0.15f;
   T3dSt.glass2Tier = (styleIdx() == ST_DAYNIGHT_GLASS);
   T3dSt.prism3d = pr;
-  T3dSt.haze   = pr ? (nightOn ? PRISM_N_HAZE : PRISM_D_HAZE) : RM.pal[0];
-  T3dSt.skyTop = pr ? (nightOn ? PRISM_N_SKY  : PRISM_D_SKY)  : T3dSt.haze;
-  T3dSt.roofL = roof;                                     // 矮楼：屋顶 = 基础色
-  T3dSt.roofT = pr ? (nightOn ? PRISM_N_ROOF_T : PRISM_D_ROOF_T)
+  T3dSt.haze   = pr ? (mf3d ? (nightOn ? MFC3D_N_HAZE : MFC3D_D_HAZE) : (nightOn ? PRISM_N_HAZE : PRISM_D_HAZE)) : RM.pal[0];
+  T3dSt.skyTop = pr ? (mf3d ? (nightOn ? MFC3D_N_SKY  : MFC3D_D_SKY)  : (nightOn ? PRISM_N_SKY  : PRISM_D_SKY))  : T3dSt.haze;
+  T3dSt.roofL = roof;
+  T3dSt.roofT = pr ? (mf3d ? (nightOn ? MFC3D_N_ROOF_T : MFC3D_D_ROOF_T) : (nightOn ? PRISM_N_ROOF_T : PRISM_D_ROOF_T))
                    : (T3dSt.glass2Tier ? (nightOn ? DN_N_ROOF_T : DN_D_ROOF_T)
                                        : (nightOn ? blendF(roof, C_WHITE, 40) : roof));
   T3dSt.roofLe = roofE;                                   // musicA.142：轮廓不再按 roof 混黑，直接给深灰
@@ -135,7 +147,7 @@ static void t3dPrepare(float cx, float cy, float sc, float cs, float sn, bool bu
     T3dSt.wallLitT = T3dSt.wallMidT = T3dSt.wallShdT = T3dSt.wallT;
     T3dSt.wallLitL = T3dSt.wallMidL = T3dSt.wallShdL = T3dSt.wallL;
   }
-  const float inv = 1.0f / sc, mpp = rasMpp;
+  const float inv = 1.0f / sc, mpp = rasMpp > 0.01f ? rasMpp : 2.0f;
   const float span = t3dSpan();                         // musicA.139：随倾斜系数（停车→∞ 退化平面）
   const float py = t3dPy();
   for (int y = 0; y < LCD_HEIGHT; y++) {
@@ -537,4 +549,35 @@ void __attribute__((optimize("O3"))) prismRows3D(int y0, int y1, int step) {
     memcpy(row + xa, lineBuf + xa, (size_t)(xb - xa + 1) * 2);
   }
   { const uint32_t dt = micros() - t0; if (y0 == 0) t3dTMain = dt; else t3dTHelp = dt; }
+}
+
+// musicA.247：样式19「立体城市3D」& 海外样式18「晨昏双景」纯矢量地面双核底色（天际渐变 + 远景薄雾 + 地面底色，~2ms）
+void __attribute__((optimize("O3"))) prismVectorSkyGroundRows(int y0, int y1, int step) {
+  (void)step;
+  uint16_t *fb = RM.fb;
+  const uint16_t ground = RM.pal[0];
+  const uint16_t haze = T3dSt.haze;
+  const uint16_t skyTop = T3dSt.skyTop;
+  for (int y = y0; y < y1; y++) {
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
+    if (xa > xb) {
+      t3dFillRow32(row, 0, LCD_WIDTH, T3D_FILL);
+      continue;
+    }
+    t3dFillRow32(row, 0, xa, T3D_FILL);
+    t3dFillRow32(row, xb + 1, LCD_WIDTH, T3D_FILL);
+    const T3dRow &r = t3dRows[y];
+    uint16_t col;
+    if (!r.ok) {
+      int tSky = (104 - y) * 256 / 90;
+      if (tSky < 0) tSky = 0; else if (tSky > 256) tSky = 256;
+      col = (tSky == 0) ? haze : ((tSky >= 256) ? skyTop : blendF(haze, skyTop, (uint32_t)tSky));
+    } else if (r.fog >= 6) {
+      col = (r.fog >= 256) ? haze : blendF(ground, haze, r.fog);
+    } else {
+      col = ground;
+    }
+    t3dFillRow32(row, xa, xb + 1, col);
+  }
 }

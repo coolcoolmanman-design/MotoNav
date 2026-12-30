@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.245-BeelineFast-WatchfaceAudit-RoadWire)
+name: Build OptionB Dual-Mode Firmware (musicA.247-FullVector-BilinearSat-DateMusicRings)
 
 on:
   push:
@@ -107,7 +107,7 @@ jobs:
             -o /tmp/verify_wf_jpegs
           /tmp/verify_wf_jpegs
 
-      - name: Compile MotoNavFull OptionB (musicA.246)
+      - name: Compile MotoNavFull OptionB (musicA.247)
         shell: bash
         run: |
           set -euo pipefail
@@ -124,77 +124,42 @@ jobs:
           BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
           echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
           test "$BIN_SZ" -lt 4194304
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-esp32s3-0x10000-musicA.246.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-firmware-source-musicA.246.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-FullVector-esp32s3-0x10000-musicA.247.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-FullVector-firmware-source-musicA.247.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA246
+          name: optionb-firmware-musicA247
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.246)
+      - name: Publish Draft Release (musicA.247)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.246"
-          TITLE="MotoNav 双模圆屏固件 musicA.246 (Draft — 精简7款核心地图样式释放Flash + 原版/卫星图稳态不空白 + Beeline 7×提帧 + 根治运行期表盘丢图)"
+          TAG="fw-dualmode-musicA.247"
+          TITLE="MotoNav 双模圆屏固件 musicA.247 (Draft — 全矢量地图升级(Beeline/罪恶都市/立体城市3D/海外晨昏3D) + 卫星图2×2双线性去马赛克 + 日期星期/统一音乐频谱/健康活力三环)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.246 (Draft · 地图样式精简至7款 + 原版/卫星图稳态不空白 + Beeline 7×提帧 + 根治表盘丢图)
+          ## MotoNav 双模圆屏固件 musicA.247 (Draft · 全矢量地图升级 + 卫星图双线性插值 + 表盘日期/频谱/三环)
 
-          ### 0. 小地图样式精简合并至 7 款核心样式 + 原版/卫星图防空白稳态升级
-          - **保留 7 款高辨识度核心样式**（保持原协议 ID 100% 兼容）：`20 极简线稿 Beeline`、`19 立体城市3D`、`18 晨昏双景`、`1 罪恶都市`、`10 卫星图`、`11 龙珠雷达`、`0 原版`；
-          - **旧选项无损平滑迁移**：收到旧版下线样式 ID 时固件端自动映射（`5/12/13 → 20 Beeline`，`15/16 → 19 立体城市3D`，`14/17/其余 → 1 罪恶都市`）；
-          - **大幅释放 ESP32 Flash 余量**：移除已合并下线的 `大字转向 / 矢量简图 / 昼夜通透 / VICE通透 / GTA6 / 矢量3D鸟瞰 / 蓝图 / 雷达 / 罗盘` 冗余渲染分支；
-          - **原版 (`#0`) & 卫星图 (`#10`) 稳态不空白**：纳入 6h 宽松 sticky 窗口（贴近瓦片边缘或换块期不再因 `rasterCoversView` 掉出地图页/空白，改由边缘渐隐自然过渡），放宽 `rasMaxS`（`≤3.5 m/px`）配合 iOS 新版原生高清小包传输。
+          ### 1. 地图全矢量化一次到位（无损任意缩放 + 极速帧率 + 建筑轮廓全修复）
+          - **Bulk Type 1 双轨无冲突并存（`BulkReceiver.h`）**：`B3D1`（矢量建筑）与 `SWF1`（表盘实时路网）解析时不再交换 `mapShow`，实现**矢量地面（道路/绿地/水系）与矢量建筑在 PSRAM 同步常驻**，零互覆；
+          - **`20` 极简线稿 Beeline 纯矢量升级**：新增 `beeVecPolyline` 抗锯齿径向渐隐矢量道路渲染，任意缩放无锯齿且帧率暴涨；双击中央智能兼容（手动缩放态重置自动缩放，自动态切换模式 A/B）；
+          - **`1` 罪恶都市全矢量 + 建筑轮廓彻底修复**：矢量水系/绿地 + 抗锯齿分级道路 + 新增 `bld2dDrawFootprints` 渲染清晰 2D 矢量建筑脚印（含柔影与锐利 1px 轮廓描边），同时提高栅格兜底建筑对比度、收紧路线折角圆头阈值（`0.996`）根治拐角锯齿；
+          - **`19` 立体城市3D 全矢量地面升级**：新增双核 `prismVectorSkyGroundRows` 天际渐变雾底 + 近平面 `ryNear` 裁剪的 3D 透视矢量水系/绿地与带路缘分级道路（`vec3dDrawPoly` / `vec3dDrawRoad`）+ 双核 `B3D1` 矢量棱柱，250m–1100m 单指缩放全画面 100% 无损锐利；
+          - **`18` 晨昏双景海外自研 3D 回归**：国内保持高德 M04（`#3D,0`）；海外收 `#3D,1` 自动切入自研 3D 矢量棱柱 + 全矢量地面，并配专属「晨曦暖白 / 午夜极光」沙盘色板；
+          - **全矢量样式全面开放单指上下滑动无损缩放**（`20 Beeline`、`1 罪恶都市`、`19 立体城市3D`、海外 `18 晨昏双景` 均支持 250m–1100m 无损缩放与双击复位，并保留 6h sticky 与栅格无感兜底）。
 
-          ### 1. Beeline 极简线稿导航（样式 #20）7× 极速提帧 + 根治运行一段时间后表盘图像缺失
-          - **根治运行期部分表盘图像缺失**：
-            1. 定位双根因：表盘 `wfBaseBuf (434KB)` 原先懒分配（运行导航/音乐/吧唧后 PSRAM 碎片易分配失败），且与音乐封面（`CVR`/`CFQ` `openRAM`）共用同一 `JPEGDEC` 实例未重置状态、直读 Flash MMAP 易受 BLE/NVS 缓存竞争影响；
-            2. 开机早期预分配 `wfBaseBuf`、独立表盘解码器 `wfJpegDec` 与 32KB PSRAM 暂存 `wfJpgRam`；每次解码强制清零重置 `JPEGDEC` 并先拷入 PSRAM 走 `openRAM`（附 `openFLASH` 重试与非黑像素自检）；极端内存不足时直解到帧缓冲兜底，杜绝任何运行期丢图。
-          - **Beeline 7× 极速提帧（解决实测卡顿）**：
-            - **根因定位**：旧版每帧调用两次全屏 `wfSdfArc` 扫描 43.4 万像素算 `sqrtf/atan2f`（单核耗时 ~50ms）+ 冗余整屏 `fillScreen`（~7ms）+ 无 SRAM 行缓冲直写 PSRAM + 底部 7.3 万像素二次读改写羽化 + `iconHalo` 5× 重画大箭头 + 转向限速 `3.5°/帧`；
-            - **5 重彻底提速**：
-              1. 新增弦段扫环 `beeDrawOuterArc`（仅扫环形 ~4,500 像素，零 `atan2f`，`<0.5ms` 替代 50ms `wfSdfArc`）；
-              2. `rasterBeelineRows` 改用 SRAM 行缓冲 + `d2>>8` 查表零 `sqrtf` + 双核融合底部羽化（2 核 ~4ms）；
-              3. 有合格栅格时跳过冗余整屏 `fillScreen`；
-              4. 取消大箭头 5× `iconHalo` 冗余描边、仅紧致羽化底部数字区；
-              5. 将 Beeline 纳入 `fastRot`（150°/s 丝滑跟手转向），整帧绘制从 ~85ms 压至 ~10ms 跑满 80MHz 屏幕上限。
+          ### 2. 卫星图（`#10`）双核 2×2 双线性插值彻底去马赛克
+          - `RasterRenderer.h` 新增 `rasterSatBilinearRows` 双核 4-bit 定点 2×2 双线性 RGB565 插值（零除法），配合 iOS 端提高卫星图分辨率档位（`800² / 720²`），彻底消除放大旋转时的方块马赛克。
 
-          ### 1. 全面根治 12 款表盘底图丢失（CI 真机 `JPEGDEC` 库 100% 解码验证）
-          - **Modular Ultra / Infograph / Solar Analog** 改为原生矢量 + RGB565 Bayer 消色带直渲并缓存进 `wfBaseBuf`（零 JPEG 振铃、零色带、4 方向无损旋转，永不丢失底图）；
-          - **Hermès（幸运马/斜拼）、Wayfinder（罗盘/刻度）、Nike（地球/双翼）、GMT、California、Metropolitan** 全部 9 张高清 466×466 底图重编码为 100% 标准 Annex-K Baseline Huffman 表（`optimize=False, progressive=False, subsampling=2`）+ 4 字节对齐 + `openFLASH` 直接解码（并附 `openRAM` 兜底），CI 阶段已使用真机同款 `JPEGDEC` C++ 库对 9 张图全量跑通实测验证；
-          - 修复 `#TIME` 校时包残留调用旧版 `drawIdleClock()` 意外覆盖表盘工坊的隐蔽 Bug。
-
-          ### 2. 彻底根治动态表盘卡顿（Nike Globe 任意旋转角度 30~45fps 丝滑！）
-          - 定位根因：用户表盘开启任意角度旋转（`rotFree == true`）时无法走局部 DMA，原版 `wfSdfArc3` 每帧全屏扫描 466×466 四次 + 重算 8 次曲线文字 + 除法缩放，导致帧率掉到 ~6fps；
-          - **4 重极限提速**：
-            1. Nike Globe 四角 1B 宽光带预烘焙进 `wfBaseBuf`（仅外部数据变更时重绘一次），每帧仅 `1.8ms` 拷贝 + 核心 0 双缓冲异步推屏；
-            2. `wfSdfArc3` 紧凑弧段包围盒裁剪提速 `6~8×`；
-            3. `wfScaledTextC` 16.16 定点步进消除除法提速 `4×`、`wfAaLine` 16.16 定点抗锯齿提速 `3×` + Nike 经纬预计算 LUT；
-            4. 0° 态新增 3 带圆形区域 DMA 局部刷屏（`flushDiscBands`），跳过 22% 圆外无效像素，并修复 `flushRect` 双核 SPI 互斥锁。
-
-          ### 3. 新增 Beeline 极简黑白线稿导航样式（`ST_BEELINE = 20`，两档可切换）
-          - **模式 A（纯净极简，`#BEE,0`）**：纯黑 OLED `#000000` + 径向渐隐银灰细路网 + 11px 纯白高亮主路线 + 纯白三角车标 + 极细外圈进度弧 + 底部悬浮巨幅转向与距离；隐藏路口放大图、电子眼与红绿灯卡片；
-          - **模式 B（路名/读秒轻增强，`#BEE,1`）**：保持纯黑极简线稿视觉，额外点缀顶部极淡暗灰路名胶囊、临近路口极简车道、右侧黑白微胶囊红绿灯读秒与底部极简车速/剩余里程；
-          - 支持 App 开关切换（`#BEE,0|1`）及**圆屏导航中双击屏幕中央即时切换两档**（双向同步并写入 NVS 记忆）。
-
-          ### 4. 新增第 13 款表盘「ROAD WIRE · 实时所在路网」极简待机
-          - 纯黑 OLED 实时渲染当前位置周边径向渐隐银灰路网 + 呼吸白光定位中心点 + 包豪斯极简大时钟；
-          - 支持 STYLE 1（纯路网+时间+细字电量）与 STYLE 2（+ 底部 2 枚可编辑黑白半透胶囊）；
-          - 通过现有 Bulk Type 1 协议接收 iOS 推送的 `SWF1` `120×120` 2-bit zlib 极简路网（每包仅 ~600B），未同步前提供建筑级城市线稿优雅兜底；NVS 无损兼容升级旧版 12 表盘存档。
-
-          ### 5. 修复音乐控制封面边缘闪烁 + 4 种封面背景全面重构生效
-          - **根治旋转封面边缘闪烁**：修复 `drawSpinningCoverDisc` 在半径 `R` 边界 `ui/vi` 越界导致每 90° 漏写像素及 33fps 重复叠加外圈 `blend565` 的双重 Bug，改为收紧采样比例 + 严格钳位 `[0..sw-1]` + 局刷仅刷新盘内像素（零干扰静态外描边）；
-          - **4 种封面背景重构立辨**：全面拉升「纯净深黑 / 氛围流光 / 封面柔焦 / 复古双色」在黑胶外圈的可视亮度、双色对比与 1.06× 全画幅柔焦构图，解除 `#MBG` NVS 静默拦截并同步覆盖骑行第 4 页音乐控；
-          - **修复表盘音乐插件点击切页后误暂停音乐 Bug**：`IncomingCall.h` 松手分发改为锁定 `tapPage` + 互斥 `else if` 分发，彻底杜绝切页点击穿透（倾角插件同修）；
-          - **修复封面流 Cover Flow 切歌动画后弹回旧封面 / 主封面不更新 Bug**：
-            1. `#CFN` 自动切歌 315ms 动画先于蓝牙传完新封面结束时，不再重置回 `cfShift=0` 弹回旧封面，而是先停在新滑入卡位等待真封面无缝落位；
-            2. `parseCover()` 收到新歌主封面（或无封面清屏）时同步更新 `cfCovers[1]`、将旧封左移至 `cfCovers[0]` 并复位 `cfShift=0`，彻底消除手动切歌后主封面被忽略卡在旧图的现象；
-            3. 改用 `coverGen` 版本号替代被 `musicTick` 反复刷写的 `coverSpinAt`，消除封面流滑动期间每帧重复重建备用图的掉帧问题。
+          ### 3. 表盘工坊三大升级（日期星期 + 统一音乐频谱 + 真实健康活力三环）
+          - **新增独立「日期星期」插件（`WFC_DATE = 14`）**：内嵌 16×16 4-bit 抗锯齿中文星期字模（`周一~周日`，仅占 1KB Flash），圆形子盘 1:1 复刻 Apple Watch 亮红「周二」+ 巨幅纯白「29」，胶囊/弧槽同步美化适配；
+          - **「正在播放」插件全槽位统一**：横向胶囊微窗（日晷/加利福尼亚/大都会/实时路网等）播放时升级为 **4 根动态频谱条 + `PLAY`**（暂停显示双竖条 + `PAUSE`），四角光带同步优化为 `PLAY / PAUSE` 并随节拍轻柔律动，告别生硬 `MUS ON`；
+          - **「活力三环」兼容真实健康数据**：`#TODAY` 向下兼容扩展 3 环千分比与数据来源字段，直接按 iOS 下发的 Apple HealthKit 真实三环 / CoreMotion 计步+骑行目标比例精准绘制。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

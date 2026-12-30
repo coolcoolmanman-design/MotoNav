@@ -86,6 +86,87 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   }
 }
 
+// musicA.247：卫星图双核 2×2 双线性 RGB565 插值采样，彻底消除旋转/放大时的方块马赛克（4-bit 定点权重零除法）
+static inline uint16_t satSampleAt(int ui, int vi, const uint16_t *pal, bool useBack, int backU, int backV) {
+  if ((uint32_t)ui < (uint32_t)rasW && (uint32_t)vi < (uint32_t)rasH) {
+    const uint32_t k = ((uint32_t)((vi >> 4) * rasBW + (ui >> 4)) << 8) | ((vi & 15) << 4) | (ui & 15);
+    const uint8_t b = rasterBuf[k >> 1];
+    return pal[(k & 1) ? (b >> 4) : (b & 15)];
+  }
+  if (useBack) {
+    uint8_t bidx = 0;
+    if (rasterRead(rasterBackBuf, rasterBackHeader, ui + backU, vi + backV, bidx)) {
+      return rasBackHasPal ? rasBackColor(bidx) : pal[bidx & 15];
+    }
+  }
+  return rasterEdgeColor(ui, vi);
+}
+
+void __attribute__((optimize("O3"))) rasterSatBilinearRows(int y0, int y1, int step) {
+  uint16_t *fb = RM.fb;
+  const uint16_t *pal = RM.pal;
+  const float cx = RM.cx, cy = RM.cy, sc = RM.sc, cs = RM.cs, sn = RM.sn;
+  const float inv = 1.0f / sc, kpx = inv / rasMpp;
+  const int32_t DU = (int32_t)(cs * kpx * 65536.0f), DV = (int32_t)(sn * kpx * 65536.0f);
+  const bool useBack = rasterBackValid && rasterBackHeader.frame == rasterFrame && !rasterViceValid && rasterBackBuf != nullptr;
+  const int backU = useBack ? (int)lroundf((rasX0 - rasterBackHeader.x0) / rasMpp) : 0;
+  const int backV = useBack ? (int)lroundf((rasterBackHeader.y0 - rasY0) / rasMpp) : 0;
+  const uint32_t rw1 = (rasW > 1) ? (uint32_t)(rasW - 1) : 0u;
+  const uint32_t rh1 = (rasH > 1) ? (uint32_t)(rasH - 1) : 0u;
+  const int rbw = rasBW;
+  uint16_t line[LCD_WIDTH];
+
+  for (int y = y0; y < y1; y += step) {
+    if (fabsf(y + 0.5f - CX) >= 212.0f) continue;
+    const int xa = mapCircleRows.left[y], xb = mapCircleRows.right[y];
+    if (xa > xb) continue;
+    const float rx = (xa + 0.5f - CX) * inv, ry = (MAP_PY - (y + 0.5f)) * inv;
+    const float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
+    int32_t U = (int32_t)(((cx + dx - rasX0) / rasMpp - 0.5f) * 65536.0f);
+    int32_t V = (int32_t)(((rasY0 - (cy + dy)) / rasMpp - 0.5f) * 65536.0f);
+    for (int x = xa; x <= xb; x++, U += DU, V += DV) {
+      const int32_t ui = U >> 16, vi = V >> 16;
+      uint16_t c00, c10, c01, c11;
+      if ((uint32_t)ui < rw1 && (uint32_t)vi < rh1) {
+        const uint32_t bx0 = (uint32_t)(ui >> 4), by0 = (uint32_t)(vi >> 4);
+        const uint32_t lx0 = (uint32_t)(ui & 15), ly0 = (uint32_t)(vi & 15);
+        const uint32_t k00 = ((by0 * rbw + bx0) << 8) | (ly0 << 4) | lx0;
+        const uint8_t b00 = rasterBuf[k00 >> 1];
+        c00 = pal[(k00 & 1) ? (b00 >> 4) : (b00 & 15)];
+        const uint32_t ui1 = (uint32_t)(ui + 1), vi1 = (uint32_t)(vi + 1);
+        const uint32_t k10 = ((by0 * rbw + (ui1 >> 4)) << 8) | (ly0 << 4) | (ui1 & 15);
+        const uint8_t b10 = rasterBuf[k10 >> 1];
+        c10 = pal[(k10 & 1) ? (b10 >> 4) : (b10 & 15)];
+        const uint32_t by1 = vi1 >> 4, ly1 = vi1 & 15;
+        const uint32_t k01 = ((by1 * rbw + bx0) << 8) | (ly1 << 4) | lx0;
+        const uint8_t b01 = rasterBuf[k01 >> 1];
+        c01 = pal[(k01 & 1) ? (b01 >> 4) : (b01 & 15)];
+        const uint32_t k11 = ((by1 * rbw + (ui1 >> 4)) << 8) | (ly1 << 4) | (ui1 & 15);
+        const uint8_t b11 = rasterBuf[k11 >> 1];
+        c11 = pal[(k11 & 1) ? (b11 >> 4) : (b11 & 15)];
+      } else {
+        c00 = satSampleAt(ui, vi, pal, useBack, backU, backV);
+        c10 = satSampleAt(ui + 1, vi, pal, useBack, backU, backV);
+        c01 = satSampleAt(ui, vi + 1, pal, useBack, backU, backV);
+        c11 = satSampleAt(ui + 1, vi + 1, pal, useBack, backU, backV);
+      }
+      if (c00 == c10 && c00 == c01 && c00 == c11) {
+        line[x] = c00;
+      } else {
+        const uint32_t fx = (uint32_t)((U >> 12) & 15);
+        const uint32_t fy = (uint32_t)((V >> 12) & 15);
+        const uint32_t ix = 16u - fx, iy = 16u - fy;
+        const uint32_t w00 = ix * iy, w10 = fx * iy, w01 = ix * fy, w11 = fx * fy;
+        const uint32_t r = ((c00 >> 11) * w00 + (c10 >> 11) * w10 + (c01 >> 11) * w01 + (c11 >> 11) * w11 + 128u) >> 8;
+        const uint32_t g = (((c00 >> 5) & 63u) * w00 + ((c10 >> 5) & 63u) * w10 + ((c01 >> 5) & 63u) * w01 + ((c11 >> 5) & 63u) * w11 + 128u) >> 8;
+        const uint32_t b = ((c00 & 31u) * w00 + (c10 & 31u) * w10 + (c01 & 31u) * w01 + (c11 & 31u) * w11 + 128u) >> 8;
+        line[x] = (uint16_t)((r << 11) | (g << 5) | b);
+      }
+    }
+    memcpy(fb + (size_t)y * LCD_WIDTH + xa, line + xa, (size_t)(xb - xa + 1) * 2);
+  }
+}
+
 static inline uint16_t vicePatchColor(uint16_t cell, int fx, int fy) {
   uint16_t base = RM.pal[(cell >> 14) & 3];
   uint32_t index = cell & 2047;
@@ -337,8 +418,14 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
   } else {
     for (int i = 0; i < 16; i++) RM.pal[i] = C_BLOCK;
     RM.pal[1] = C_ROADM; RM.pal[2] = C_PARK; RM.pal[3] = C_WATER;
-    RM.pal[4] = blendF(C_BLOCK,C_ROADM,64);   // 俯视屋顶
-    RM.pal[5] = blendF(C_BLOCK,C_ROADM,112);  // 屋顶轮廓
+    // musicA.247：拉高罪恶都市栅格兜底下的建筑屋顶与轮廓对比度，清晰可见不发闷
+    if (themeIdx == 1) {
+      RM.pal[4] = nightOn ? (uint16_t)0x314A : (uint16_t)0xCE14;   // 俯视屋顶
+      RM.pal[5] = nightOn ? (uint16_t)0x7335 : (uint16_t)0x8C30;   // 锐利轮廓描边
+    } else {
+      RM.pal[4] = blendF(C_BLOCK,C_ROADM,64);   // 俯视屋顶
+      RM.pal[5] = blendF(C_BLOCK,C_ROADM,112);  // 屋顶轮廓
+    }
     RM.pal[6] = RM.pal[4]; RM.pal[7] = RM.pal[5]; // 保留原绿地类别的屋顶
     RM.pal[8] = C_BLOCK; RM.pal[9] = C_ROADM; RM.pal[10] = C_BLOCK;
     RM.pal[11] = RM.pal[4]; RM.pal[12] = RM.pal[5];
@@ -358,16 +445,19 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
     beeInitFadeLut();
     if (rasOK && rasterValid) parallelRowsSteal(rasterBeelineRows, 0, LCD_HEIGHT, 16);
     else gfx->fillScreen(C_BLACK);
-  } else if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
-    // musicA.195：样式18 晨昏双景前台有可用 M04 3D 语义帧时已双核画完
-  } else if (themeIdx == ST_MAPFC) {
-    // 样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片
+  } else if (isMapfcStyle() && !isMapfc3dMode() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
+    // musicA.195：国内样式18 晨昏双景前台有可用 M04 3D 语义帧时已双核画完
+  } else if (themeIdx == ST_MAPFC && !isMapfc3dMode()) {
+    // 国内样式18 退后台无 M04 时平铺免 Key 高德 HTTP 2D 瓦片
     if (rasOK && rasterValid) parallelRowsSteal(rasterRows, (int)(CX - 213), (int)(CX + 213), 16);
   } else if (p3dModeOn()) {
     p3dDrawScreen(RM.fb);
-  } else if (t3dActive && isPrismStyle()) {            // musicA.226/231：样式19「立体城市3D」动态抢活双核地面 + SRAM行缓冲
+  } else if (t3dActive && isPrism3dPipeline()) {            // musicA.226/247：样式19 与海外样式18 自研 3D 地面兜底
     t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
     parallelRowsSteal(prismRows3D, 0, LCD_HEIGHT, 16);
+  } else if (rasHasPal && themeIdx == ST_SAT && !RM.pix2) {
+    // musicA.247：卫星图启用双核 2×2 双线性插值，彻底消除方块马赛克
+    parallelRowsSteal(rasterSatBilinearRows, (int)(CX - 213), (int)(CX + 213), 16);
   } else if (isViceLikeStyle() && !rasHasPal && rasterViceValid) {
     prepareVicePalette(RM.pal);
     // 按方形像素的面积覆盖率过渡，斜边的支撑范围自然扩展到约 1.414 像素。

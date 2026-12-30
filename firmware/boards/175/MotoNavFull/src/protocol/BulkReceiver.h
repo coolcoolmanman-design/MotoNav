@@ -114,8 +114,16 @@ void handleBulk(const uint8_t *d, int n) {
   if (b.got >= b.parts && s.covered == total) {
     b.done = true;
     if (type == 1) {
-      uint8_t *t = mapShow; mapShow = b.buf; b.buf = t;   // 交换：新图显示，旧缓冲留着收下一块
-      parseMap(mapShow, total);
+      // musicA.247：SWF1（表盘实时路网）与 B3D1（矢量 2D/3D 建筑）直接解析，不交换 mapShow，
+      // 保证矢量底图（道路/绿地/水系）与矢量建筑在 PSRAM 中双轨并存、零互覆！
+      if (total >= 12 && b.buf[0] == 'S' && b.buf[1] == 'W' && b.buf[2] == 'F' && b.buf[3] == '1') {
+        wfParseRoadGrid(b.buf, total);
+      } else if (total >= 16 && b.buf[0] == 'B' && b.buf[1] == '3' && b.buf[2] == 'D' && b.buf[3] == '1') {
+        parseBld3D(b.buf, total);
+      } else {
+        uint8_t *t = mapShow; mapShow = b.buf; b.buf = t;   // 交换：新矢量底图显示，旧缓冲留着收下一块
+        parseMap(mapShow, total);
+      }
     } else if (type == 2) {
       parseRoute(b.buf, total);
     } else if (type == 4) {
