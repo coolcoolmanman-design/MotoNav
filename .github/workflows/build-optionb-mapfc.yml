@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.250-DomesticNativeMVT-BeelineRoadFix)
+name: Build OptionB Dual-Mode Firmware (musicA.251-MusicBgZeroOOM-PsramReclaim)
 
 on:
   push:
@@ -107,7 +107,7 @@ jobs:
             -o /tmp/verify_wf_jpegs
           /tmp/verify_wf_jpegs
 
-      - name: Compile MotoNavFull OptionB (musicA.250)
+      - name: Compile MotoNavFull OptionB (musicA.251)
         shell: bash
         run: |
           set -euo pipefail
@@ -124,34 +124,38 @@ jobs:
           BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
           echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
           test "$BIN_SZ" -lt 4194304
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-esp32s3-0x10000-musicA.250.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-firmware-source-musicA.250.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-esp32s3-0x10000-musicA.251.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-firmware-source-musicA.251.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA250
+          name: optionb-firmware-musicA251
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.250)
+      - name: Publish Draft Release (musicA.251)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.250"
-          TITLE="MotoNav 双模圆屏固件 musicA.250 (Draft — 配合国内原生MVT矢量路网：优化Beeline四级银灰线稿与屏外预算剔除 + 罪恶都市双车道精调)"
+          TAG="fw-dualmode-musicA.251"
+          TITLE="MotoNav 双模圆屏固件 musicA.251 (Draft — 根治音乐4档封面背景切换无效 + 重做复古双色丝网印刷 + 回收1.5MB泄漏PSRAM)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.250 (Draft · 配合国内原生 MVT 矢量路网升级)
+          ## MotoNav 双模圆屏固件 musicA.251 (Draft · 音乐 4 档封面背景根治 + 1.5MB PSRAM 回收)
 
-          ### 1. Beeline (`#20`) 极简线稿路网完整补齐与屏外预算修复
-          - 修复 `beeVecPolyline` 屏外线段空耗 `segBudget` 的漏洞（长直路落在屏外的段不再抢占屏幕内可见路网的预算）；
-          - 升级 Beeline 为四级清晰银灰阶梯（主干 `0x94D3` / 次干 `0x73AE` / 支路 `0x52AA` / 街巷 `0x39E7`），并提升可见预算（支路 `480` 段 + 主干 `360` 段），配合 iOS `v0.16.2.260` 全量下发国内原生 MVT 矢量支路，画面简洁清晰且街道完整；
+          ### 1. 根治 4 档音乐封面背景切换无效（零额外内存必生效）
+          - 定位根因：此前开机动画（652 KB）与滑页双画布（869 KB）常驻泄漏挤满 8MB PSRAM，导致 `musicBgBuf`（434 KB）分配必败，连「纯净深黑」在内 4 档全部退回纯色 `coverAmbient`；
+          - 重构 `MusicBg.h`：模式 0「纯净深黑」直接零内存清屏秒生效；模式 1/2/3 支持 PSRAM 缓存提速，且在 PSRAM 紧张时自动直画帧缓冲 `fb`，100% 保证 4 套播放风格、歌词页及骑行音乐页全部即时生效；
 
-          ### 2. 罪恶都市 (`#1`) 适配原生 MVT 双向车道线宽与高预算渲染
-          - 精调 2D 矢量道路分级宽度（`11.5 / 8.8 / 6.5 / 4.4 / 3.2`），消除双向高架/主干道原生矢量线重叠糊成黑块，同时单帧预算提升至 `840` 段、低缩放阈值放宽至 `sc < 0.30`，完整保留全城街网与 2D 锐利建筑轮廓；
-          - 完整保留 `musicA.249` 全部 13 款表盘编辑零遮挡布局与卫星图清晰稳定优化。
+          ### 2. 重做「3 · 复古双色」拉开与「1 · 氛围流光」视觉差距
+          - 升级为真实封面亮度驱动的 **Risograph 双色丝网印刷风格**：按主色色相自动匹配 5 组高饱和复古双色油墨（杜绝互补色混灰），叠加 4×4 Bayer 半调网点与胶片微扫线，与「0 纯净深黑」「1 氛围流光」「2 封面柔焦」四档一眼立辨；
+
+          ### 3. 回收 1.5 MB 常驻泄漏 PSRAM + 独立 `#MBG`/`#MS` 回执
+          - 新增 `BootAnimation::release()` 在开机动画结束后立即释放塞尔达 652 KB / 申花 434 KB 临时缓冲；
+          - 新增 `slideReleaseBufs()` 在换页提交/取消/打断/半失败时立即归还 869 KB 滑页画布（同步改善导航中跟手滑页流畅度与防内存碎片）；
+          - 为 `#MBG` 与 `#MS` 分配独立回执通道 `pendingMbgAck` / `pendingMsAck`，解决连接批量同步时被 `#TQ` 覆盖导致 App 停留在「等待圆屏确认」的问题。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

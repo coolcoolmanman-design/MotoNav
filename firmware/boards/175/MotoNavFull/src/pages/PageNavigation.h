@@ -450,6 +450,12 @@ void renderPage(int p) {
   page = keep; sliding = ks;
 }
 
+// musicA.251：滑页结束/取消/分配不足时立刻释放 869KB 滑动画布，避免常驻挤占 PSRAM 导致音乐背景等分配失败
+static inline void slideReleaseBufs() {
+  if (slideOld) { heap_caps_free(slideOld); slideOld = nullptr; }
+  if (slideNew) { heap_caps_free(slideNew); slideNew = nullptr; }
+}
+
 // 准备滑动：存下屏幕上的旧画面，在画布上画好目标页面存起来
 bool slidePrepare(int target) {
   const size_t BYTES = (size_t)LCD_WIDTH * LCD_HEIGHT * 2;
@@ -462,6 +468,7 @@ bool slidePrepare(int target) {
     Serial.printf("[SLIDE] no buffer old=%p new=%p psram_free=%u -> instant %d->%d\n",
                   slideOld, slideNew, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                   (int)page, target);
+    slideReleaseBufs();                                // musicA.251：半失败时释放已申请的那块，防 434KB 永久泄漏
     // musicA.184：不再"闪现"。改走零内存滑动：先把当前页重画一遍保证画布是完整的，
     // 再交给 dragMove 按手指位移搬屏（导航时异步推屏换过画布，不重画会搬到旧帧）。
     renderPage(page);
@@ -565,7 +572,8 @@ void slideCommit() {
   page = dragTarget;
   pageAt = millis();
   dragSwallow = true; dragSwallowAt = millis();
-  memcpy(gfx->getFramebuffer(), slideNew, BYTES);
+  if (slideNew) memcpy(gfx->getFramebuffer(), slideNew, BYTES);
+  slideReleaseBufs();                                  // musicA.251：提交后即刻归还 869KB PSRAM
   needFlush = true; frameIsMap = false;
   if (page == 2) {
     onWaitScreen = false; musicLyricOverlay = false; musicDirty = true; pendingEvt = "T,M,Q";
@@ -591,6 +599,7 @@ void slideCommit() {
 // 没换成：回到原页面
 void slideCancel() {
   sliding = false; dragging = false;
+  slideReleaseBufs();                                  // musicA.251：取消滑动归还 869KB PSRAM
   renderPage(page);
   if (page == 2) musicDirty = true;
   else if (page == 1) badgeDirty = true;
@@ -858,6 +867,7 @@ void dragAbort() {
   }
   if (!dragging) return;
   sliding = false; dragging = false;
+  slideReleaseBufs();                                  // musicA.251：打断滑动归还 869KB PSRAM
   if (page == 2) musicDirty = true; else if (page == 1) badgeDirty = true; else if (inNav) navDirty = true;
 }
 

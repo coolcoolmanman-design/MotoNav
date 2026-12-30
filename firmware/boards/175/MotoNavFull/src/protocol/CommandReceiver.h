@@ -527,7 +527,7 @@ void handleText(const String &m) {
     musicDirty = true;
     if (cycActive() && cycPage == 3) cycDirty = true;
     Serial.printf("[MBG] mode=%d saved=%d\n", mode, (int)saved);
-    pendingVehAck = "MBG," + String((int)musicBgMode);
+    pendingMbgAck = "MBG," + String((int)musicBgMode);
     return;
   }
   // musicA.237：4 套旗舰音乐风格：#MS,<0..3>（0 经典黑胶 / 1 悬浮唱片 / 2 封面流 / 3 沉浸歌词；兼容旧 0..7 迁移）
@@ -553,7 +553,7 @@ void handleText(const String &m) {
         Serial.printf("[MS] style=%d (raw=%d)\n", id, rawId);
       }
     }
-    pendingVehAck = "MS," + String(saved ? (int)musicStyle : -1);
+    pendingMsAck = "MS," + String(saved ? (int)musicStyle : -1);
     return;
   }
   // 手机自动跳下一首时先发 #CFN，让封面流（样式 2）卡组播放一次前进吸附

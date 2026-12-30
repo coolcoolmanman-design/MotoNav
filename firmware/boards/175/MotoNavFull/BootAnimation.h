@@ -193,6 +193,22 @@ inline uint16_t zeldaAdd(uint16_t dst, uint32_t add) {       // 加法混色并�
   return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
+// musicA.251：开机动画临时 PSRAM 缓存（塞尔达 652KB / 申花 434KB），播完由 BootAnimation::release() 立即释放
+static uint16_t *zeldaDistLUT = nullptr;
+static uint32_t  zeldaDistMax = 0;
+static bool      zeldaDistInit = false;
+static uint16_t *zeldaFadedBg = nullptr;
+static bool      zeldaFadedReady = false;
+static uint16_t *shenhuaBadge = nullptr;
+
+inline void release() {
+  if (zeldaDistLUT) { free(zeldaDistLUT); zeldaDistLUT = nullptr; }
+  zeldaDistInit = false;
+  if (zeldaFadedBg) { free(zeldaFadedBg); zeldaFadedBg = nullptr; }
+  zeldaFadedReady = false;
+  if (shenhuaBadge) { free(shenhuaBadge); shenhuaBadge = nullptr; }
+}
+
 inline void renderZelda(uint16_t *fb, uint32_t ms) {
   static uint32_t dx2[Size];                                 // (x-cx)^2 表
   static bool dxInit = false;
@@ -202,20 +218,15 @@ inline void renderZelda(uint16_t *fb, uint32_t ms) {
     }
     dxInit = true;
   }
-  // zelda40.4：等价提速（画面像素级不变）。原实现每帧对 21.7 万像素做 sqrtf、对 3288 个
-  // 边框点做 atan2f，是帧率的主要瓶颈；并在淡入结束后仍每帧重算整屏背景。现改为开机首次
-  // 调用时预建查表 / 缓存，之后每帧只做查表与加法。PSRAM 分配失败时自动回退到原算法。
-  // 1) 距离查表：di = dx2[x] + (y-cy)^2，value = sqrt(di)*8（半精度足够，误差 < 1/8 px）
-  static uint16_t *distLUT = nullptr; static uint32_t distMax = 0; static bool distInit = false;
-  if (!distInit) {
-    distMax = 0;
+  if (!zeldaDistInit) {
+    zeldaDistMax = 0;
     for (int x = 0; x < Size; ++x) {
       uint32_t dx = dx2[x];
-      for (int y = 0; y < Size; ++y) { float dy = y - ZELDA_BOOT_CY; uint32_t di = dx + (uint32_t)(dy * dy); if (di > distMax) distMax = di; }
+      for (int y = 0; y < Size; ++y) { float dy = y - ZELDA_BOOT_CY; uint32_t di = dx + (uint32_t)(dy * dy); if (di > zeldaDistMax) zeldaDistMax = di; }
     }
-    distLUT = (uint16_t *)heap_caps_malloc((distMax + 1) * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-    if (distLUT) for (uint32_t i = 0; i <= distMax; ++i) distLUT[i] = (uint16_t)(sqrtf((float)i) * 8.0f);
-    distInit = true;                                          // 分配失败 → 回退逐像素 sqrtf
+    zeldaDistLUT = (uint16_t *)heap_caps_malloc((zeldaDistMax + 1) * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    if (zeldaDistLUT) for (uint32_t i = 0; i <= zeldaDistMax; ++i) zeldaDistLUT[i] = (uint16_t)(sqrtf((float)i) * 8.0f);
+    zeldaDistInit = true;                                     // 分配失败 → 回退逐像素 sqrtf
   }
   // 2) 边框点角度查表（atan2f 只需算一次）
   static float bordAng[ZELDA_BORDER_N]; static bool baInit = false;
@@ -225,8 +236,7 @@ inline void renderZelda(uint16_t *fb, uint32_t ms) {
     baInit = true;
   }
   // 3) 淡入完成后的“全亮背景”缓存：流光阶段直接 memcpy，不再每帧重算整屏
-  static uint16_t *fadedBg = nullptr; static bool fadedReady = false;
-  if (!fadedBg) fadedBg = (uint16_t *)heap_caps_malloc((uint32_t)Size * Size * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+  if (!zeldaFadedBg) zeldaFadedBg = (uint16_t *)heap_caps_malloc((uint32_t)Size * Size * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
 
   const float BAND = ZELDA_BOOT_BAND;
   float r;
@@ -239,11 +249,11 @@ inline void renderZelda(uint16_t *fb, uint32_t ms) {
   }
   if (full) {
     // 背景已全亮：首次构建缓存，之后每帧直接拷贝，再叠加流光
-    if (fadedBg && !fadedReady) {
-      for (uint32_t i = 0; i < (uint32_t)Size * Size; ++i) fadedBg[i] = zeldaScale(ZeldaBootBg[i], 256);
-      fadedReady = true;
+    if (zeldaFadedBg && !zeldaFadedReady) {
+      for (uint32_t i = 0; i < (uint32_t)Size * Size; ++i) zeldaFadedBg[i] = zeldaScale(ZeldaBootBg[i], 256);
+      zeldaFadedReady = true;
     }
-    if (fadedBg) memcpy(fb, fadedBg, (uint32_t)Size * Size * sizeof(uint16_t));
+    if (zeldaFadedBg) memcpy(fb, zeldaFadedBg, (uint32_t)Size * Size * sizeof(uint16_t));
     else for (int y = 0; y < Size; ++y) { uint16_t *row = fb + y * Size; const uint16_t *bg = ZeldaBootBg + y * Size; for (int x = 0; x < Size; ++x) row[x] = zeldaScale(bg[x], 256); }
   } else {
     for (int y = 0; y < Size; ++y) {
@@ -252,7 +262,7 @@ inline void renderZelda(uint16_t *fb, uint32_t ms) {
       uint16_t *row = fb + y * Size;
       const uint16_t *bg = ZeldaBootBg + y * Size;
       for (int x = 0; x < Size; ++x) {
-        float d = distLUT ? (distLUT[dx2[x] + (uint32_t)dy2] * (1.0f / 8.0f)) : sqrtf((float)dx2[x] + dy2);
+        float d = zeldaDistLUT ? (zeldaDistLUT[dx2[x] + (uint32_t)dy2] * (1.0f / 8.0f)) : sqrtf((float)dx2[x] + dy2);
         float l = clamp((r - d) / BAND);
         l = l * l * (3 - 2 * l);                             // smoothstep 软过渡
         row[x] = zeldaScale(bg[x], (uint32_t)(l * 256.0f));
@@ -387,19 +397,18 @@ inline void shHitGlow(uint16_t *fb, float hx, float hy, float pw) {
 inline void renderShenhua(uint16_t *fb, uint32_t ms) {
   static_assert(SHENHUA_BOOT_W == Size && SHENHUA_BOOT_H == Size, "Shenhua boot must be 466x466");
 
-  // One cached, fully decoded crest frame.
-  static uint16_t *badge = nullptr;
-  if (!badge) {
-    badge = (uint16_t *)heap_caps_malloc((size_t)Size * Size * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-    if (badge && !inflateZlibRgb565(SHENHUA_BOOT_ZDATA, SHENHUA_BOOT_ZLEN[0],
-                                    badge, (size_t)Size * Size * 2)) {
-      free(badge); badge = nullptr;
+  // One cached, fully decoded crest frame (released after boot via BootAnimation::release()).
+  if (!shenhuaBadge) {
+    shenhuaBadge = (uint16_t *)heap_caps_malloc((size_t)Size * Size * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    if (shenhuaBadge && !inflateZlibRgb565(SHENHUA_BOOT_ZDATA, SHENHUA_BOOT_ZLEN[0],
+                                    shenhuaBadge, (size_t)Size * Size * 2)) {
+      free(shenhuaBadge); shenhuaBadge = nullptr;
     }
   }
-  if (!badge) { memset(fb, 0, (size_t)Size * Size * sizeof(uint16_t)); return; }
+  if (!shenhuaBadge) { memset(fb, 0, (size_t)Size * Size * sizeof(uint16_t)); return; }
 
   // Fixed-size crest at full brightness for the whole 4000 ms. No fades.
-  memcpy(fb, badge, (size_t)Size * Size * sizeof(uint16_t));
+  memcpy(fb, shenhuaBadge, (size_t)Size * Size * sizeof(uint16_t));
 
   static uint32_t seed = 0; static bool seeded = false;
   if (!seeded) { seed = (uint32_t)esp_random(); seeded = true; }
@@ -413,7 +422,7 @@ inline void renderShenhua(uint16_t *fb, uint32_t ms) {
       for (int r = 30; r < 233; ++r) {
         int x = 233 + (int)(ca * r), y = 233 + (int)(sa * r);
         if ((unsigned)x >= (unsigned)Size || (unsigned)y >= (unsigned)Size) break;
-        uint16_t c = badge[y * Size + x];
+        uint16_t c = shenhuaBadge[y * Size + x];
         int R = ((c >> 11) & 31) * 255 / 31, G = ((c >> 5) & 63) * 255 / 63, B = (c & 31) * 255 / 31;
         float lum = 0.299f * R + 0.587f * G + 0.114f * B;
         if (lum > 30.f) last = r;

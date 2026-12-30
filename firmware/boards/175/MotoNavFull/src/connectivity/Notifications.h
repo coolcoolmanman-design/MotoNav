@@ -106,6 +106,14 @@ void sendPendingAck() {
     txChar->setValue((uint8_t *)pendingCoverSpinAck.c_str(), pendingCoverSpinAck.length());
     txChar->notify(); pendingCoverSpinAck = "";
   }
+  if (pendingMbgAck.length()) {                             // musicA.251 封面背景独立回执
+    txChar->setValue((uint8_t *)pendingMbgAck.c_str(), pendingMbgAck.length());
+    txChar->notify(); pendingMbgAck = "";
+  }
+  if (pendingMsAck.length()) {                              // musicA.251 音乐风格独立回执
+    txChar->setValue((uint8_t *)pendingMsAck.c_str(), pendingMsAck.length());
+    txChar->notify(); pendingMsAck = "";
+  }
   if (pendingBuildingCapability) {
     // musicA.29：一次 #GB? 连发 3 条（间隔 120ms），别指望一条能稳过
     static unsigned long bldAt = 0;

@@ -75,6 +75,8 @@ String pendingBgCfgAck;
 String pendingBgCachedAck;      // musicA.46：BGR,cached,1
 String pendingBadgeCachedAck;   // musicA.46：BDG,cached,<mask>
 String pendingCoverSpinAck;               // v7.12.10 音乐封面旋转开关回执 RC,<0/1>
+String pendingMbgAck;                     // musicA.251：独立封面背景回执 MBG,<mode>（防被 pushAll 覆盖）
+String pendingMsAck;                      // musicA.251：独立音乐风格回执 MS,<id>
 String pendingLpAck;                      // musicA.50/106：LP / LPA / PBO / IDLEOFF 回执
 String pendingCspCachedAck;               // musicA.50：CSP,cached,1
 inline uint16_t slotColor(uint16_t def, uint16_t user) { return user ? user : def; }   // 0 = 自动默认（各页共用，StatusWidgets 早于 HomePage 包含）

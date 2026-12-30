@@ -207,6 +207,7 @@ void setup() {
       uint32_t spent = millis() - frameAt;
       delay(spent < 33 ? 33 - spent : 1);
     }
+    BootAnimation::release();                             // musicA.251：释放开机动画临时 PSRAM（塞尔达 652KB / 申花 434KB）
   }
   // musicA.46：开机动画后、进待机前从 ffat 装回壁纸/吧唧（不依赖 BLE）
   mediaFlashLoading = true;
