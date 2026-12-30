@@ -1,51 +1,162 @@
 #pragma once
-// musicA.214 氛围层 MVP + musicA.215 八节日补齐：粒子（雨/雪/花瓣/星尘/金粉/雾/落叶/彩带/柳竹叶/桂花）
-// + 节日挂件（灯笼/圆月/柳枝/粽子/月桂/双星/双松/彩带）+ 精致化节日车标。
-// 胶囊/图标底板/车道等 HUD 联动在 NavigationPage/CameraOverlay 用 FestivalSkin 调色板。
-// 手机算好节日/天气后下发一条 #ATMO,<particle>,<density0-100>,<hang>；固件只渲染，状态存 NVS。
-// 层级：drawMapFrame 内 profMark(5) 后、HUD 段前调用，天然在地图/路线/车标之上、全部 HUD 之下。
-// 克制：粒子封顶 120（雨）/90（雪），>60km/h 密度减半，清爽模式关闭，路口浮窗时挂件隐藏；
-// 交通语义色不参与（粒子/挂件不用红绿灯红绿做大面积色块）。
-// 性能：全屏重绘架构下每帧全量画粒子，耗时计入 profMark(11) 段（Q 包末字段，0.1ms/帧）。
+// musicA.252 轻奢微氛围系统（A1 圆弧光带微徽 + B1 高定宝石切面涂装箭头 + 双层景深半透明粒子 + 环形边缘薄雾 + 可选待机表盘轻叠加）：
+// - 手机下发 #ATMO,<particle>,<density0-100>,<hang>,<marker>[,<standby0|1>]；固件存 NVS 并独立回执 pendingAtmoAck。
+// - A1 挂件：顺圆屏上肩弧线（r=208）晕染柔光弧 + ±50° 精雕微徽（100% 内收圆屏安全带，0% 裁切、0% 压字）。
+// - B1 车标：超跑车机级 3D 左右双切面涂装箭头 + 金属镶边 + 节日核心微纹，彻底告别不透明大方块与幼稚简笔画。
+// - 粒子：雨(2层景深渐隐雨丝+水波涟漪) / 雪(3层景深+6瓣微晶星雪) / 雾(边缘环形薄雾不糊主路) /
+//         花瓣·落叶·竹叶·桂花(带倾角翻滚菱叶瓣) / 星尘·金粉(4向十字星芒，白天加深暖琥珀防发淡)。
 
-#define ATMO_MAX 120
+#define ATMO_MAX 110
 struct AtmoP { float x, y, vx, vy, seed; };
 static AtmoP atmoPool[ATMO_MAX];
 static uint8_t atmoParticle = 0;    // 0无 1雨 2雪 3花瓣 4星尘 5金粉 6雾 7落叶 8彩带 9柳竹叶 10桂花
-static uint8_t atmoDensity = 50;    // 0..100
-static uint8_t atmoHang = 0;        // 0无 1灯笼对 2圆月 3叶簇 4五星 5松树 6彩带弧 7灯笼+月 8双松雪 9柳枝 10粽子 11月桂 12双星红弧
-static uint32_t atmoLastMs = 0;
-static uint32_t atmoRng = 0x9E3779B9u;
-static bool atmoSeeded = false;
-// atmoMarker 在 FestivalSkin.h 声明（HUD/图标联动共用）
+static uint8_t atmoDensity  = 50;   // 0..100
+static uint8_t atmoHang     = 0;    // 0无 1..12（映射到对应节日圆弧微徽）
+static bool    atmoStandby  = true; // 待机表盘轻叠加粒子开关（NVS "atmo_sb"，默认开）
+static uint32_t atmoLastMs  = 0;
+static uint32_t atmoRng     = 0x9E3779B9u;
+static bool atmoSeeded      = false;
 
 static inline uint32_t atmoRand() { atmoRng ^= atmoRng << 13; atmoRng ^= atmoRng >> 17; atmoRng ^= atmoRng << 5; return atmoRng; }
 static inline float atmoRandF() { return (atmoRand() & 0xFFFF) / 65535.0f; }
 static inline uint16_t atmo565(int r, int g, int b) { return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)); }
 
+// 是否在待机表盘叠加轻量粒子（雾仅用于导航边缘透视，不在待机表盘叠加）
+static inline bool atmoStandbyActive() {
+  return atmoStandby && atmoParticle > 0 && atmoParticle != 6 && atmoDensity > 0 && !cleanOn;
+}
+
+static inline void atmoPutA(uint16_t *fb, int x, int y, uint16_t col, int a) {
+  if (a <= 0 || (unsigned)x >= (unsigned)LCD_WIDTH || (unsigned)y >= (unsigned)LCD_HEIGHT) return;
+  int dx = x - CX, dy = y - CX;
+  if (dx * dx + dy * dy > 231 * 231) return;
+  uint16_t &p = fb[(size_t)y * LCD_WIDTH + x];
+  p = (a >= 250) ? col : blend565(p, col, a);
+}
+
+static void atmoGlow(uint16_t *fb, float cx, float cy, float rMax, uint16_t col, int peakA) {
+  if (!fb || peakA <= 0 || rMax <= 1.0f) return;
+  int x0 = max(0, (int)floorf(cx - rMax)), x1 = min(LCD_WIDTH - 1, (int)ceilf(cx + rMax));
+  int y0 = max(0, (int)floorf(cy - rMax)), y1 = min(LCD_HEIGHT - 1, (int)ceilf(cy + rMax));
+  float invR = 1.0f / rMax;
+  for (int y = y0; y <= y1; y++) {
+    float dy = (float)y - cy;
+    float dy2 = dy * dy;
+    int sy = y - CX;
+    int sy2 = sy * sy;
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    for (int x = x0; x <= x1; x++) {
+      int sx = x - CX;
+      if (sx * sx + sy2 > 231 * 231) continue;
+      float d2 = ((float)x - cx) * ((float)x - cx) + dy2;
+      if (d2 >= rMax * rMax) continue;
+      float k = 1.0f - sqrtf(d2) * invR;
+      int a = (int)(peakA * k * k);
+      if (a > 2) row[x] = blend565(row[x], col, a);
+    }
+  }
+}
+
+static void atmoLineA(uint16_t *fb, float x0, float y0, float x1, float y1, uint16_t col, int a0, int a1, bool thick = false) {
+  float dx = x1 - x0, dy = y1 - y0;
+  int steps = (int)fmaxf(fabsf(dx), fabsf(dy));
+  if (steps < 1) { atmoPutA(fb, (int)lroundf(x0), (int)lroundf(y0), col, a1); return; }
+  float inv = 1.0f / (float)steps;
+  for (int i = 0; i <= steps; i++) {
+    float t = i * inv;
+    int x = (int)lroundf(x0 + dx * t), y = (int)lroundf(y0 + dy * t);
+    int a = a0 + (int)((a1 - a0) * t);
+    atmoPutA(fb, x, y, col, a);
+    if (thick) atmoPutA(fb, x + 1, y, col, (a * 3) >> 2);
+  }
+}
+
+static void atmoArcA(uint16_t *fb, float cx, float cy, float r, float deg0, float deg1, float halfW, uint16_t col, int a) {
+  int steps = max(12, (int)(fabsf(deg1 - deg0) * r * 0.022f));
+  float inv = 1.0f / (float)steps;
+  for (int i = 0; i <= steps; i++) {
+    float deg = deg0 + (deg1 - deg0) * (i * inv);
+    float rad = deg * 0.01745329f;
+    float cs = cosf(rad), sn = sinf(rad);
+    for (float dr = -halfW; dr <= halfW; dr += 1.0f) {
+      float w = (halfW > 0.5f) ? (1.0f - fabsf(dr) / (halfW + 0.6f)) : 1.0f;
+      int aa = (int)(a * w);
+      atmoPutA(fb, (int)lroundf(cx + (r + dr) * cs), (int)lroundf(cy + (r + dr) * sn), col, aa);
+    }
+  }
+}
+
+static void atmoSparkle(uint16_t *fb, float x, float y, float r, uint16_t col, int a) {
+  atmoPutA(fb, (int)lroundf(x), (int)lroundf(y), col, a);
+  atmoPutA(fb, (int)lroundf(x + 1), (int)lroundf(y), col, (a * 3) >> 2);
+  atmoPutA(fb, (int)lroundf(x - 1), (int)lroundf(y), col, (a * 3) >> 2);
+  atmoPutA(fb, (int)lroundf(x), (int)lroundf(y + 1), col, (a * 3) >> 2);
+  atmoPutA(fb, (int)lroundf(x), (int)lroundf(y - 1), col, (a * 3) >> 2);
+  int arm = max(2, (int)lroundf(r * 1.65f));
+  for (int d = 1; d <= arm; d++) {
+    int aa = a * (arm + 1 - d) / (arm + 2);
+    atmoPutA(fb, (int)lroundf(x + d), (int)lroundf(y), col, aa);
+    atmoPutA(fb, (int)lroundf(x - d), (int)lroundf(y), col, aa);
+    atmoPutA(fb, (int)lroundf(x), (int)lroundf(y + d), col, aa);
+    atmoPutA(fb, (int)lroundf(x), (int)lroundf(y - d), col, aa);
+  }
+}
+
+static void atmoPetal(uint16_t *fb, float cx, float cy, float len, float wid, float ang, uint16_t col, int a) {
+  float cs = cosf(ang), sn = sinf(ang);
+  int rad = (int)ceilf(len) + 1;
+  int x0 = (int)floorf(cx - rad), x1 = (int)ceilf(cx + rad);
+  int y0 = (int)floorf(cy - rad), y1 = (int)ceilf(cy + rad);
+  float invL = 1.0f / fmaxf(1.0f, len), invW = 1.0f / fmaxf(0.8f, wid);
+  for (int y = y0; y <= y1; y++) {
+    float dy = (float)y - cy;
+    for (int x = x0; x <= x1; x++) {
+      float dx = (float)x - cx;
+      float u = fabsf(dx * cs + dy * sn) * invL;
+      float v = fabsf(-dx * sn + dy * cs) * invW;
+      float d = u + v;
+      if (d <= 1.0f) {
+        int aa = (d < 0.65f) ? a : (int)(a * (1.0f - d) / 0.35f);
+        atmoPutA(fb, x, y, col, aa);
+      }
+    }
+  }
+}
+
+static void atmoFacetedStar(float cx, float cy, float R, float r, uint16_t colL, uint16_t colR) {
+  for (int i = 0; i < 5; i++) {
+    float a1 = -1.5708f + i * 1.25664f, a2 = a1 + 0.62832f, a3 = a1 + 1.25664f;
+    gfx->fillTriangle((int)cx, (int)cy, (int)lroundf(cx + cosf(a1) * R), (int)lroundf(cy + sinf(a1) * R),
+                      (int)lroundf(cx + cosf(a2) * r), (int)lroundf(cy + sinf(a2) * r), colL);
+    gfx->fillTriangle((int)cx, (int)cy, (int)lroundf(cx + cosf(a2) * r), (int)lroundf(cy + sinf(a2) * r),
+                      (int)lroundf(cx + cosf(a3) * R), (int)lroundf(cy + sinf(a3) * R), colR);
+  }
+}
+
 static void atmoRespawn(AtmoP &p, bool anywhere) {
   p.x = atmoRandF() * 466.0f;
-  p.y = anywhere ? atmoRandF() * 466.0f : -6.0f - atmoRandF() * 30.0f;
+  p.y = anywhere ? atmoRandF() * 466.0f : -8.0f - atmoRandF() * 32.0f;
   p.seed = atmoRandF() * 6.283f;
   switch (atmoParticle) {
-    case 1: p.vx = -55.0f - atmoRandF() * 30.0f; p.vy = 330.0f + atmoRandF() * 160.0f; break;   // 雨：斜落
-    case 2: p.vx = -12.0f + atmoRandF() * 24.0f; p.vy = 34.0f + atmoRandF() * 34.0f; break;     // 雪：缓落
-    case 3: p.vx = -26.0f + atmoRandF() * 20.0f; p.vy = 26.0f + atmoRandF() * 26.0f; break;     // 花瓣
-    case 4: p.vx = -4.0f + atmoRandF() * 8.0f;   p.vy = 3.0f + atmoRandF() * 7.0f; break;       // 星尘
-    case 5: p.vx = -16.0f + atmoRandF() * 32.0f; p.vy = 20.0f + atmoRandF() * 30.0f; break;     // 金粉
-    case 7: p.vx = -42.0f + atmoRandF() * 26.0f; p.vy = 30.0f + atmoRandF() * 30.0f; break;     // 落叶
-    case 8: p.vx = -30.0f + atmoRandF() * 60.0f; p.vy = 36.0f + atmoRandF() * 40.0f; break;     // 彩带
-    case 9: p.vx = -38.0f + atmoRandF() * 24.0f; p.vy = 28.0f + atmoRandF() * 28.0f; break;     // 柳竹叶
-    case 10: p.vx = -14.0f + atmoRandF() * 28.0f; p.vy = 18.0f + atmoRandF() * 24.0f; break;    // 桂花
+    case 1: p.vx = -48.0f - atmoRandF() * 28.0f; p.vy = 320.0f + atmoRandF() * 170.0f; break;
+    case 2: p.vx = -10.0f + atmoRandF() * 20.0f; p.vy = 28.0f + atmoRandF() * 34.0f; break;
+    case 3: p.vx = -24.0f + atmoRandF() * 18.0f; p.vy = 24.0f + atmoRandF() * 24.0f; break;
+    case 4: p.vx = -4.0f + atmoRandF() * 8.0f;   p.vy = 4.0f + atmoRandF() * 7.0f; break;
+    case 5: p.vx = -14.0f + atmoRandF() * 28.0f; p.vy = 18.0f + atmoRandF() * 26.0f; break;
+    case 7: p.vx = -36.0f + atmoRandF() * 22.0f; p.vy = 28.0f + atmoRandF() * 26.0f; break;
+    case 8: p.vx = -28.0f + atmoRandF() * 56.0f; p.vy = 34.0f + atmoRandF() * 36.0f; break;
+    case 9: p.vx = -34.0f + atmoRandF() * 22.0f; p.vy = 26.0f + atmoRandF() * 24.0f; break;
+    case 10: p.vx = -14.0f + atmoRandF() * 26.0f; p.vy = 18.0f + atmoRandF() * 22.0f; break;
     default: p.vx = 0; p.vy = 0; break;
   }
 }
 
-static void atmoApply(uint8_t particle, uint8_t density, uint8_t hang, bool persist, uint8_t marker = 0) {
+static void atmoApply(uint8_t particle, uint8_t density, uint8_t hang, bool persist, uint8_t marker = 0, int standbyArg = -1) {
   atmoMarker = marker > 8 ? 0 : marker;
   atmoParticle = particle > 10 ? 0 : particle;
   atmoDensity = density > 100 ? 100 : density;
   atmoHang = hang > 12 ? 0 : hang;
+  if (standbyArg >= 0) atmoStandby = (standbyArg != 0);
   atmoSeeded = false;
   if (persist) {
     Preferences pr;
@@ -54,6 +165,7 @@ static void atmoApply(uint8_t particle, uint8_t density, uint8_t hang, bool pers
       pr.putUChar("atmo_d", atmoDensity);
       pr.putUChar("atmo_h", atmoHang);
       pr.putUChar("atmo_m", atmoMarker);
+      pr.putBool("atmo_sb", atmoStandby);
       pr.end();
     }
   }
@@ -61,352 +173,355 @@ static void atmoApply(uint8_t particle, uint8_t density, uint8_t hang, bool pers
 
 static void atmoLoad(Preferences &pr) {
   atmoParticle = pr.getUChar("atmo_p", 0);
-  atmoDensity = pr.getUChar("atmo_d", 50);
-  atmoHang = pr.getUChar("atmo_h", 0);
-  atmoMarker = pr.getUChar("atmo_m", 0);
+  atmoDensity  = pr.getUChar("atmo_d", 50);
+  atmoHang     = pr.getUChar("atmo_h", 0);
+  atmoMarker   = pr.getUChar("atmo_m", 0);
+  atmoStandby  = pr.getBool("atmo_sb", true);
   if (atmoMarker > 8) atmoMarker = 0;
   if (atmoParticle > 10) atmoParticle = 0;
   if (atmoHang > 12) atmoHang = 0;
 }
 
-// ---- 挂件（矢量手画，位置避 HUD：顶角内收）----
-static void atmoDrawLantern(float cx, float cy, float sway) {
-  float x = cx + sway;
-  gfx->drawLine((int)cx, 0, (int)x, (int)(cy - 20), atmo565(150, 40, 30));
-  aaDisc(x, cy, 19.0f, atmo565(196, 36, 28));
-  aaDisc(x, cy, 15.0f, atmo565(222, 62, 40));
-  aaDisc(x, cy, 9.0f, atmo565(244, 130, 62));
-  // 竖向灯骨
-  for (int i = -2; i <= 2; i++)
-    gfx->drawLine((int)(x + i * 6), (int)(cy - 16), (int)(x + i * 6), (int)(cy + 16), atmo565(240, 190, 70));
-  gfx->fillRect((int)x - 8, (int)cy - 24, 16, 6, atmo565(240, 190, 70));
-  gfx->fillRect((int)x - 8, (int)cy + 18, 16, 6, atmo565(240, 190, 70));
-  // 流苏
-  for (int i = -2; i <= 2; i++)
-    gfx->drawLine((int)(x + i * 3), (int)cy + 24, (int)(x + i * 4), (int)cy + 38, atmo565(240, 190, 70));
-}
-static void atmoDrawMoon(float cx, float cy, float r, bool fast, float ph) {
-  float rr = r + (fast ? 0 : sinf(ph) * 1.2f);
-  aaDisc(cx, cy, rr + 8, atmo565(62, 76, 112));
-  aaDisc(cx, cy, rr, atmo565(248, 234, 192));
-  aaDisc(cx - rr * 0.35f, cy - rr * 0.3f, rr * 0.18f, atmo565(234, 216, 170));
-  aaDisc(cx + rr * 0.4f, cy + rr * 0.35f, rr * 0.14f, atmo565(234, 216, 170));
-  aaDisc(cx + rr * 0.15f, cy - rr * 0.55f, rr * 0.1f, atmo565(240, 224, 182));
-}
-static void atmoDrawPine(float cx, float cy, float sc) {
-  gfx->fillRect((int)(cx - 4 * sc), (int)(cy + 26 * sc), (int)(8 * sc), (int)(14 * sc), atmo565(110, 72, 40));
-  gfx->fillTriangle(cx, cy - 38 * sc, cx - 24 * sc, cy + 2 * sc, cx + 24 * sc, cy + 2 * sc, atmo565(26, 96, 56));
-  gfx->fillTriangle(cx, cy - 20 * sc, cx - 29 * sc, cy + 22 * sc, cx + 29 * sc, cy + 22 * sc, atmo565(34, 118, 68));
-  gfx->fillTriangle(cx, cy - 2 * sc, cx - 33 * sc, cy + 34 * sc, cx + 33 * sc, cy + 34 * sc, atmo565(42, 136, 80));
-  // 雪顶 + 彩球 + 星
-  gfx->fillTriangle(cx, cy - 38 * sc, cx - 10 * sc, cy - 20 * sc, cx + 10 * sc, cy - 20 * sc, atmo565(246, 250, 252));
-  aaDisc(cx, cy - 42 * sc, 4.5f * sc, atmo565(250, 210, 80));
-  aaDisc(cx - 14 * sc, cy + 8 * sc, 3.4f * sc, atmo565(226, 64, 52));
-  aaDisc(cx + 15 * sc, cy + 16 * sc, 3.4f * sc, atmo565(250, 205, 80));
-  aaDisc(cx - 6 * sc, cy + 24 * sc, 3.0f * sc, atmo565(90, 170, 240));
-  aaDisc(cx + 8 * sc, cy - 6 * sc, 3.0f * sc, atmo565(226, 64, 52));
-}
-static void atmoDrawStar(float cx, float cy, float R, uint16_t col) {
-  float r = R * 0.42f;
-  for (int i = 0; i < 5; i++) {
-    float a1 = -1.5708f + i * 1.2566f, a2 = a1 + 0.6283f, a3 = a1 + 1.2566f;
-    gfx->fillTriangle(cx, cy, (int)(cx + cosf(a1) * R), (int)(cy + sinf(a1) * R),
-                      (int)(cx + cosf(a2) * r), (int)(cy + sinf(a2) * r), col);
-    gfx->fillTriangle(cx, cy, (int)(cx + cosf(a2) * r), (int)(cy + sinf(a2) * r),
-                      (int)(cx + cosf(a3) * R), (int)(cy + sinf(a3) * R), col);
+// 兼容旧 hang id（1..12）推导出节日 id（1..8）
+static inline uint8_t atmoCrestFestId() {
+  if (festActive()) return atmoMarker;
+  switch (atmoHang) {
+    case 1: return 1;
+    case 7: return 2;
+    case 3: case 9: return 3;
+    case 10: return 4;
+    case 2: case 11: return 5;
+    case 4: case 12: return 6;
+    case 5: case 8: return 7;
+    case 6: return 8;
+    default: return 0;
   }
 }
-static void atmoDrawHang(uint32_t now) {
+
+// ---- 方案 A1：圆弧光带微徽（顺圆屏顶部肩弧 r=208 晕染柔光 + ±50° 极简肩徽，100% 零裁切、零悬浮贴纸感）----
+static void atmoDrawArcCrest(uint32_t now) {
   if (!atmoHang || crossReady()) return;
-  bool fast = speedKmh > 60;
-  float ph = fast ? 0.0f : (now % 4000) / 4000.0f * 6.283f;   // >60km/h 挂件动画静止
-  float sway = sinf(ph) * 3.0f;
-  switch (atmoHang) {
-    case 1:  // 春节：双灯笼 + 金币点
-      atmoDrawLantern(80, 76, sway);
-      atmoDrawLantern(386, 76, -sway);
-      aaDisc(80, 132, 6, atmo565(250, 205, 80)); aaDisc(386, 132, 6, atmo565(250, 205, 80));
-      aaDisc(80, 132, 2.5f, atmo565(196, 36, 28)); aaDisc(386, 132, 2.5f, atmo565(196, 36, 28));
-      break;
-    case 2: atmoDrawMoon(392, 98, 24, fast, ph); break;   // 圆月（兼容旧 id）
-    case 7:  // 元宵：双灯笼 + 右上圆月
-      atmoDrawLantern(76, 72, sway);
-      atmoDrawLantern(392, 150, -sway);
-      atmoDrawMoon(396, 66, 17, fast, ph);
-      break;
-    case 3: case 9: {  // 清明柳枝：双侧垂柳
-      for (int side = 0; side < 2; side++) {
-        float bx = side ? 398 : 68;
-        for (int i = 0; i < 6; i++) {
-          float a = (side ? 1 : -1) * (0.25f + i * 0.16f) + (fast ? 0 : sinf(ph + i) * 0.04f);
-          float x1 = bx + sinf(a) * 46, y1 = 44 + cosf(a) * 52;
-          gfx->drawLine((int)bx, 30, (int)x1, (int)y1, atmo565(72, 150, 92));
-          aaDisc(x1, y1, 4.5f, i % 2 ? atmo565(96, 190, 120) : atmo565(64, 160, 96));
-          aaDisc((bx + x1) / 2, (30 + y1) / 2, 3.4f, atmo565(120, 205, 140));
+  uint8_t fid = atmoCrestFestId();
+  if (!fid) return;
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const FestPal &fp = FEST_PAL[fid];
+  const bool fast = speedKmh > 60;
+  const float ph = fast ? 0.0f : (now % 3600UL) * (6.283185f / 3600.0f);
+  const float pulse = 0.86f + 0.14f * sinf(ph);
+
+  // 1. 顶部上肩柔光流光弧（r=208，214°..326°）+ 内沿 1.5px 金属细弦
+  atmoArcA(fb, CX, CX, 208.0f, 214.0f, 326.0f, 3.5f, fp.glow, (int)(58 * pulse));
+  atmoArcA(fb, CX, CX, 208.0f, 224.0f, 316.0f, 1.0f, fp.accent, (int)(195 * pulse));
+
+  // 2. 左右肩对称极简发光微徽（±50°、r=198，距圆边安全余量 22+px，绝不压车速/时间）
+  for (int sign = -1; sign <= 1; sign += 2) {
+    float ang = (-90.0f + sign * 50.0f) * 0.01745329f;
+    float mx = CX + 198.0f * cosf(ang);
+    float my = CX + 198.0f * sinf(ang);
+    switch (fid) {
+      case 1: {  // 春节：朱金菱纹微徽 + 极细垂直流苏金丝
+        atmoGlow(fb, mx, my, 15.0f, fp.glow, (int)(88 * pulse));
+        gfx->fillTriangle((int)mx, (int)(my - 7), (int)(mx - 6), (int)my, (int)(mx + 6), (int)my, fp.plate);
+        gfx->fillTriangle((int)mx, (int)(my + 7), (int)(mx - 6), (int)my, (int)(mx + 6), (int)my, fp.plate2);
+        atmoLineA(fb, mx, my - 7, mx - 6, my, fp.accent, 230, 230);
+        atmoLineA(fb, mx, my - 7, mx + 6, my, fp.accent, 230, 230);
+        atmoLineA(fb, mx, my + 7, mx - 6, my, fp.accent, 230, 230);
+        atmoLineA(fb, mx, my + 7, mx + 6, my, fp.accent, 230, 230);
+        aaDisc(mx, my, 2.2f, fp.accent);
+        float sw = fast ? 0.0f : sinf(ph + sign) * 1.4f;
+        atmoLineA(fb, mx, my + 8, mx + sw, my + 20, fp.accent, 205, 95);
+        atmoPutA(fb, (int)lroundf(mx + sw), (int)lroundf(my + 20), fp.accent, 210);
+        break;
+      }
+      case 2: {  // 元宵：暖烛菱光徽 + 星芒点
+        atmoGlow(fb, mx, my, 16.0f, fp.glow, (int)(105 * pulse));
+        atmoSparkle(fb, mx, my, 4.5f, fp.accent, 235);
+        aaDisc(mx, my, 3.0f, fp.plate);
+        aaDisc(mx, my, 1.5f, fp.ink);
+        break;
+      }
+      case 3: {  // 清明：青瓷细柳弯弧
+        atmoGlow(fb, mx, my, 13.0f, fp.glow, 68);
+        atmoPetal(fb, mx - sign * 2, my - 2, 7.0f, 2.4f, sign > 0 ? 0.65f : 2.49f, fp.plate, 215);
+        atmoPetal(fb, mx + sign * 2, my + 5, 5.5f, 2.0f, sign > 0 ? 0.95f : 2.19f, fp.accent, 195);
+        break;
+      }
+      case 4: {  // 端午：翡翠鎏金三角几何徽 + 水波金弦
+        atmoGlow(fb, mx, my, 14.0f, fp.glow, 78);
+        gfx->fillTriangle((int)mx, (int)(my - 7), (int)(mx - 7), (int)(my + 4), (int)(mx + 7), (int)(my + 4), fp.plate);
+        atmoLineA(fb, mx, my - 7, mx - 7, my + 4, fp.accent, 230, 230);
+        atmoLineA(fb, mx, my - 7, mx + 7, my + 4, fp.accent, 230, 230);
+        atmoLineA(fb, mx - 6, my + 7, mx + 6, my + 7, fp.accent, 200, 200);
+        break;
+      }
+      case 5: {  // 中秋：右肩光学柔光弯月 + 左肩星芒双点
+        if (sign > 0) {
+          float cx = mx - 5, cy = my + 3;
+          atmoGlow(fb, cx, cy, 22.0f, fp.glow, (int)(110 * pulse));
+          aaDisc(cx, cy, 9.5f, fp.ink);
+          // 弯月切口用柔和深蓝微压，避免白天出现硬黑洞
+          uint16_t cutC = nightOn ? atmo565(22, 30, 48) : atmo565(172, 186, 204);
+          aaDisc(cx + 4.2f, cy - 2.6f, 8.2f, cutC);
+        } else {
+          atmoSparkle(fb, mx + 4, my + 2, 3.6f, fp.accent, (int)(225 * pulse));
+          atmoSparkle(fb, mx + 14, my - 7, 2.2f, fp.accent, 180);
         }
+        break;
       }
-      break;
-    }
-    case 10: {  // 端午粽子挂件：双侧三角粽 + 红绳 + 艾叶
-      for (int side = 0; side < 2; side++) {
-        float cx = side ? 392 : 74, cy = 84 + (fast ? 0 : sinf(ph + side * 3.1f) * 2.0f);
-        gfx->drawLine((int)cx, 0, (int)cx, (int)(cy - 24), atmo565(196, 48, 40));
-        gfx->fillTriangle(cx, cy - 24, cx - 20, cy + 14, cx + 20, cy + 14, atmo565(52, 140, 82));
-        gfx->fillTriangle(cx, cy - 24, cx - 20, cy + 14, cx, cy + 14, atmo565(72, 168, 100));
-        gfx->drawLine((int)cx, (int)(cy - 24), (int)cx, (int)(cy + 14), atmo565(240, 230, 180));
-        gfx->drawLine((int)(cx - 14), (int)(cy + 2), (int)(cx + 14), (int)(cy + 2), atmo565(226, 64, 52));
-        aaDisc(cx, cy - 27, 4, atmo565(226, 64, 52));
+      case 6: {  // 国庆：精雕立体五角金星
+        atmoGlow(fb, mx, my, 15.0f, fp.glow, (int)(92 * pulse));
+        atmoFacetedStar(mx, my, 8.2f, 3.4f, fp.accent, atmo565(228, 174, 48));
+        break;
       }
-      break;
-    }
-    case 11:  // 中秋：大圆月 + 桂枝
-      atmoDrawMoon(390, 92, 27, fast, ph);
-      for (int i = 0; i < 5; i++) {
-        float x = 70 + i * 9, y = 58 + (i % 2) * 12 + (fast ? 0 : sinf(ph + i) * 1.5f);
-        aaDisc(x, y, 4.5f, atmo565(52, 120, 76));
-        aaDisc(x + 4, y + 5, 2.6f, atmo565(250, 210, 110));
+      case 7: {  // 圣诞：北欧六芒冰晶雪花 + 红宝石芯
+        atmoGlow(fb, mx, my, 15.0f, atmo565(180, 232, 255), (int)(85 * pulse));
+        const float r = 8.0f;
+        for (int k = 0; k < 3; k++) {
+          float a = k * 1.0472f;
+          float dx = cosf(a) * r, dy = sinf(a) * r;
+          atmoLineA(fb, mx - dx, my - dy, mx + dx, my + dy, fp.accent, 220, 220);
+        }
+        aaDisc(mx, my, 2.4f, fp.glow);
+        break;
       }
-      gfx->drawLine(58, 44, 112, 78, atmo565(90, 64, 40));
-      break;
-    case 4: case 12: {  // 国庆：双星 + 红金弧带
-      atmoDrawStar(392, 88, 21, atmo565(250, 210, 80));
-      atmoDrawStar(74, 80, 14, atmo565(250, 210, 80));
-      for (int i = 0; i < 11; i++) {
-        float t = i / 10.0f;
-        float x = 110 + t * 246;
-        float y = 30 + sinf(t * 3.1416f) * 14;
-        aaDisc(x, y, 3.2f, i % 2 ? atmo565(226, 64, 52) : atmo565(250, 210, 80));
+      default: { // 元旦：香槟铂金星芒双点
+        atmoGlow(fb, mx, my, 15.0f, fp.glow, (int)(90 * pulse));
+        atmoSparkle(fb, mx, my, 4.8f, fp.ink, (int)(240 * pulse));
+        atmoSparkle(fb, mx - sign * 11, my + 8, 2.4f, fp.glow, 195);
+        break;
       }
-      break;
-    }
-    case 5: atmoDrawPine(78, 78, 1.0f); break;   // 松树（兼容旧 id）
-    case 8:  // 圣诞：左大松 + 右小松（避右徽）+ 雪地弧
-      atmoDrawPine(76, 82, 1.05f);
-      atmoDrawPine(398, 168, 0.62f);
-      break;
-    case 6: {  // 元旦彩带弧 + 金点
-      static const uint16_t cols[4] = {0xF800, 0xFD20, 0x07E0, 0x3D9F};
-      for (int i = 0; i < 15; i++) {
-        float t = i / 14.0f;
-        float x = 92 + t * 282;
-        float y = 32 + sinf(t * 3.1416f) * 20 + (fast ? 0 : sinf(ph + i * 0.7f) * 2.0f);
-        aaDisc(x, y, 4.2f, cols[i % 4]);
-        if (i % 3 == 0) aaDisc(x, y + 12, 2.4f, atmo565(250, 210, 80));
-      }
-      break;
     }
   }
 }
 
-// ---- 粒子层（地图页每帧调用）----
-static void atmoDrawMapLayer() {
+// ---- 升级粒子渲染核心（导航地图 & 待机表盘共用；standby=true 为极轻待机模式）----
+static void atmoDrawParticles(bool standby) {
   if (cleanOn) return;
   uint32_t now = millis();
-  atmoDrawHang(now);
   if (!atmoParticle || atmoDensity == 0) { atmoLastMs = now; return; }
-  if (atmoParticle == 6) {  // 雾：上半屏逐行渐变（远景淡出），强度定浓度
-    uint16_t *fb = gfx->getFramebuffer();
-    if (!fb) return;
-    uint16_t fog = nightOn ? atmo565(90, 100, 118) : atmo565(226, 232, 238);
-    int rows = 240;
-    for (int y = 0; y < rows; y++) {
-      int t = (int)((1.0f - y / (float)rows) * atmoDensity * 1.6f);   // 顶浓底淡，最高约 160/255
-      if (t <= 0) continue;
-      uint16_t *row = fb + y * LCD_WIDTH;
-      for (int x = 0; x < LCD_WIDTH; x++) row[x] = blend565(row[x], fog, t);
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+
+  // 雾（case 6）：仅导航地图渲染「边缘环形薄雾」，外缘轻柔朦胧、中央主路 100% 清晰！
+  if (atmoParticle == 6) {
+    if (standby) { atmoLastMs = now; return; }
+    uint16_t mist = nightOn ? atmo565(82, 96, 120) : atmo565(232, 238, 246);
+    int peakA = 90 + (int)atmoDensity * 92 / 100;   // ~90..182/255
+    if (peakA > 188) peakA = 188;
+    const int rStart = 140;
+    const int rSpan = 233 - rStart;
+    for (int y = 0; y < LCD_HEIGHT; y++) {
+      int dy = y - CX, dy2 = dy * dy;
+      uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+      for (int x = 0; x < LCD_WIDTH; x++) {
+        int dx = x - CX;
+        int d2 = dx * dx + dy2;
+        if (d2 <= rStart * rStart || d2 > 233 * 233) continue;
+        int d = (int)sqrtf((float)d2);
+        int t = (d - rStart) * 255 / rSpan;
+        int a = (t * t * peakA) >> 16;
+        if (a > 3) row[x] = blend565(row[x], mist, a);
+      }
     }
     atmoLastMs = now;
     return;
   }
-  int cap = (atmoParticle == 1) ? 120 : (atmoParticle == 2 ? 90 : 70);   // 封顶不变：雨120/雪90/其余70
+
+  int cap = standby ? 32 : ((atmoParticle == 1) ? 92 : (atmoParticle == 2 ? 72 : 56));
   int count = cap * atmoDensity / 100;
-  if (speedKmh > 60) count /= 2;                 // 高速密度减半
+  if (!standby && speedKmh > 60) count /= 2;
+  if (count > ATMO_MAX) count = ATMO_MAX;
   if (count <= 0) { atmoLastMs = now; return; }
+
   if (!atmoSeeded) {
     for (int i = 0; i < ATMO_MAX; i++) atmoRespawn(atmoPool[i], true);
     atmoSeeded = true;
     atmoLastMs = now;
   }
   float dt = (now - atmoLastMs) / 1000.0f;
-  if (dt > 0.1f) dt = 0.1f;                     // 切页回来不跳变
+  if (dt > 0.1f) dt = 0.1f;
   if (dt < 0) dt = 0;
   atmoLastMs = now;
+
+  // 昼夜自适应对比色（白天浅底自动压深饱和度，夜底提亮发光）
+  const bool darkBg = standby || nightOn;
   uint16_t col;
   switch (atmoParticle) {
-    case 1: col = nightOn ? atmo565(120, 150, 190) : atmo565(170, 200, 235); break;
-    case 2: col = nightOn ? atmo565(210, 220, 235) : atmo565(255, 255, 255); break;
-    case 3: col = atmo565(248, 183, 205); break;   // 花瓣粉
-    case 4: col = atmo565(255, 240, 190); break;   // 星尘暖白
-    case 5: col = atmo565(250, 205, 80); break;    // 金粉
-    case 9: col = atmo565(96, 190, 120); break;    // 柳竹叶
-    case 10: col = atmo565(250, 214, 120); break;  // 桂花
-    default: col = atmo565(196, 130, 60); break;   // 落叶
+    case 1: col = darkBg ? atmo565(132, 194, 248) : atmo565(52, 102, 166); break;  // 雨
+    case 2: col = darkBg ? atmo565(238, 248, 255) : atmo565(245, 250, 255); break; // 雪
+    case 3: col = darkBg ? atmo565(255, 178, 208) : atmo565(238, 118, 162); break; // 樱花花瓣
+    case 4: col = darkBg ? atmo565(255, 242, 196) : atmo565(212, 152, 46); break;  // 星尘
+    case 5: col = darkBg ? atmo565(255, 218, 104) : atmo565(228, 146, 26); break;  // 金粉（白天深琥珀防发淡）
+    case 9: col = darkBg ? atmo565(104, 214, 138) : atmo565(34, 142, 82); break;   // 柳竹叶
+    case 10: col = darkBg ? atmo565(255, 218, 112) : atmo565(218, 148, 32); break; // 桂花
+    default: col = darkBg ? atmo565(236, 148, 72) : atmo565(194, 96, 36); break;   // 秋日落叶
   }
+  const float avoidY = standby ? (float)CX : (float)MAP_CAR_Y;
+  const float avoidR2 = standby ? (54.0f * 54.0f) : (56.0f * 56.0f);
+
   for (int i = 0; i < count; i++) {
     AtmoP &p = atmoPool[i];
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     if (atmoParticle == 2 || atmoParticle == 3 || atmoParticle == 7 || atmoParticle == 8 || atmoParticle == 9 || atmoParticle == 10)
-      p.x += sinf(now / 700.0f + p.seed) * 14.0f * dt;   // 摆动
-    if (p.y > 472 || p.x < -12 || p.x > 478) { atmoRespawn(p, false); continue; }
-    // 中央导航区（车头）避让：距车头 <52px 不画
-    float dx = p.x - CX, dy = p.y - MAP_CAR_Y;
-    if (dx * dx + dy * dy < 52.0f * 52.0f) continue;
+      p.x += sinf(now * 0.0014f + p.seed) * 15.0f * dt;
+    if (p.y > 472 || p.x < -14 || p.x > 480) { atmoRespawn(p, false); continue; }
+    float cdx = p.x - CX, cdy = p.y - CX;
+    if (cdx * cdx + cdy * cdy > 214.0f * 214.0f) continue;
+    float adx = p.x - CX, ady = p.y - avoidY;
+    if (adx * adx + ady * ady < avoidR2) continue;
+
+    // 导航顶部大转向/距离数字区柔和淡化（不糊字）
+    int hudK = (!standby && p.y < 152.0f && p.x > 118.0f && p.x < 348.0f) ? 140 : 255;
+
     if (atmoParticle == 1) {
-      gfx->drawLine((int)p.x, (int)p.y, (int)(p.x - p.vx * 0.045f), (int)(p.y - p.vy * 0.045f), col);
-    } else if (atmoParticle == 8) {   // 彩带：多色小段（按 seed 取色，旋转感靠摆动）
-      static const uint16_t cc[5] = {0xF800, 0xFD20, 0x07E0, 0x3D9F, 0xF81F};
-      uint16_t c2 = cc[(int)(p.seed * 10) % 5];
-      float a = p.seed + now / 500.0f;
-      gfx->drawLine((int)(p.x - cosf(a) * 4), (int)(p.y - sinf(a) * 2),
-                    (int)(p.x + cosf(a) * 4), (int)(p.y + sinf(a) * 2), c2);
-    } else if (atmoParticle == 3 || atmoParticle == 7 || atmoParticle == 9) {
-      aaDisc(p.x, p.y, 3.2f, col);
-      aaDisc(p.x + 3.0f, p.y + 1.5f, 2.2f, col);
+      // 双层景深半透明渐隐斜雨丝
+      bool near = (i % 3 == 0);
+      float kLen = near ? 0.056f : 0.032f;
+      int aHead = ((near ? 215 : 132) * hudK) >> 8;
+      atmoLineA(fb, p.x - p.vx * kLen, p.y - p.vy * kLen, p.x, p.y, col, 16, aHead, near);
+    } else if (atmoParticle == 2) {
+      // 3 级景深雪花（远微尘 / 中柔边 / 近 6 瓣星雪；白天浅底自带淡冰蓝外圈防隐形）
+      int layer = i % 3;
+      int a = ((layer == 0 ? 135 : 225) * hudK) >> 8;
+      if (!darkBg && layer > 0) atmoPutA(fb, (int)p.x + 1, (int)p.y + 1, atmo565(120, 162, 208), a >> 1);
+      if (layer == 2) {
+        const float sr = 4.2f;
+        for (int k = 0; k < 3; k++) {
+          float ang = k * 1.0472f + p.seed;
+          float rx = cosf(ang) * sr, ry = sinf(ang) * sr;
+          atmoLineA(fb, p.x - rx, p.y - ry, p.x + rx, p.y + ry, col, a, a);
+        }
+      } else {
+        atmoPutA(fb, (int)p.x, (int)p.y, col, a);
+        if (layer == 1) {
+          atmoPutA(fb, (int)p.x + 1, (int)p.y, col, a >> 1);
+          atmoPutA(fb, (int)p.x - 1, (int)p.y, col, a >> 1);
+          atmoPutA(fb, (int)p.x, (int)p.y + 1, col, a >> 1);
+          atmoPutA(fb, (int)p.x, (int)p.y - 1, col, a >> 1);
+        }
+      }
+    } else if (atmoParticle == 8) {
+      static const uint16_t cc[5] = {0xF948, 0xFD64, 0x3EEB, 0x563F, 0xF9B8};
+      uint16_t c2 = cc[(int)(p.seed * 10.0f) % 5];
+      float ang = p.seed + now * 0.0022f;
+      atmoPetal(fb, p.x, p.y, 4.6f, 1.8f, ang, c2, (210 * hudK) >> 8);
+    } else if (atmoParticle == 3 || atmoParticle == 7 || atmoParticle == 9 || atmoParticle == 10) {
+      // 翻滚倾角菱叶瓣（彻底告别两圆粘连花生米）
+      float ang = p.seed + sinf(now * 0.002f + p.seed) * 1.2f;
+      float ln = (atmoParticle == 10) ? 3.8f : ((atmoParticle == 7) ? 5.6f : 5.0f);
+      float wd = (atmoParticle == 9) ? 1.8f : 2.5f;
+      atmoPetal(fb, p.x, p.y, ln, wd, ang, col, (215 * hudK) >> 8);
     } else {
-      float tw = (atmoParticle == 4 || atmoParticle == 5) ? (0.6f + 0.4f * sinf(now / 300.0f + p.seed)) : 1.0f;
-      aaDisc(p.x, p.y, (atmoParticle == 2 ? 2.6f : 2.0f) * tw, col);
+      // 星尘 / 金粉：柔和 4 向十字星芒闪烁
+      float tw = 0.55f + 0.45f * sinf(now * 0.0034f + p.seed);
+      int a = (int)(((235 * hudK) >> 8) * tw);
+      atmoSparkle(fb, p.x, p.y, (i % 3 == 0 ? 3.4f : 2.2f) * tw, col, a);
+    }
+  }
+
+  // 下雨外圈微水波涟漪（导航地图专属，4 组交替扩散淡出，增强真实雨天临场感）
+  if (!standby && atmoParticle == 1 && atmoDensity >= 30) {
+    static const int16_t RIP_XY[4][2] = {{104, 168}, {356, 162}, {116, 344}, {348, 340}};
+    uint16_t rc = darkBg ? atmo565(132, 198, 250) : atmo565(68, 126, 192);
+    for (int k = 0; k < 4; k++) {
+      float ph = fmodf(now * 0.0009f + k * 0.27f, 1.0f);
+      float rr = 3.0f + ph * 10.0f;
+      int ra = (int)((1.0f - ph) * 135.0f);
+      if (ra > 12) atmoArcA(fb, RIP_XY[k][0], RIP_XY[k][1], rr, 0.0f, 360.0f, 0.4f, rc, ra);
     }
   }
 }
 
-// ---- 节日车标（musicA.215 精致化，与标准车标同级尺寸 ~36px，不放大遮挡地图）----
-// atmoMarker = 节日 id（1春节舞狮 2元宵灯笼 3清明燕子 4端午龙舟 5中秋玉兔 6国庆五角星 7圣诞雪橇 8元旦彩带箭头）
-// 底板走 FestivalSkin 节日色 + accent 描边，与胶囊/图标底板联动；语义色锁定。
-// 朝向一律朝上（前进方向）：龙舟船头朝前、雪橇俯视对称（旧版侧视像靴子，已重画）。
+static void atmoDrawMapLayer() {
+  if (cleanOn) return;
+  atmoDrawArcCrest(millis());
+  atmoDrawParticles(false);
+}
+
+static void atmoDrawStandbyLayer() {
+  if (!atmoStandbyActive()) return;
+  atmoDrawParticles(true);
+}
+
+// ---- 方案 B1：高定宝石切面涂装箭头（全 8 节日专属 3D 双切面涂装 + 金属镶边 + 核心微纹，零实心方块！）----
 static bool atmoDrawMarker(float x, float y) {
   if (!festActive() || cleanOn) return false;
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return false;
   const FestPal &fp = festPal();
-  gfx->fillRoundRect((int)x - 20, (int)y - 17, 40, 36, 11, fp.accent);
-  gfx->fillRoundRect((int)x - 18, (int)y - 15, 36, 32, 10, fp.plate);
+
+  // 1. 底部柔和节日光晕 + 微投影（保持底层路线透视）
+  atmoGlow(fb, x, y + 2.0f, 24.0f, fp.glow, 98);
+
+  // 2. 节日专属光翼/尾焰饰件（位于主箭头后方）
+  if (atmoMarker == 1) {          // 春节：祥云金丝尾焰
+    atmoLineA(fb, x - 8, y + 14, x - 13, y + 23, fp.accent, 210, 40, true);
+    atmoLineA(fb, x + 8, y + 14, x + 13, y + 23, fp.accent, 210, 40, true);
+    atmoLineA(fb, x,     y + 11, x,      y + 22, fp.accent, 170, 30);
+  } else if (atmoMarker == 2) {   // 元宵：暖烛金光环
+    atmoArcA(fb, x, y + 2.0f, 18.5f, 0.0f, 360.0f, 0.6f, fp.accent, 145);
+  } else if (atmoMarker == 5) {   // 中秋：环绕鎏金弯月弧
+    atmoArcA(fb, x, y + 2.5f, 20.5f, 26.0f, 154.0f, 1.4f, fp.accent, 235);
+    atmoArcA(fb, x, y + 2.5f, 22.0f, 36.0f, 144.0f, 1.8f, fp.glow, 88);
+  } else if (atmoMarker == 7) {   // 圣诞：冰晶微光环
+    atmoArcA(fb, x, y + 2.0f, 19.5f, 130.0f, 410.0f, 0.7f, atmo565(208, 238, 255), 115);
+  } else if (atmoMarker == 8) {   // 元旦：礼花星芒尾迹
+    atmoSparkle(fb, x - 14, y + 15, 2.2f, fp.glow, 225);
+    atmoSparkle(fb, x + 15, y + 13, 2.4f, atmo565(255, 132, 174), 225);
+    atmoSparkle(fb, x,      y + 21, 2.0f, fp.accent, 215);
+  }
+
+  // 3. 3D 双切面高定导航箭头（清明自动拉伸为优雅青瓷燕尾翼）
+  const float tipY   = y - 20.0f;
+  const float wingX  = (atmoMarker == 3) ? 19.5f : 16.5f;
+  const float wingY  = (atmoMarker == 3) ? (y + 17.5f) : (y + 15.5f);
+  const float notchY = (atmoMarker == 3) ? (y + 3.0f)  : (y + 7.0f);
+
+  // 金属外镶边（锐利描边轮廓）
+  gfx->fillTriangle((int)x, (int)(tipY - 2.2f), (int)(x - wingX - 2.0f), (int)(wingY + 1.4f), (int)x, (int)(notchY + 2.2f), fp.accent);
+  gfx->fillTriangle((int)x, (int)(tipY - 2.2f), (int)(x + wingX + 2.0f), (int)(wingY + 1.4f), (int)x, (int)(notchY + 2.2f), fp.accent);
+  // 左亮面 + 右深面（双切面立体漆面质感）
+  gfx->fillTriangle((int)x, (int)tipY, (int)(x - wingX), (int)wingY, (int)x, (int)notchY, fp.plate);
+  gfx->fillTriangle((int)x, (int)tipY, (int)(x + wingX), (int)wingY, (int)x, (int)notchY, fp.plate2);
+  // 中脊金属高光线
+  atmoLineA(fb, x, tipY + 2.0f, x, notchY - 1.0f, fp.accent, 220, 180);
+
+  // 4. 箭芯高定微徽点缀
   switch (atmoMarker) {
-    case 1: { // 舞狮头：绒毛边+铜镜独角+大眼+獠牙（对照 v2）
-      for (int i = 0; i < 10; i++) {
-        float a = i * 0.6283f;
-        aaDisc(x + cosf(a) * 12.5f, y + sinf(a) * 11.0f, 4.2f, i % 2 ? atmo565(250, 205, 80) : atmo565(246, 240, 220));
-      }
-      aaDisc(x, y, 12.5f, atmo565(214, 48, 38));
-      aaDisc(x, y + 3, 9.0f, atmo565(232, 84, 52));
-      gfx->fillTriangle(x, y - 17, x - 4, y - 9, x + 4, y - 9, atmo565(250, 210, 80));  // 独角
-      aaDisc(x, y - 10, 3.2f, atmo565(90, 190, 200));                                   // 铜镜
-      aaDisc(x - 6, y - 5, 4.6f, atmo565(255, 255, 255)); aaDisc(x + 6, y - 5, 4.6f, atmo565(255, 255, 255));
-      aaDisc(x - 6, y - 5, 2.4f, atmo565(25, 25, 30));    aaDisc(x + 6, y - 5, 2.4f, atmo565(25, 25, 30));
-      aaDisc(x - 5, y - 6, 1.0f, atmo565(255, 255, 255)); aaDisc(x + 7, y - 6, 1.0f, atmo565(255, 255, 255));
-      aaDisc(x, y + 1, 3.4f, atmo565(248, 150, 150));                                   // 鼻
-      gfx->fillRoundRect((int)x - 7, (int)y + 6, 14, 6, 3, atmo565(255, 246, 230));      // 牙床
-      for (int i = -2; i <= 2; i++) gfx->drawLine((int)(x + i * 3), (int)y + 7, (int)(x + i * 3), (int)y + 11, atmo565(190, 60, 50));
+    case 1: // 春节：鎏金春菱芯
+      gfx->fillTriangle((int)x, (int)(y - 5), (int)(x - 4), (int)y, (int)(x + 4), (int)y, fp.accent);
+      gfx->fillTriangle((int)x, (int)(y + 5), (int)(x - 4), (int)y, (int)(x + 4), (int)y, fp.accent);
       break;
-    }
-    case 2: { // 圆灯笼：红本体+金骨+金穗+菱形福位
-      gfx->fillRect((int)x - 6, (int)y - 16, 12, 4, atmo565(250, 210, 80));
-      aaDisc(x, y - 1, 13.0f, atmo565(214, 48, 38));
-      aaDisc(x, y - 1, 10.0f, atmo565(236, 84, 48));
-      for (int i = -2; i <= 2; i++)
-        gfx->drawLine((int)(x + i * 5), (int)(y - 12), (int)(x + i * 5), (int)(y + 10), atmo565(250, 205, 110));
-      gfx->fillTriangle(x, y - 8, x - 5, y - 1, x + 5, y - 1, atmo565(250, 220, 130));
-      gfx->fillTriangle(x, y + 6, x - 5, y - 1, x + 5, y - 1, atmo565(250, 220, 130));
-      gfx->fillRect((int)x - 6, (int)y + 11, 12, 4, atmo565(250, 210, 80));
-      for (int i = -2; i <= 2; i++)
-        gfx->drawLine((int)(x + i * 2.5f), (int)y + 15, (int)(x + i * 3.5f), (int)y + 19, atmo565(250, 210, 80));
+    case 2: // 元宵：暖金珠芯
+      atmoGlow(fb, x, y + 0.5f, 6.5f, fp.accent, 195);
+      aaDisc(x, y + 0.5f, 3.0f, fp.ink);
       break;
-    }
-    case 3: { // 燕子展翅：双层翼+白腹+红喉+剪尾朝后
-      gfx->fillTriangle(x - 2, y - 4, x - 18, y - 10, x - 6, y + 4, atmo565(32, 48, 96));
-      gfx->fillTriangle(x + 2, y - 4, x + 18, y - 10, x + 6, y + 4, atmo565(32, 48, 96));
-      gfx->fillTriangle(x - 2, y - 2, x - 15, y + 2, x - 5, y + 6, atmo565(56, 84, 140));
-      gfx->fillTriangle(x + 2, y - 2, x + 15, y + 2, x + 5, y + 6, atmo565(56, 84, 140));
-      aaDisc(x, y + 1, 7.0f, atmo565(44, 66, 120));
-      aaDisc(x, y + 4, 4.6f, atmo565(248, 250, 252));            // 白腹
-      aaDisc(x, y - 7, 5.0f, atmo565(32, 48, 96));               // 头
-      aaDisc(x, y - 4, 2.6f, atmo565(214, 64, 52));              // 红喉
-      aaDisc(x - 2, y - 8, 1.1f, atmo565(255, 255, 255)); aaDisc(x + 2, y - 8, 1.1f, atmo565(255, 255, 255));
-      gfx->fillTriangle(x, y - 13, x - 2, y - 10, x + 2, y - 10, atmo565(40, 40, 48));  // 喙
-      gfx->fillTriangle(x - 2, y + 7, x - 9, y + 17, x - 1, y + 12, atmo565(32, 48, 96));  // 剪尾
-      gfx->fillTriangle(x + 2, y + 7, x + 9, y + 17, x + 1, y + 12, atmo565(32, 48, 96));
+    case 3: // 清明：青瓷玉翼内筋
+      atmoLineA(fb, x - 9, y + 7, x, y - 7, fp.accent, 210, 210);
+      atmoLineA(fb, x + 9, y + 7, x, y - 7, fp.accent, 210, 210);
       break;
-    }
-    case 4: { // 龙舟俯视：龙头朝前+船身鳞纹+双侧船桨
-      for (int i = 0; i < 3; i++) {  // 船桨
-        float py = y - 2 + i * 6;
-        gfx->drawLine((int)(x - 8), (int)py, (int)(x - 16), (int)(py + 4), atmo565(210, 170, 100));
-        gfx->drawLine((int)(x + 8), (int)py, (int)(x + 16), (int)(py + 4), atmo565(210, 170, 100));
-      }
-      gfx->fillTriangle(x, y - 10, x - 8, y + 4, x + 8, y + 4, atmo565(52, 140, 82));   // 船身前
-      gfx->fillTriangle(x - 8, y + 4, x + 8, y + 4, x, y + 16, atmo565(40, 118, 70));   // 船尾
-      aaDisc(x, y + 2, 5.5f, atmo565(240, 226, 190));                                  // 舱面
-      for (int i = 0; i < 3; i++) aaDisc(x, y - 4 + i * 6, 1.8f, atmo565(226, 64, 52)); // 鼓点
-      aaDisc(x, y - 12, 6.5f, atmo565(62, 164, 92));                                   // 龙头
-      gfx->fillTriangle(x - 6, y - 18, x - 2, y - 13, x - 7, y - 11, atmo565(250, 210, 80));  // 角
-      gfx->fillTriangle(x + 6, y - 18, x + 2, y - 13, x + 7, y - 11, atmo565(250, 210, 80));
-      aaDisc(x - 3, y - 13, 2.0f, atmo565(255, 255, 255)); aaDisc(x + 3, y - 13, 2.0f, atmo565(255, 255, 255));
-      aaDisc(x - 3, y - 13, 1.0f, atmo565(25, 25, 30));    aaDisc(x + 3, y - 13, 1.0f, atmo565(25, 25, 30));
-      aaDisc(x, y - 8, 2.4f, atmo565(226, 64, 52));                                    // 龙鼻
+    case 4: // 端午：鎏金龙脊折纹 + 双侧桨芒
+      atmoLineA(fb, x - 7, y + 3, x, y - 4, fp.accent, 235, 235, true);
+      atmoLineA(fb, x + 7, y + 3, x, y - 4, fp.accent, 235, 235, true);
+      atmoLineA(fb, x - 13, y + 5, x - 20, y + 9, fp.accent, 195, 110);
+      atmoLineA(fb, x + 13, y + 5, x + 20, y + 9, fp.accent, 195, 110);
       break;
-    }
-    case 5: { // 玉兔跃起：长耳+月牙+粉鼻+短尾
-      aaDisc(x + 9, y - 8, 8.0f, atmo565(248, 230, 180));        // 月
-      aaDisc(x + 13, y - 11, 7.0f, fp.plate);
-      gfx->fillTriangle(x - 9, y - 18, x - 4, y - 18, x - 6, y - 4, atmo565(248, 248, 252));
-      gfx->fillTriangle(x + 1, y - 18, x + 6, y - 18, x + 3, y - 4, atmo565(248, 248, 252));
-      gfx->fillTriangle(x - 7.5f, y - 16, x - 5.5f, y - 16, x - 6.2f, y - 6, atmo565(248, 180, 200));
-      gfx->fillTriangle(x + 2.5f, y - 16, x + 4.5f, y - 16, x + 3.2f, y - 6, atmo565(248, 180, 200));
-      aaDisc(x - 1, y + 5, 10.5f, atmo565(248, 248, 252));       // 身
-      aaDisc(x - 1, y - 2, 7.5f, atmo565(252, 252, 255));        // 头
-      aaDisc(x - 4, y - 3, 1.5f, atmo565(40, 40, 52)); aaDisc(x + 2, y - 3, 1.5f, atmo565(40, 40, 52));
-      aaDisc(x - 1, y + 1, 1.8f, atmo565(248, 150, 175));        // 鼻
-      aaDisc(x - 7, y + 13, 4.0f, atmo565(240, 240, 246));       // 脚
-      aaDisc(x + 5, y + 13, 4.0f, atmo565(240, 240, 246));
-      aaDisc(x + 9, y + 8, 3.4f, atmo565(255, 255, 255));        // 尾
+    case 5: // 中秋：皎洁满月珠
+      aaDisc(x, y + 0.5f, 3.6f, fp.ink);
       break;
-    }
-    case 6: { // 立体五角星：双色刻面+描边
-      float R = 16, r = 6.8f;
-      for (int i = 0; i < 5; i++) {
-        float a1 = -1.5708f + i * 1.2566f, a2 = a1 + 0.6283f, a3 = a1 + 1.2566f;
-        gfx->fillTriangle(x, y, (int)(x + cosf(a1) * R), (int)(y + sinf(a1) * R),
-                          (int)(x + cosf(a2) * r), (int)(y + sinf(a2) * r), atmo565(252, 218, 92));
-        gfx->fillTriangle(x, y, (int)(x + cosf(a2) * r), (int)(y + sinf(a2) * r),
-                          (int)(x + cosf(a3) * R), (int)(y + sinf(a3) * R), atmo565(232, 178, 52));
-      }
-      aaDisc(x, y, 3.2f, atmo565(255, 240, 180));
+    case 6: // 国庆：立体五角金星芯
+      atmoFacetedStar(x, y + 1.0f, 5.6f, 2.3f, fp.accent, atmo565(228, 174, 48));
       break;
-    }
-    case 7: { // 圣诞雪橇俯视（重画，杜绝靴子感）：双橇轨前卷+红橇身+礼物袋
-      // 橇轨：两条金轨，顶端向前卷起
-      for (int sd = -1; sd <= 1; sd += 2) {
-        float rx = x + sd * 11;
-        gfx->drawLine((int)rx, (int)(y + 14), (int)rx, (int)(y - 8), atmo565(240, 200, 110));
-        gfx->drawLine((int)rx, (int)(y - 8), (int)(rx - sd * 3), (int)(y - 14), atmo565(240, 200, 110));
-        aaDisc(rx - sd * 3, y - 15, 2.2f, atmo565(250, 220, 140));
-        gfx->drawLine((int)rx, (int)(y + 4), (int)(x + sd * 7), (int)(y + 4), atmo565(200, 160, 90));
-      }
-      // 橇身（俯视船形，前窄后宽）
-      gfx->fillTriangle(x, y - 13, x - 8, y + 2, x + 8, y + 2, atmo565(196, 44, 38));
-      gfx->fillTriangle(x - 8, y + 2, x + 8, y + 2, x, y + 13, atmo565(172, 34, 32));
-      gfx->fillTriangle(x, y - 10, x - 5.5f, y + 1, x + 5.5f, y + 1, atmo565(222, 70, 54));
-      // 礼物盒 ×3（十字缎带）
-      gfx->fillRect((int)x - 6, (int)y - 8, 7, 7, atmo565(52, 150, 82));
-      gfx->drawLine((int)x - 3, (int)y - 8, (int)x - 3, (int)y - 1, atmo565(250, 220, 130));
-      gfx->drawLine((int)x - 6, (int)y - 5, (int)x + 1, (int)y - 5, atmo565(250, 220, 130));
-      gfx->fillRect((int)x + 1, (int)y - 6, 6, 6, atmo565(250, 205, 80));
-      gfx->drawLine((int)x + 4, (int)y - 6, (int)x + 4, (int)y, atmo565(196, 44, 38));
-      gfx->fillRect((int)x - 4, (int)y + 2, 8, 7, atmo565(90, 140, 220));
-      gfx->drawLine((int)x, (int)y + 2, (int)x, (int)y + 9, atmo565(255, 255, 255));
-      gfx->drawLine((int)x - 4, (int)y + 5, (int)x + 4, (int)y + 5, atmo565(255, 255, 255));
-      aaDisc(x - 9, y - 12, 2.0f, atmo565(255, 255, 255));   // 雪点
-      aaDisc(x + 10, y + 10, 2.0f, atmo565(255, 255, 255));
+    case 7: // 圣诞：霜白箭尖 + 红宝石芯
+      gfx->fillTriangle((int)x, (int)(tipY + 1), (int)(x - 4), (int)(tipY + 9), (int)(x + 4), (int)(tipY + 9), fp.accent);
+      aaDisc(x, y + 2.0f, 3.6f, fp.glow);
+      aaDisc(x, y + 2.0f, 1.5f, atmo565(255, 224, 128));
       break;
-    }
-    default: { // 元旦彩带箭头：保留导航箭头语义+双侧彩带卷
-      gfx->fillTriangle(x, y - 15, x - 11, y + 12, x + 11, y + 12, atmo565(226, 64, 52));
-      gfx->fillTriangle(x, y - 15, x - 5, y + 12, x + 5, y + 12, atmo565(250, 205, 80));
-      gfx->fillTriangle(x, y - 15, x - 2, y + 12, x + 2, y + 12, atmo565(90, 170, 240));
-      aaDisc(x - 14, y - 6, 3.0f, atmo565(90, 200, 120));
-      aaDisc(x + 14, y - 6, 3.0f, atmo565(240, 120, 180));
-      aaDisc(x - 14, y + 6, 2.6f, atmo565(250, 205, 80));
-      aaDisc(x + 14, y + 6, 2.6f, atmo565(90, 170, 240));
+    default: // 元旦：铂金四芒星芯
+      atmoSparkle(fb, x, y + 0.5f, 3.6f, 0xFFFF, 245);
       break;
-    }
   }
   return true;
 }

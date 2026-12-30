@@ -877,12 +877,14 @@ void handleText(const String &m) {
   if (m == "#o") { ghostN = 0; navDirty = true; return; }   // v4.4 不显示原路线
   if (m == "#WXRESET") { wxHave = false; wxExtra = false; wxDetail = 0; wxDirty = true; return; }
   if (m.startsWith("#WX,")) { parseWeatherExtra(m); return; }
-  if (m.startsWith("#ATMO,")) {                        // musicA.214 氛围：#ATMO,<粒子>,<密度0-100>,<挂件>
-    int p = 0, d = 50, h = 0, mk = 0;
-    sscanf(m.c_str(), "#ATMO,%d,%d,%d,%d", &p, &d, &h, &mk);
-    atmoApply((uint8_t)p, (uint8_t)d, (uint8_t)h, true, (uint8_t)mk);
-    pendingVehAck = "ATMO," + String(atmoParticle) + "," + String(atmoDensity) + "," + String(atmoHang);
+  if (m.startsWith("#ATMO,")) {                        // musicA.252 氛围：#ATMO,<粒子>,<密度0-100>,<挂件>,<节日车标>[,<待机叠加0/1>]
+    int p = 0, d = 50, h = 0, mk = 0, sb = -1;
+    sscanf(m.c_str(), "#ATMO,%d,%d,%d,%d,%d", &p, &d, &h, &mk, &sb);
+    atmoApply((uint8_t)p, (uint8_t)d, (uint8_t)h, true, (uint8_t)mk, sb);
+    pendingAtmoAck = "ATMO," + String(atmoParticle) + "," + String(atmoDensity) + "," +
+                     String(atmoHang) + "," + String(atmoMarker) + "," + String(atmoStandby ? 1 : 0);
     navDirty = true;
+    faceDirty = true;
     return;
   }
   if (m.startsWith("#W,")) { parseWeather(m); return; }   // v5.3 天气

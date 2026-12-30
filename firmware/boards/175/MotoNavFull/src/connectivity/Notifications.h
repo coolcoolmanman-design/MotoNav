@@ -114,6 +114,10 @@ void sendPendingAck() {
     txChar->setValue((uint8_t *)pendingMsAck.c_str(), pendingMsAck.length());
     txChar->notify(); pendingMsAck = "";
   }
+  if (pendingAtmoAck.length()) {                            // musicA.252 氛围层独立回执
+    txChar->setValue((uint8_t *)pendingAtmoAck.c_str(), pendingAtmoAck.length());
+    txChar->notify(); pendingAtmoAck = "";
+  }
   if (pendingBuildingCapability) {
     // musicA.29：一次 #GB? 连发 3 条（间隔 120ms），别指望一条能稳过
     static unsigned long bldAt = 0;

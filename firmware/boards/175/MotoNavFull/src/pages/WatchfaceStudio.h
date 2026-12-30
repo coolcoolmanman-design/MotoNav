@@ -348,6 +348,7 @@ bool wfNeedsFastLoop() {
   if (f == 5 && !(wfState.faces[5].variant & 1)) return true;
   if (f == 1 && wfState.faces[1].slots[3] >= WFM_ANIM_ZELDA && wfState.faces[1].slots[3] <= WFM_ANIM_SHENHUA) return true;
   if (f == 10 && !(wfState.faces[10].variant & 1)) return true;
+  if (atmoStandbyActive()) return true;
   return false;
 }
 
@@ -2104,7 +2105,8 @@ void wfDrawStandby(bool force) {
   }
 
   // ---- 高速局部 DMA 刷屏路径（Nike 巨型地球仪 3 带圆形 DMA 刷屏，30+fps 丝滑无撕裂！） ----
-  const bool canPartial = (wfUiMode == 0 && !force && !wfDirty && !lpModeOn && !rotFree && screenRot == 0 && wfBaseBuf);
+  const bool atmoSb = (wfUiMode == 0 && !lpModeOn && atmoStandbyActive());
+  const bool canPartial = (wfUiMode == 0 && !force && !wfDirty && !lpModeOn && !atmoSb && !rotFree && screenRot == 0 && wfBaseBuf);
   if (canPartial && targetFace == 5 && !(wfState.faces[5].variant & 1) && Mi == wfLastMin) {
     uint16_t nk = WF_PALS[wfState.faces[5].pal % 5].nike;
     if (wfBaseKey == (5u << 12) && wfNikeBakeHash == wfNikeCalcHash(wfState.faces[5])) {
@@ -2147,19 +2149,20 @@ void wfDrawStandby(bool force) {
       }
     }
   }
-  const bool asyncAnim = (wfUiMode != 0) || (!lpModeOn && (
+  const bool asyncAnim = (wfUiMode != 0) || atmoSb || (!lpModeOn && (
       (targetFace == 0 && (wfState.stageHero != WFH_PURE || dynBgActive())) ||
       (targetFace == 10 && !(wfState.faces[10].variant & 1)) ||
       ((rotFree || screenRot != 0) && (
           (targetFace == 5 && !(wfState.faces[5].variant & 1)) ||
           (targetFace == 1 && wfState.faces[1].slots[3] >= WFM_ANIM_ZELDA && wfState.faces[1].slots[3] <= WFM_ANIM_SHENHUA)))
   ));
-  const unsigned long minInterval = (wfUiMode == 0 && asyncAnim) ? 28UL : (hasMusicAnim ? 160UL : 220UL);
+  const unsigned long minInterval = (wfUiMode == 0 && asyncAnim) ? (atmoSb ? 48UL : 28UL) : (hasMusicAnim ? 160UL : 220UL);
   if (!force && !wfDirty && !(wfUiMode == 0 && (asyncAnim || hasMusicAnim)) && S == wfLastSec) return;
   if (!force && !wfDirty && (now - wfLastDrawMs < minInterval)) return;
 
   wfLastDrawMs = now; wfLastSec = S; wfLastMin = Mi; wfDirty = false; wfDotsShown = dotsNow;
   wfRenderFace(targetFace, now);
+  if (atmoSb) atmoDrawStandbyLayer();
 
   if (wfUiMode == 1) wfDrawGalleryOverlay();
   else if (wfUiMode == 2) wfDrawEditOverlay(now);

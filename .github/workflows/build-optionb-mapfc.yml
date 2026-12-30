@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.251-MusicBgZeroOOM-PsramReclaim)
+name: Build OptionB Dual-Mode Firmware (musicA.252-AtmoA1B1-LuxuryFestival)
 
 on:
   push:
@@ -107,7 +107,7 @@ jobs:
             -o /tmp/verify_wf_jpegs
           /tmp/verify_wf_jpegs
 
-      - name: Compile MotoNavFull OptionB (musicA.251)
+      - name: Compile MotoNavFull OptionB (musicA.252)
         shell: bash
         run: |
           set -euo pipefail
@@ -124,38 +124,41 @@ jobs:
           BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
           echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
           test "$BIN_SZ" -lt 4194304
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-esp32s3-0x10000-musicA.251.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-firmware-source-musicA.251.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-esp32s3-0x10000-musicA.252.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-firmware-source-musicA.252.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA251
+          name: optionb-firmware-musicA252
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.251)
+      - name: Publish Draft Release (musicA.252)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.251"
-          TITLE="MotoNav 双模圆屏固件 musicA.251 (Draft — 根治音乐4档封面背景切换无效 + 重做复古双色丝网印刷 + 回收1.5MB泄漏PSRAM)"
+          TAG="fw-dualmode-musicA.252"
+          TITLE="MotoNav 双模圆屏固件 musicA.252 (Draft — A1圆弧光带微徽 + B1高定宝石切面车标 + 升级天气粒子/边缘薄雾 + 待机表盘轻叠加)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.251 (Draft · 音乐 4 档封面背景根治 + 1.5MB PSRAM 回收)
+          ## MotoNav 双模圆屏固件 musicA.252 (Draft · 轻奢节日天气氛围全面重绘 A1 + B1)
 
-          ### 1. 根治 4 档音乐封面背景切换无效（零额外内存必生效）
-          - 定位根因：此前开机动画（652 KB）与滑页双画布（869 KB）常驻泄漏挤满 8MB PSRAM，导致 `musicBgBuf`（434 KB）分配必败，连「纯净深黑」在内 4 档全部退回纯色 `coverAmbient`；
-          - 重构 `MusicBg.h`：模式 0「纯净深黑」直接零内存清屏秒生效；模式 1/2/3 支持 PSRAM 缓存提速，且在 PSRAM 紧张时自动直画帧缓冲 `fb`，100% 保证 4 套播放风格、歌词页及骑行音乐页全部即时生效；
+          ### 1. 方案 A1 · 圆弧光带微徽（零悬浮贴纸感、零圆边裁切）
+          - 彻底取代旧版被圆屏切残的卡通贴纸挂件，改为顺圆屏顶部肩弧（`r=208`）晕染柔和节日流光弧 + 左右肩 ±50° 精雕发光微徽（春节朱金菱纹细流苏、中秋光学柔光弯月+星芒、圣诞北欧六芒冰晶雪花、清明青瓷柳羽、端午翡翠金波、国庆立体金星、元旦香槟星芒）。
 
-          ### 2. 重做「3 · 复古双色」拉开与「1 · 氛围流光」视觉差距
-          - 升级为真实封面亮度驱动的 **Risograph 双色丝网印刷风格**：按主色色相自动匹配 5 组高饱和复古双色油墨（杜绝互补色混灰），叠加 4×4 Bayer 半调网点与胶片微扫线，与「0 纯净深黑」「1 氛围流光」「2 封面柔焦」四档一眼立辨；
+          ### 2. 方案 B1 · 高定宝石切面涂装车标 + 通透玻璃 HUD 镶边
+          - 彻底取消 `40×36` 不透明实心方块车标，升级为全 8 节日专属 **3D 双切面金属涂装导航箭头**（左亮面+右深面立体光泽+金属镶边+节日核心微纹与光翼尾迹），保持锐利航向感；
+          - 彻底取消晨昏双景上挡路的 `272×108` 实心红/绿大看板与 9 颗实心白球，保留通透无框玻璃 HUD，仅在进度弧、车速环、右徽、底胶囊做精致节日金属细描边。
 
-          ### 3. 回收 1.5 MB 常驻泄漏 PSRAM + 独立 `#MBG`/`#MS` 回执
-          - 新增 `BootAnimation::release()` 在开机动画结束后立即释放塞尔达 652 KB / 申花 434 KB 临时缓冲；
-          - 新增 `slideReleaseBufs()` 在换页提交/取消/打断/半失败时立即归还 869 KB 滑页画布（同步改善导航中跟手滑页流畅度与防内存碎片）；
-          - 为 `#MBG` 与 `#MS` 分配独立回执通道 `pendingMbgAck` / `pendingMsAck`，解决连接批量同步时被 `#TQ` 覆盖导致 App 停留在「等待圆屏确认」的问题。
+          ### 3. 天气 & 节日粒子质感全面升级 + 可选待机表盘轻叠加
+          - **雨**：双层景深 Alpha 渐隐斜雨丝 + 昼夜自适应对比色 + 外圈微水波涟漪；
+          - **雪**：3 级景深 + 6 瓣微晶星雪（白天浅底带微冰蓝边防隐形）；
+          - **雾**：改用**边缘环形薄雾**，外圈朦胧、中央前方路网 100% 清晰；
+          - **花瓣 / 落叶 / 柳竹叶 / 桂花**：改为带倾角随风翻滚的半透明菱叶瓣，告别“花生米双圆”；
+          - **金粉 / 星尘**：4 向十字星芒闪烁，白天自动加深暖琥珀色防发淡；
+          - 新增**待机表盘轻叠加粒子**（`#ATMO` 第 5 参独立开关）与独立 `pendingAtmoAck` 回执；完整继承 `musicA.251` 全部音乐 4 背景修复与 1.5MB PSRAM 回收。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

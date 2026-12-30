@@ -80,9 +80,8 @@ void drawOneCam(int i, float x, float y) {
     String t = String(mapCamSpd[i]);
     printCentered(t, (int)x + (t.length() == 3 ? 0 : 1), (int)y - 3, 1, C_BLACK);
   } else {
-    if (festActive()) {   // musicA.215 节日图标底板
-      aaDisc(x, y, 17, festPal().accent);
-      aaDisc(x, y, 15.5f, festPal().plate);
+    if (festActive()) {   // musicA.252：去厚重实心板，仅保留精致节日金属细描边
+      aaDisc(x, y, 16.5f, festPal().accent);
     }
     blitCamIcon(mapCamTyp[i], (int)lroundf(x), (int)lroundf(y));
   }

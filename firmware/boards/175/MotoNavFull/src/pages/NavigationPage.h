@@ -124,8 +124,9 @@ static void dnGlassCountRing() {
 
 static void dnGlassSpeedBadge(uint16_t ink, uint16_t sub, bool over, int ccx, int ccy) {
   if (festActive()) {
+    // musicA.252：去不透明大色块，保留通透暗玻璃底座 + 精致节日金属镶边
     aaDisc(ccx, ccy, 33.5f, festPal().accent);
-    dnGradDisc(ccx, ccy, 30.5f, festPal().plate, festPal().plate2, 235);
+    dnGradDisc(ccx, ccy, 31.2f, 0x10C4, 0x0842, 215);
   } else {
     aaDisc(ccx, ccy, 33.5f, nightOn ? 0xF79E : 0xC618);
     dnGradDisc(ccx, ccy, 30.5f, nightOn ? 0x2B58 : 0x3BEE, nightOn ? 0x0C67 : 0x12CB, 215);
@@ -139,7 +140,7 @@ static void dnGlassSpeedBadge(uint16_t ink, uint16_t sub, bool over, int ccx, in
 static void dnGlassRightBadges(int bx) {
   if (festActive()) {
     aaDisc(bx, 228, 28.0f, festPal().accent);
-    dnGradDisc(bx, 228, 25.5f, festPal().plate, festPal().plate2, 255);
+    dnGradDisc(bx, 228, 25.8f, 0x10C4, 0x0842, 220);
   } else {
     aaDisc(bx, 228, 28.0f, 0xDBD0);
     dnGradDisc(bx, 228, 25.5f, 0x4862, 0x2821, 255);
@@ -165,14 +166,14 @@ static void dnGlassRightBadges(int bx) {
 static void dnGlassCompass(float hdg) {
   const float cx = 92, cy = 296;
   aaDisc(cx, cy, 17.0f, festActive() ? festPal().accent : (uint16_t)0xC618);
-  aaDisc(cx, cy, 15.5f, festActive() ? festPal().plate : (uint16_t)0x1165);
+  aaDisc(cx, cy, 15.5f, (uint16_t)0x1165);
   const float a = hdg * PI / 180.0f;
   const float nx = -sinf(a), ny = -cosf(a), px = -ny, py = nx;
   const float L = 10.5f, Wd = 3.0f, T = 8.5f;
   gfx->fillTriangle(cx + nx * L, cy + ny * L, cx + px * Wd, cy + py * Wd, cx - px * Wd, cy - py * Wd, 0xD227);
   gfx->fillTriangle(cx - nx * T, cy - ny * T, cx + px * Wd, cy + py * Wd, cx - px * Wd, cy - py * Wd, 0xEF9D);
   gfx->fillCircle(rnd(cx), rnd(cy), 2, 0xEF9D);
-  dnGlassPill(rnd(cx) - 12, 313, 24, 16, 8, festActive() ? festPal().plate : (uint16_t)0x0988, 230);
+  dnGlassPill(rnd(cx) - 12, 313, 24, 16, 8, (uint16_t)0x0988, 230);
   gfx->setTextSize(1);
   gfx->setTextColor(0xFFFF);
   gfx->setCursor(rnd(cx) - 3, 317);
@@ -191,10 +192,8 @@ static String dnGlassFooterText() {
 static void dnGlassFooter(uint16_t ink) {
   String t = dnGlassFooterText();
   if (festActive()) {
-    dnGlassPill(CX - 92, 391, 184, 34, 17, festPal().accent, 255);
-    dnGradPill(CX - 90, 393, 180, 30, 15, festPal().plate, festPal().plate2, 245);
-    aaDisc(CX - 78, 408, 3.0f, festPal().accent);
-    aaDisc(CX + 78, 408, 3.0f, festPal().accent);
+    dnGlassPill(CX - 92, 391, 184, 34, 17, festPal().accent, 225);
+    dnGradPill(CX - 90, 393, 180, 30, 15, 0x10C4, 0x0842, 225);
   } else {
     dnGlassPill(CX - 91, 392, 182, 32, 16, 0x4A52, 90);
     dnGradPill(CX - 90, 393, 180, 30, 15, nightOn ? 0x0145 : 0x01C8, nightOn ? 0x00C3 : 0x0166, 225);
@@ -212,8 +211,7 @@ static void dnGlassBattery(uint16_t ink) {
   else if (batPct < 20) { edge = 0xFD07; numc = 0xFD47; }
   if (festActive() && !batChg && batPct >= 20) edge = festPal().accent;
   dnGlassPill(x0 - 2, y0 - 2, bw + 4, bh + 4, 9, edge, 200);
-  dnGradPill(x0, y0, bw, bh, 7, festActive() ? festPal().plate : (nightOn ? 0x00E5 : 0x0167),
-                                 festActive() ? festPal().plate2 : (nightOn ? 0x0041 : 0x00C2), 235);
+  dnGradPill(x0, y0, bw, bh, 7, nightOn ? 0x00E5 : 0x0167, nightOn ? 0x0041 : 0x00C2, 235);
   dnGlassPill(x0 + bw + 2, y0 + bh / 2 - 4, 3, 8, 1, edge, 200);
   const String t = String(batPct);
   drawGlyphShadowS(GA_SM_BAT, GA_F, t, CX, y0 + 3, GA_CENTER, 1, 2, 2, 130);
@@ -301,10 +299,6 @@ static void drawDayNightGlassHud() {
   else if (d.endsWith("m"))  { num = d.substring(0, d.length() - 1); unit = "m"; }
 
   if (cross) {
-    if (festActive()) {
-      dnGlassPill(118, 38, 230, 58, 20, festPal().accent, 255);
-      dnGradPill(120, 40, 226, 54, 18, festPal().plate, festPal().plate2, 245);
-    }
     drawGlyphShadowS(GA_SM_TIME, GA_M, ts, DN_HUD_CX, 12, GA_CENTER, 1, 2, 2, 120);
     drawGlyphText(GA_M, ts, DN_HUD_CX, 12, ink, GA_CENTER);
     const int aw = 46, nw = gaWidth(GA_A, num), uw = gaWidth(GA_F, unit);
@@ -319,15 +313,7 @@ static void drawDayNightGlassHud() {
     dnGlassRightBadges(402);
   } else {
     const bool tlTake = tlTakeoverActive();
-    if (festActive() && !tlTake) {
-      dnGlassPill(102, 56, 272, 108, 26, festPal().accent, 255);
-      dnGradPill(104, 58, 268, 104, 24, festPal().plate, festPal().plate2, 242);
-      if (atmoMarker == 7) {
-        for (int i = 0; i < 9; i++) aaDisc(126 + i * 28, 58, 7.0f, 0xFFFF);
-      } else {
-        for (int i = 0; i < 7; i++) aaDisc(140 + i * 33, 66, 2.6f, festPal().accent);
-      }
-    }
+    // musicA.252：彻底取消挡视野的 272×108 实心红/绿大看板，保持晨昏双景无框通透大字，由 A1 顶部圆弧光带表达节日氛围
     drawGlyphShadowS(GA_SM_TIME, GA_M, ts, DN_HUD_CX, 33, GA_CENTER, 1, 3, 3, 165);
     drawGlyphText(GA_M, ts, DN_HUD_CX, 33, ink, GA_CENTER);
     HUDT_MARK(0);
