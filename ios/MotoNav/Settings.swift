@@ -7,13 +7,21 @@ final class Settings: ObservableObject {
     static let shared = Settings()
     private let ud = UserDefaults.standard
 
-    /// 风格编号（和固件一样）；列表顺序
-    static let themeOrder = [20, 1, 14, 15, 19, 16, 17, 18, 0, 5, 11, 10, 12, 13]   // musicA.242：新增 20「极简线稿 Beeline」
-    /// 0.16.2.253：海外导航支持除 18（高德 M04 专属）外的全部样式；20「极简线稿 Beeline」与 15/16/17/19 全开。
-    static let overseasThemeOrder = [20, 19, 16, 17, 15, 1, 14, 0, 5, 10, 11, 12, 13]
+    /// 0.16.2.256：精简合并至 7 款高辨识度核心样式（协议编号保持 100% 兼容）
+    static let themeOrder = [20, 19, 18, 1, 10, 11, 0]
+    /// 海外导航支持除 18（高德 M04 专属）外的全部 6 款核心样式。
+    static let overseasThemeOrder = [20, 19, 1, 10, 11, 0]
     /// 这些样式下固件不叠路口放大图，App 直接跳过编码/传输，省 BLE 带宽。
-    /// musicA.242：20「极简线稿 Beeline」同样隐藏笨重路口弹窗。
-    static let crossHiddenThemes: Set<Int> = [12, 13, 20]
+    static let crossHiddenThemes: Set<Int> = [20]
+    /// 旧版下线样式平滑迁移到对应合并样式：5/12/13→20 Beeline，15/16→19 立体城市3D，14/17/其余→1 罪恶都市。
+    static func migrateTheme(_ raw: Int) -> Int {
+        switch raw {
+        case 0, 1, 10, 11, 18, 19, 20: return raw
+        case 5, 12, 13: return 20
+        case 15, 16: return 19
+        default: return 1
+        }
+    }
     static func themeName(_ t: Int) -> String {
         switch t {
         case 20: return "极简线稿 Beeline"
@@ -52,8 +60,8 @@ final class Settings: ObservableObject {
         case 7: return "老掌机的 4 色绿屏，大像素，帧率更高"
         case 8: return "墨绿单色 + 转动的扫描线和距离圈"
         case 9: return "六边形网格、罗盘刻度、目的地菱形脉冲"
-        case 10: return "天地图卫星照片（img_w 瓦片，16 色 + 调色板；要填天地图 key）"
-        case 0: return "高德默认底图与标注，按圆屏16色传输"
+        case 10: return "高清卫星实景照片（国内支持天地图/高德免 Key 卫星自动兜底，海外支持 Apple/Google 双源兜底）"
+        case 0: return "高德/海外原版默认底图与路名标注，16 色自适应压缩传输"
         default: return "暖沙色街区、粉紫路线（默认）"
         }
     }
@@ -448,8 +456,8 @@ final class Settings: ObservableObject {
             }
         }
     }
-    /// 海外不支持 18「晨昏双景」（高德 M04 专属），切海外时临时替为 16「昼夜通透」，切回国内恢复。
-    static let overseasFallbackTheme = 16
+    /// 海外不支持 18「晨昏双景」（高德 M04 专属），切海外时临时替为 19「立体城市3D」，切回国内恢复。
+    static let overseasFallbackTheme = 19
     /// 进入海外前用户的真实样式（仅当原样式为 18 时记录）；切回「国内导航」时恢复。
     private var themeBeforeOverseas: Int?
     /// 抑制 theme didSet 的持久化与命令下发，避免临时样式覆盖用户设置。
@@ -606,9 +614,9 @@ final class Settings: ObservableObject {
     /// 天地图 key（地图来源「天地图」vec_w / 样式 10「卫星图」img_w；Key 设置填写，只存本机）
     @Published var tdtKey: String { didSet { ud.set(tdtKey.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "key_tdt") } }
     var tdtKeyInUse: String { tdtKey.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// 高德 key 必填；选天地图来源或卫星图风格时还要天地图 key
+    /// 高德 key 必填；仅当主动把普通底图来源切到「天地图」时才需要天地图 key（卫星图现已内置免 Key 高德卫星自动兜底）。
     var keysMissing: Bool {
-        amapKeyInUse.isEmpty || ((mapSource == MapFeeder.SRC_TDT || theme == 10) && tdtKeyInUse.isEmpty)
+        amapKeyInUse.isEmpty || (mapSource == MapFeeder.SRC_TDT && tdtKeyInUse.isEmpty)
     }
     /// 0.16.2.221：已移除腾讯位置服务 Key 与腾讯电摩引擎（个人 Key 无红绿灯读秒权限），国内统一纯高德单引擎
 
@@ -675,7 +683,9 @@ final class Settings: ObservableObject {
         overseasNav = ud.bool(forKey: "overseas_nav")
         overseasProviderRaw = OverseasProvider(rawValue: ud.integer(forKey: "overseas_provider"))?.rawValue ?? OverseasProvider.apple.rawValue
         googleKey = ud.string(forKey: "key_google") ?? ""
-        theme = [20, 1, 14, 15, 16, 17, 18, 19, 0, 5, 11, 10, 12, 13].contains(ud.integer(forKey: "map_theme")) && ud.object(forKey: "map_theme") != nil ? ud.integer(forKey: "map_theme") : 1
+        let savedTheme = ud.object(forKey: "map_theme") != nil ? Self.migrateTheme(ud.integer(forKey: "map_theme")) : 1
+        theme = savedTheme
+        ud.set(savedTheme, forKey: "map_theme")
         rotationDeg = ud.object(forKey: "screen_rot_deg") as? Int
             ?? ((ud.object(forKey: "screen_rot") as? Int ?? 0) & 3) * 90   // 老版本只存了 0~3 档
         autoRotate = ud.bool(forKey: "auto_rotate")                // musicA.110 / FO-260

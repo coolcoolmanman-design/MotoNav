@@ -10,7 +10,7 @@ final class MapSampleReport: ObservableObject {
     private let lock=NSLock()
     private var request:(id:UUID,style:Int)?
     func begin() {
-        guard [0,1,5].contains(Settings.shared.theme) else {fail("请先选择高德原版、罪恶都市或极简风格。");return}
+        guard [0,1,20].contains(Settings.shared.theme) else {fail("请先选择高德原版、罪恶都市或极简线稿风格。");return}
         lock.lock();request=(UUID(),Settings.shared.theme);lock.unlock()
         files=[];waiting=true;status="正在重新取图，请保持 App 在前台…"
         MapFeeder.shared.requestMapSample()

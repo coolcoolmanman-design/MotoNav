@@ -41,8 +41,8 @@ enum AmapSdkRaster {
                 throw error
             }
         }
-        let half = satellite ? 800.0 : 1200.0
-        let n = satellite ? 800 : 1200, x = Int((cx - half).rounded()), y = Int((cy + half).rounded())
+        let half = satellite ? 1000.0 : 1200.0
+        let n = satellite ? 1000 : 1200, x = Int((cx - half).rounded()), y = Int((cy + half).rounded())
         let roads:[UInt8],base:Data
         if includeBuildings,!satellite,(style==1||style==14||style==15||style==16||style==17||style==19),let cached=preparedBase,
            RasterPacket.valid(cached,frame:f.id,x:x,y:y),!RasterPacket.isBuilding(cached),
@@ -54,7 +54,7 @@ enum AmapSdkRaster {
         if satellite { return try SatelliteRaster.encode(f,cx: cx,cy: cy,half: half,raw: raw,shouldCancel: shouldCancel) }
         if style == 0 {
             let adaptive = MapStyles.encodeOriginalAdaptive(raw: raw, frameId: f.id, x0: x, y0: y, n: n)
-            MapSampleReport.shared.capture(raw:raw,indices:adaptive.indices,palette:adaptive.palette,packet:adaptive.packet,w:n,h:n,style:style)
+            MapSampleReport.shared.capture(raw: adaptive.previewRaw, indices: adaptive.indices, palette: adaptive.palette, packet: adaptive.packet, w: adaptive.size, h: adaptive.size, style: style)
             guard adaptive.packet.count <= 480000, RasterPacket.valid(adaptive.packet) else { throw MapProcessingError.invalid("高德原版底图过大") }
             onBaseReady?(adaptive.packet); return RasterResult(bytes: adaptive.packet, tiles: 1, fromCache: 0)
         }

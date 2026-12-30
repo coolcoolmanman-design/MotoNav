@@ -15,13 +15,19 @@ enum RasterPacket {
     }
     static func valid(_ data: Data, frame: Int, x: Int, y: Int) -> Bool {
         let b = [UInt8](data)
-        guard b.count >= 17, b.count <= 480000, u16(b, 0) == frame, i32(b, 2) == x, i32(b, 6) == y,
-              u16(b, 10) == size, u16(b, 12) == size, [2000, 2000 | flag, 2000 | 0x8000, 4000 | 0x8000].contains(u16(b, 14)) else { return false }
-        let customPalette = u16(b, 14) & 0x8000 != 0
-        guard !customPalette || b.count >= 49 else { return false }
+        guard b.count >= 17, b.count <= 480000, u16(b, 0) == frame, i32(b, 2) == x, i32(b, 6) == y else { return false }
+        let w = u16(b, 10), h = u16(b, 12), flags = u16(b, 14)
+        let customPalette = flags & 0x8000 != 0
+        let building = flags == (2000 | flag)
+        if customPalette {
+            let mm = flags & 0x3FFF
+            guard flags & flag == 0, w == h, w >= 256, w <= size, mm >= 1000, mm <= 8000, b.count >= 49 else { return false }
+        } else {
+            guard w == size, h == size, flags == 2000 || building else { return false }
+        }
+        let totalPx = w * h
         var pos = customPalette ? 48 : 16, pixels = 0
-        let building = u16(b, 14) == (2000 | flag)
-        while pos < b.count && pixels < size * size {
+        while pos < b.count && pixels < totalPx {
             let v = Int(b[pos]); pos += 1
             if v & 15 > (customPalette ? 15 : building ? 12 : 3) { return false }
             var run = (v >> 4) + 1
@@ -29,10 +35,10 @@ enum RasterPacket {
                 guard pos < b.count else { return false }
                 run = 16 + Int(b[pos]); pos += 1
             }
-            guard run <= size * size - pixels else { return false }
+            guard run <= totalPx - pixels else { return false }
             pixels += run
         }
-        return pixels == size * size && pos == b.count
+        return pixels == totalPx && pos == b.count
     }
     static func valid(_ data: Data) -> Bool {
         let b = [UInt8](data)
@@ -72,7 +78,8 @@ enum RasterPacket {
     static func decode(_ data: Data) -> [UInt8]? {
         guard valid(data) else { return nil }
         let b = [UInt8](data)
-        var out = [UInt8](repeating: 0, count: size * size), p = u16(b, 14) & 0x8000 != 0 ? 48 : 16, k = 0
+        let w = u16(b, 10), h = u16(b, 12)
+        var out = [UInt8](repeating: 0, count: w * h), p = u16(b, 14) & 0x8000 != 0 ? 48 : 16, k = 0
         while p < b.count {
             let v = b[p]; p += 1
             var run = Int(v >> 4) + 1

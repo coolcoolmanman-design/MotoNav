@@ -525,9 +525,9 @@ final class BleLink: NSObject, ObservableObject {
     func bulkPending(type:Int,id:Int)->Bool {
         bulkQ.contains(type:type,id:id) || (type==3 && mapReceipt.blocks(id:id,now:ProcessInfo.processInfo.systemUptime))
     }
-    /// 0.16.2.233：该类型是否有任意 id 在途（补发/流水线判定只看本类型，
-    /// 不被底图/路线等其它 bulk 挡住）。
-    func bulkPending(type:Int)->Bool { bulkQ.contains(type:type) }
+    /// 0.16.2.256：大包（type 3 原版/卫星图等）发完最后一片后等待固件解码回 K,3 的收据窗口也视为在途，
+    /// 彻底杜绝 checkResend 在收据窗内误把 3 次重试空烧完导致丢片后永久空白！
+    func bulkPending(type:Int)->Bool { bulkQ.contains(type:type) || (type == 3 && mapReceipt.current != nil) }
     func cancelMapTransfers() {bulkQ.cancel(types:[1,3]);mapReceipt.reset();mapMeter.cancel()}
     /// 作废某一 bulk 类型尚未发完的分包（电子吧唧 type 7 在导航开始时调用）。
     func cancelBulk(type: Int) { bulkQ.cancel(types: [type]) }
@@ -955,6 +955,13 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
             }
             bulkQ.acknowledge(type: t, id: id)
             MapFeeder.shared.onAck(type: t, id: id)
+            return
+        }
+        if parts.first == "N", parts.count >= 3, let t = Int(parts[1]), let id = Int(parts[2]) {
+            MapPipelineTrace.event("map-nack", ["type": t, "id": id])
+            if t == 3 { mapReceipt.acknowledge(id: id); mapMeter.cancel() }
+            bulkQ.cancel(types: [t])
+            MapFeeder.shared.onNack(type: t, id: id)
             return
         }
         if parts.first == "S", parts.count >= 4 {

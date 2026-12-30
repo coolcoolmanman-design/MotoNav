@@ -63,16 +63,22 @@ enum OverseasRaster {
         let x0 = Int((cx - half).rounded()), y0 = Int((cy + half).rounded())
         if shouldCancel() { throw MapProcessingError.cancelled }
 
-        // 1) 卫星图（样式 10）：0.16.2.248 升级高清 2.0m/px（800×800，去除 3×3 预模糊，改为 SatelliteRaster.encodeAdaptive 自适应高清编码）
+        // 1) 卫星图（样式 10）：0.16.2.256 恢复 2000m 覆盖（satHalf=1000m）+ 纯色空图拦截 + Apple 空帧自动重试 1 次 + 目标 ≤135KB 快传
         if style == 10 {
-            let satHalf = 800.0
+            let satHalf = 1000.0
             let sx0 = Int((cx - satHalf).rounded()), sy0 = Int((cy + satHalf).rounded())
-            let raw: (pixels: [UInt32], w: Int, h: Int)
+            var raw: (pixels: [UInt32], w: Int, h: Int)
             switch provider {
             case .apple:
                 raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: satHalf * 2,
                                         satellite: true, showsBuildings: false, forceLight: false,
                                         sizePx: 800, scale: 1.0, shouldCancel: shouldCancel)
+                if SatelliteRaster.isBlankOrUniform(raw.pixels), !shouldCancel() {
+                    Thread.sleep(forTimeInterval: 1.0)
+                    raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: satHalf * 2,
+                                            satellite: true, showsBuildings: false, forceLight: false,
+                                            sizePx: 800, scale: 1.0, shouldCancel: shouldCancel)
+                }
             case .google:
                 raw = try googleStatic(lat: centerLat, lng: centerLng, meters: satHalf * 2,
                                        mode: .satellite, shouldCancel: shouldCancel)
@@ -598,46 +604,49 @@ enum OverseasRaster {
     // MARK: - 自适应 16 色编码（原版 / 卫星图）
 
     private struct DetailLevel { let grid: Int; let mode: Int }
-    private static let maxPacketBytes = 190_000
-    private static let hardPacketBytes = 470_000
+    private static let maxPacketBytes = 155_000
+    private static let hardPacketBytes = 460_000
     private static let levels = [
-        DetailLevel(grid: 600, mode: 0),
+        DetailLevel(grid: 800, mode: 1),
         DetailLevel(grid: 600, mode: 1),
         DetailLevel(grid: 600, mode: 2),
-        DetailLevel(grid: 400, mode: 1),
+        DetailLevel(grid: 480, mode: 2),
         DetailLevel(grid: 400, mode: 2),
-        DetailLevel(grid: 300, mode: 2),
     ]
 
+    /// 0.16.2.256：海外原版（样式 0）改为原生网格输出（800@3m → 600@4m → 480@5m → 400@6m），不再 expand 回 1200² 导致体积翻倍。
     private static func encodePaletteAdaptive(raw: (pixels: [UInt32], w: Int, h: Int),
                                               stripAppleText: Bool,
                                               frameId: Int, x0: Int, y0: Int, mmPerPx: Int,
                                               shouldCancel: () -> Bool) throws -> Data {
+        let totalSpanMm = tilePx * mmPerPx
         let cleaned = stripAppleText ? eraseTextInpaint(raw.pixels, w: raw.w, h: raw.h) : raw.pixels
-        var cached600: (grid: Int, quant: (indices: [UInt8], palette: [Int]))?
-        var last: Data?
+        var cachedGrid = 0
+        var cachedQuant: (indices: [UInt8], palette: [Int])?
+        var smallest: Data?
         for level in levels {
             if shouldCancel() { throw MapProcessingError.cancelled }
             let quant: (indices: [UInt8], palette: [Int])
-            if level.grid == 600, let cached = cached600 {
-                quant = cached.quant
+            if level.grid == cachedGrid, let cached = cachedQuant {
+                quant = cached
             } else {
                 let grid = blockAverage(cleaned, w: raw.w, h: raw.h, to: level.grid)
                 guard grid.count == level.grid * level.grid else { throw Fail("国外底图缩放失败") }
                 quant = MapStyles.original(grid)
-                if level.grid == 600 { cached600 = (level.grid, quant) }
+                cachedGrid = level.grid
+                cachedQuant = quant
             }
             var idx = quant.indices
             if level.mode > 0 { idx = modeFilter(idx, size: level.grid, radius: level.mode) }
-            let scaled = expand(idx, from: level.grid, to: tilePx)
+            let mm = totalSpanMm / level.grid
             let packet = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0,
-                                             w: tilePx, h: tilePx, mmPerPx: mmPerPx,
-                                             idx: scaled, pal: quant.palette)
+                                             w: level.grid, h: level.grid, mmPerPx: mm,
+                                             idx: idx, pal: quant.palette)
+            if smallest == nil || packet.count < smallest!.count { smallest = packet }
             if packet.count <= maxPacketBytes, RasterPacket.valid(packet) { return packet }
-            last = packet
         }
-        if let last, last.count <= hardPacketBytes, RasterPacket.valid(last) { return last }
-        throw Fail("国外底图压缩后过大（\(last?.count ?? 0) 字节）")
+        if let smallest, smallest.count <= hardPacketBytes, RasterPacket.valid(smallest) { return smallest }
+        throw Fail("国外底图压缩后过大（\(smallest?.count ?? 0) 字节）")
     }
 
     /// 0.16.2.194 方案 A（Apple 源道路保持型去字修补）：

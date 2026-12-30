@@ -14,7 +14,7 @@ import UIKit
 enum TdtRaster {
     static let Z = 16                       // 瓦片级别：16 级约 2 米/像素
     static let MPP = 2.0                    // 输出每像素多少米
-    static let SAT_MPP = 2.0                // 0.16.2.248：高清卫星图每像素 2.0 米（800×800 @ 2m/px，清晰度较旧版 5m/px 提升 6 倍）
+    static let SAT_MPP = 2.5                // 0.16.2.256：2000m 覆盖（half=1000m → 800² 原采再自适应 720²/600² 控 ≤135KB），兼顾高速覆盖与清晰度
 
     struct Result { let bytes: Data; let tiles: Int; let fromCache: Int }
 
@@ -66,7 +66,8 @@ enum TdtRaster {
         let group = DispatchGroup()
         for (i, t) in list.enumerated() {
             let file = cacheFile(t.x, t.y, layer)
-            if let d = try? Data(contentsOf: file), d.count > 100, let px = decode(d) { out[i] = px; hits += 1; continue }
+            if let d = try? Data(contentsOf: file), d.count > 100, let px = decode(d),
+               (layer != "img_w" || !SatelliteRaster.isBlankOrUniform(px)) { out[i] = px; hits += 1; continue }
             let url = URL(string: "https://t\((t.x + t.y) & 7).tianditu.gov.cn/DataServer?T=\(layer)&x=\(t.x)&y=\(t.y)&l=\(Z)&tk=\(key)")!
             var req = URLRequest(url: url)
             // 不能带浏览器标识（Mozilla），否则天地图把它当成网页访问，服务端 key 会被拒绝（错误 301013）
@@ -83,9 +84,13 @@ enum TdtRaster {
                     let body = String(data: (data ?? Data()).prefix(80), encoding: .utf8) ?? ""
                     msg = "天地图返回 \(code)：\(body.replacingOccurrences(of: "\n", with: " "))"
                 } else if let d = data, let p = decode(d) {
-                    px = p
-                    try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try? d.write(to: file)
+                    if layer == "img_w" && SatelliteRaster.isBlankOrUniform(p) {
+                        msg = "天地图返回空白卫星瓦片"
+                    } else {
+                        px = p
+                        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try? d.write(to: file)
+                    }
                 } else { msg = "瓦片图片解析失败" }
                 lock.lock()
                 if let p = px { out[i] = p } else if err == nil { err = msg }
@@ -278,6 +283,90 @@ enum TdtRaster {
             }
         }
         let bytes = try SatelliteRaster.encodeAdaptive(raw: raw, srcW: n, srcH: n, frameId: f.id, x0: g.x0, y0: g.y0, half: half, shouldCancel: { false })
+        return Result(bytes: bytes, tiles: g.tw * g.th, fromCache: hits)
+    }
+
+    /// 0.16.2.256：免 Key 高德 HTTP 卫星瓦片（style=6，原生 GCJ-02 零偏移，锁屏后台 100% 可用），
+    /// 作为国内卫星图在未填天地图 Key 或天地图 img_w 403/空瓦片时的自动主力兜底。
+    static func buildAmapHttpSat(_ f: MapGeo.Frame, cx: Double, cy: Double, half: Double,
+                                 shouldCancel: @escaping () -> Bool = { false }) throws -> Result {
+        let mpp = SAT_MPP
+        let n = Int((2 * half / mpp).rounded())
+        let x0 = Int((cx - half).rounded())
+        let y0 = Int((cy + half).rounded())
+        let col = (0..<n).map { i in mx(f.lng(Double(x0) + (Double(i) + 0.5) * mpp)) }
+        let row = (0..<n).map { j in my(f.lat(Double(y0) - (Double(j) + 0.5) * mpp)) }
+        let tx0 = Int(floor(col[0] / 256)), tx1 = Int(floor(col[n - 1] / 256))
+        let ty0 = Int(floor(row[0] / 256)), ty1 = Int(floor(row[n - 1] / 256))
+        let g = Grid(n: n, x0: x0, y0: y0, col: col, row: row, tx0: tx0, ty0: ty0, tw: tx1 - tx0 + 1, th: ty1 - ty0 + 1)
+        if g.tw * g.th > 64 { throw Fail("需要的高德卫星瓦片太多（\(g.tw * g.th)）") }
+        let list = tileList(g)
+        var out = [[UInt32]?](repeating: nil, count: list.count)
+        var hits = 0
+        var err: String?
+        let lock = NSLock()
+        let group = DispatchGroup()
+        let cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("amap_sat/\(Z)")
+        for (i, t) in list.enumerated() {
+            if shouldCancel() { throw MapProcessingError.cancelled }
+            let file = cacheRoot.appendingPathComponent("\(t.x)/\(t.y).jpg")
+            if let d = try? Data(contentsOf: file), d.count > 200, let px = decode(d),
+               !SatelliteRaster.isBlankOrUniform(px) { out[i] = px; hits += 1; continue }
+            let host = ((t.x + t.y) & 3) + 1
+            let url = URL(string: "https://webst0\(host).is.autonavi.com/appmaptile?style=6&x=\(t.x)&y=\(t.y)&z=\(Z)")!
+            var req = URLRequest(url: url)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+            group.enter()
+            session.dataTask(with: req) { data, resp, e in
+                defer { group.leave() }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                var px: [UInt32]?
+                var msg: String?
+                if let e = e { msg = e.localizedDescription }
+                else if code != 200 { msg = "高德卫星瓦片返回 \(code)" }
+                else if let d = data, let p = decode(d), !SatelliteRaster.isBlankOrUniform(p) {
+                    px = p
+                    try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? d.write(to: file)
+                } else { msg = "高德卫星瓦片空白或解析失败" }
+                lock.lock()
+                if let p = px { out[i] = p } else if err == nil { err = msg }
+                lock.unlock()
+            }.resume()
+        }
+        group.wait()
+        if shouldCancel() { throw MapProcessingError.cancelled }
+        let ok = out.compactMap { $0 }
+        guard !ok.isEmpty else { throw Fail(err ?? "高德卫星瓦片全部下载失败") }
+        var sr = 0, sg = 0, sb = 0, samples = 0
+        for tile in ok {
+            var i = 0
+            while i < tile.count {
+                let c = tile[i]
+                sr += Int((c >> 16) & 255); sg += Int((c >> 8) & 255); sb += Int(c & 255)
+                samples += 1; i += 64
+            }
+        }
+        let fill: UInt32 = samples > 0
+            ? (UInt32(sr / samples) << 16) | (UInt32(sg / samples) << 8) | UInt32(sb / samples)
+            : 0x2A2F36
+        let blank = [UInt32](repeating: fill, count: 256 * 256)
+        let tiles = out.map { $0 ?? blank }
+        var raw = [UInt32](repeating: 0xFF00_0000, count: n * n)
+        for j in 0..<n {
+            let py = g.row[j]
+            let ty = min(g.th - 1, max(0, Int(floor(py / 256)) - g.ty0))
+            let iy = min(255, max(0, Int(py - Double(ty + g.ty0) * 256.0)))
+            let rowOff = j * n
+            for i in 0..<n {
+                let pxx = g.col[i]
+                let tx = min(g.tw - 1, max(0, Int(floor(pxx / 256)) - g.tx0))
+                let ix = min(255, max(0, Int(pxx - Double(tx + g.tx0) * 256.0)))
+                raw[rowOff + i] = 0xFF00_0000 | tiles[ty * g.tw + tx][iy * 256 + ix]
+            }
+        }
+        let bytes = try SatelliteRaster.encodeAdaptive(raw: raw, srcW: n, srcH: n, frameId: f.id, x0: g.x0, y0: g.y0, half: half, shouldCancel: shouldCancel)
         return Result(bytes: bytes, tiles: g.tw * g.th, fromCache: hits)
     }
 }

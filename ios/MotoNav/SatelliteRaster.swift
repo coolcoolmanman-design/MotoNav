@@ -2,9 +2,29 @@ import Foundation
 
 struct RasterResult { let bytes: Data; let tiles: Int; let fromCache: Int }
 
-/// 0.16.2.248：高清卫星图编码器（默认 2.0 m/px，去除破坏锐度的 3×3 预模糊，改为 K-Means 16 色聚类 + 轻度 3×3 众数去噪 + 超体积自适应降档）。
+/// 0.16.2.256：高清卫星图编码器（K-Means 16 色聚类 + 自适应众数滤波 + 严格空图拦截 + 目标 ≤140KB 极速 BLE 传输）。
 enum SatelliteRaster {
     static let SAT_MPP = 2.0
+
+    /// 检测纯色/未加载占位图（如全黑、全白、纯灰/纯米色空瓦片）：采样 ~1500 点，若 >96% 像素与首点色差 ≤4 则判为空白图。
+    static func isBlankOrUniform(_ px: [UInt32]) -> Bool {
+        guard px.count >= 64 else { return true }
+        let step = max(1, px.count / 1500)
+        let ref = px[px.count / 2]
+        let rr = Int((ref >> 16) & 255), rg = Int((ref >> 8) & 255), rb = Int(ref & 255)
+        var total = 0, same = 0
+        var i = 0
+        while i < px.count {
+            let p = px[i]
+            let dr = abs(Int((p >> 16) & 255) - rr)
+            let dg = abs(Int((p >> 8) & 255) - rg)
+            let db = abs(Int(p & 255) - rb)
+            if dr <= 4 && dg <= 4 && db <= 4 { same += 1 }
+            total += 1
+            i += step
+        }
+        return total == 0 || (same * 100 >= total * 96)
+    }
 
     static func encode(_ f: MapGeo.Frame, cx: Double, cy: Double, half: Double, raw: [UInt32],
                        shouldCancel: () -> Bool) throws -> RasterResult {
@@ -16,25 +36,36 @@ enum SatelliteRaster {
         return RasterResult(bytes: bytes, tiles: 1, fromCache: 0)
     }
 
-    /// 通用高清卫星图自适应编码：优先 800²@2.0m/px（超 300KB 自动退 640²@2.5m/px → 512²@3.125m/px），兼顾高清锐度与 BLE 传输速度。
+    /// 通用高清卫星图自适应编码：先拦纯色空图，再在 720² → 600² → 500² → 400² 间控体积在 ≤140KB（BLE 3~5 秒送达，不再因 300KB 丢片卡死空白）。
     static func encodeAdaptive(raw: [UInt32], srcW: Int, srcH: Int, frameId: Int, x0: Int, y0: Int, half: Double,
                                shouldCancel: () -> Bool) throws -> Data {
-        let targets: [Int] = [800, 640, 512].filter { $0 <= max(srcW, srcH) }
-        let tryList = targets.isEmpty ? [min(srcW, srcH)] : targets
-        var lastBytes: Data?
-        for n in tryList {
-            if shouldCancel() { throw MapProcessingError.cancelled }
-            let mpp = (2.0 * half) / Double(n)
-            let pixels = resampleCrisp(raw, w: srcW, h: srcH, to: n)
-            let (idx, pal) = quantizeKMeans16(pixels, n: n, shouldCancel: shouldCancel)
-            let clean = MapStyles.modeFilter16(idx, size: n)
-            let bytes = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n,
-                                            mmPerPx: Int((mpp * 1000.0).rounded()), idx: clean, pal: pal)
-            if bytes.count <= 300_000 { return bytes }
-            lastBytes = bytes
+        guard !isBlankOrUniform(raw) else {
+            throw MapProcessingError.invalid("卫星图源返回纯色空白画面")
         }
-        if let lastBytes, lastBytes.count <= 480_000 { return lastBytes }
-        throw MapProcessingError.invalid("卫星图压缩后 \((lastBytes?.count ?? 0) / 1024) KB，超过圆屏缓冲")
+        let maxDim = max(srcW, srcH)
+        let tiers: [(n: Int, radius: Int, maxBytes: Int)] = [
+            (720, 1, 135_000),   // 2.78 m/px（half=1000m），清晰且快传
+            (600, 1, 135_000),   // 3.33 m/px
+            (500, 1, 145_000),   // 4.00 m/px
+            (400, 2, 220_000),   // 5.00 m/px + 5×5 众数，极限高纹理兜底（<95KB）
+        ]
+        var tryList = tiers.filter { $0.n <= maxDim }
+        if tryList.isEmpty { tryList = [(min(srcW, srcH), 1, 145_000)] }
+
+        var smallest: Data?
+        for tier in tryList {
+            if shouldCancel() { throw MapProcessingError.cancelled }
+            let mpp = (2.0 * half) / Double(tier.n)
+            let pixels = resampleCrisp(raw, w: srcW, h: srcH, to: tier.n)
+            let (idx, pal) = quantizeKMeans16(pixels, n: tier.n, shouldCancel: shouldCancel)
+            let clean = MapStyles.modeFilter16(idx, size: tier.n, radius: tier.radius)
+            let bytes = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: tier.n, h: tier.n,
+                                            mmPerPx: Int((mpp * 1000.0).rounded()), idx: clean, pal: pal)
+            if smallest == nil || bytes.count < smallest!.count { smallest = bytes }
+            if bytes.count <= tier.maxBytes, RasterPacket.valid(bytes) { return bytes }
+        }
+        if let smallest, smallest.count <= 460_000, RasterPacket.valid(smallest) { return smallest }
+        throw MapProcessingError.invalid("卫星图压缩后 \((smallest?.count ?? 0) / 1024) KB，超过圆屏缓冲")
     }
 
     private static func resampleCrisp(_ raw: [UInt32], w: Int, h: Int, to n: Int) -> [UInt32] {

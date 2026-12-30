@@ -21,9 +21,9 @@ final class MapFeeder: ObservableObject {
     private let HALF = 1200.0            // 地图块半边长（米）
     private let REFRESH = 650.0          // 离地图块中心超过这个距离就准备下一块
     private let AHEAD = 750.0            // 0.16.2.91：新块中心前移 450→750 m（加长前台预取）
-    private let SAT_HALF = 800.0        // 0.16.2.248：高清卫星图半边长 800m（800×800 @ 2.0m/px，清晰度提升 3~6 倍）
-    private let SAT_REFRESH = 300.0      // 低速换块阈值；高速由 satRefresh(kmh:) 提前到 180~250m
-    private let SAT_AHEAD = 120.0        // 新块中心前移量，必须 < 最小 refresh，否则换完立刻又触发取图
+    private let SAT_HALF = 1000.0       // 0.16.2.256：2000m×2000m 覆盖（高速 120km/h 视口完全兜底）+ 720²/600² 自适应 ≤135KB 快传
+    private let SAT_REFRESH = 360.0      // 低速换块阈值；高速由 satRefresh(kmh:) 提前到 260~330m
+    private let SAT_AHEAD = 180.0        // 新块中心前移量，严格 < 最小 refresh(260m)，杜绝换完即触发死循环
     private let satWarmQueue = DispatchQueue(label: "motonav.map.satwarm", qos: .utility)
     private var lastSatWarmAt = Date.distantPast
     static let MAX_BYTES = 190_000       // 圆屏线条地图缓冲 200KB，留余量
@@ -43,11 +43,9 @@ final class MapFeeder: ObservableObject {
     static let SRC_TDT = 1
     static let SRC_AMAP = 3
     static let THEME_SAT = 10
-    /// ui.6：龙珠雷达(11) 与 大字转向(12) 都不需要栅格/矢量底图。
-    static let THEME_NO_BASEMAP: Set<Int> = [11, 12]
-    /// musicA.59：矢量简图(13) 要真实路网，只发矢量化道路要素（bulk type 1），不发栅格。
-    /// musicA.134：矢量3D鸟瞰(15) 改走 Tilt3D 栅格 + 楼块脚印，已移出本集合。
-    static let THEME_ROADNET: Set<Int> = [13]
+    /// 0.16.2.256：精简至 7 款核心样式后，仅龙珠雷达(11) 无需底图；已下线大字转向(12)/矢量简图(13)。
+    static let THEME_NO_BASEMAP: Set<Int> = [11]
+    static let THEME_ROADNET: Set<Int> = []
 
     @Published var status = "（导航时自动下载附近地图）"
     @Published var offlineStatus = "选择路线后，在前台自动准备沿线离线底图"
@@ -176,12 +174,10 @@ final class MapFeeder: ObservableObject {
     private func mfcSrcLabel(_ baseKind: MapfcEncoder.BaseKind) -> String {
         baseKind == .apple ? "Apple源" : (baseKind == .googleSemantic ? "Google源" : "高德源")
     }
-    static let THEME_M04: Set<Int> = [16, 17, 18]  // 0.16.2.177：国内昼夜通透(16) / GTA通透(17) / 晨昏双景(18) 前台走 M04 3D 语义楼宇 + 后台 2D 兜底
-    /// 0.16.2.240：海外样式 16「昼夜通透」/ 17「VICE 通透」/ 19「立体城市3D」统一走 OpenFreeMap → Overpass 双环 → Google 三级矢量 3D 棱柱（"B3D1"），
-    /// 彻底取代易无楼/高带宽的海外 M04 双截图，Google/Apple 双源与锁屏后台均稳定出楼。
+    static let THEME_M04: Set<Int> = [18]  // 0.16.2.256：精简至 7 款核心样式后，仅国内晨昏双景(18) 前台走 M04 3D 语义楼宇 + 后台 2D 兜底
+    /// 海外样式 19「立体城市3D」走 OpenFreeMap → Overpass 双环 → Google 三级矢量 3D 棱柱（"B3D1"）。
     private var usesOverseasBld3D: Bool {
-        let t = Settings.shared.theme
-        return Settings.shared.overseasNav && (t == 16 || t == 17 || t == 19)
+        Settings.shared.overseasNav && Settings.shared.theme == 19
     }
     /// 实际启用 M04 3D 帧流（type 14）：国内样式 16/17/18（海外 16/17 改走矢量 B3D1，海外 18 会自动切 16）。
     private var usesMapfc: Bool {
@@ -251,11 +247,11 @@ final class MapFeeder: ObservableObject {
     }
 
     /// 车速越快越早换块，给瓦片下载 + BLE 传输留提前量。
-    /// 下限 180m 必须大于 SAT_AHEAD(120m)，否则刚换完的新块会立刻被判为过期。
+    /// 下限 260m 严格大于 SAT_AHEAD(180m)，否则刚换完的新块会立刻被判为过期。
     private func satRefresh(kmh:Int)->Double {
-        if kmh >= 100 { return 180 }
-        if kmh >= 80  { return 200 }
-        if kmh >= 50  { return 250 }
+        if kmh >= 100 { return 260 }
+        if kmh >= 80  { return 300 }
+        if kmh >= 50  { return 330 }
         return SAT_REFRESH
     }
     /// 按固件 rasterCoversView 的几何估算：视口前方剩余覆盖是否不足。
@@ -818,6 +814,7 @@ final class MapFeeder: ObservableObject {
         let buildings = (overseas || isPrism || node == nil) && canCaptureBuildings && (overseas || isPrism || MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0))
         let half = HALF, satHalf = SAT_HALF
         let tdtKey = Settings.shared.tdtKeyInUse        // 主线程取值，后台只做网络/编码
+        let canUseSdkSat = appActive
         // 0.16.2.177/236：国内样式 16/17/18 始终、样式 19 锁屏且无天地图 Key 缓存未命中时的 2D 兜底走免 Key 高德 HTTP 瓦片
         let amapHttpFallback = !overseas && (Self.THEME_M04.contains(style) || (style == 19 && !appActive && tdtKey.isEmpty))
         let tdtFallback = lockscreenHttpFallback && !amapHttpFallback
@@ -867,8 +864,37 @@ final class MapFeeder: ObservableObject {
                     storeSrc = 100 + r.used.rawValue   // 0.16.2.216：按实际出图源缓存，跨源兜底不混源
                     info = "\(r.used.label)·\(Settings.themeName(style))\(RasterPacket.isBuilding(r.packet) ? "·3D建筑" : "")"
                 } else if sat {
-                    bytes = try TdtRaster.buildSat(f, cx: cx, cy: cy, half: satHalf, key: tdtKey).bytes
-                    gotSat = true; info = "天地图卫星图（img_w）"
+                    // 0.16.2.256：国内卫星图三级零盲区兜底：天地图 img_w（已填 Key）→ 免 Key 高德 HTTP 卫星（锁屏可用）→ 高德 SDK 卫星（前台）
+                    var satRes: Data?
+                    var satErr = ""
+                    if !tdtKey.isEmpty {
+                        do {
+                            satRes = try TdtRaster.buildSat(f, cx: cx, cy: cy, half: satHalf, key: tdtKey).bytes
+                            info = "天地图卫星图（img_w）"
+                        } catch {
+                            satErr = "天地图：\(error.localizedDescription)"
+                        }
+                    }
+                    if satRes == nil {
+                        do {
+                            let r = try TdtRaster.buildAmapHttpSat(f, cx: cx, cy: cy, half: satHalf, shouldCancel: { token.isCancelled })
+                            satRes = r.bytes
+                            info = "高德高清卫星图（\(r.tiles) 瓦片，缓存 \(r.fromCache)）"
+                        } catch {
+                            if let e = error as? MapProcessingError, case .cancelled = e { throw error }
+                            satErr += (satErr.isEmpty ? "" : "；") + "高德HTTP卫星：\(error.localizedDescription)"
+                        }
+                    }
+                    if satRes == nil && canUseSdkSat {
+                        satRes = try AmapSdkRaster.build(f, cx: cx, cy: cy, includeBuildings: false,
+                                                         shouldCancel: { token.isCancelled }, satellite: true, style: 10).bytes
+                        info = "高德 SDK 卫星图"
+                    }
+                    guard let finalSat = satRes else {
+                        throw TdtRaster.Fail(satErr.isEmpty ? "卫星图获取失败" : satErr)
+                    }
+                    bytes = finalSat
+                    gotSat = true
                 } else if amapHttpFallback {
                     let r = try TdtRaster.buildAmapHttp(f, cx: cx, cy: cy, half: half)
                     let basePacket = MapStyleTransfer.adapt(r.bytes, style: style)
@@ -953,21 +979,23 @@ final class MapFeeder: ObservableObject {
             acceptChunk(next.bytes,cx:next.cx,cy:next.cy,sat:next.sat,type:next.type,info:next.info,src:next.source)
         }
     }
-    private func sendChunk() {
-        guard let b = chunkBytes, enabled, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme),chunkStyle==Settings.shared.theme else { return }
+    @discardableResult
+    private func sendChunk() -> Bool {
+        guard let b = chunkBytes, enabled, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme),chunkStyle==Settings.shared.theme else { return false }
         // musicA.59：矢量简图不上屏栅格，改把道路层矢量化后走 bulk type 1。
-        if Self.THEME_ROADNET.contains(Settings.shared.theme) { sendRoadNet(b); return }
-        chunkSentAt = Date()
+        if Self.THEME_ROADNET.contains(Settings.shared.theme) { sendRoadNet(b); return true }
         let wire = BleLink.shared.buildingsSupported ? b : RasterPacket.forLegacy(b)
         MapPipelineTrace.packet(wire, type: chunkType, id: chunkId, ready: BleLink.shared.isReady)
         let prio = (usesMapfc && (!chunkAcked || !appActive)) ? 10
             : ((Settings.shared.theme == 19 || usesOverseasBld3D) && !chunkAcked ? 5 : -1)
-        BleLink.shared.sendBulk(type: chunkType, id: chunkId, data: wire, prio: prio)
+        let queued = BleLink.shared.sendBulk(type: chunkType, id: chunkId, data: wire, prio: prio)
+        if queued { chunkSentAt = Date() }
         if usesOverseasBld3D {
             sendOverseasMvtBld3D(cx: chunkCx, cy: chunkCy)
         } else if Settings.shared.theme == 19, let srcPkt = bld3dSourcePacket {
             sendBld3D(srcPkt)
         }
+        return queued
     }
 
     /// 0.16.2.240 海外样式 16「昼夜通透」/ 17「VICE 通透」/ 19「立体城市3D」：独立队列拉取 OpenFreeMap → Overpass 双环 → Google 三级海外 3D 建筑，
@@ -1851,6 +1879,13 @@ final class MapFeeder: ObservableObject {
         }
     }
 
+    /// 0.16.2.256：圆屏回复 "N,类型,编号"（分片丢失/毒化）：立刻重发当前大块底图，避免卫星图/原版丢片后永久空白
+    func onNack(type: Int, id: Int) {
+        if type == chunkType && id == chunkId && !chunkAcked && chunkBytes != nil && chunkResendN < 5 {
+            if sendChunk() { chunkResendN += 1 }
+        }
+    }
+
     /// 蓝牙重新连上 / 小地图重新打开：圆屏可能重启过，全部重发
     func resendAll() {
         chunkAcked = false; routeAcked = false; ghostAcked = false; chunkResendN = 0
@@ -1863,15 +1898,12 @@ final class MapFeeder: ObservableObject {
     private func checkResend() {
         let b = BleLink.shared
         if !b.isReady { return }
-        let chunkWait: TimeInterval = 2.0
-        // 0.16.2.233：补发只看本类型在途，不再被任意 bulk 挡住——旧版函数头全局
-        // bulkPending 让 type14 补发在底图/路线传输期永不触发，帧丢了永不再发。
-        // 各类型 replace 只清同类型分片，跨类型补发不掐断在途帧；type14 另有
-        // sendBulk guard 兜底，入队失败不递增补发计数。
-        // 只补发 3 次：ACK 丢一次就无限重灌会让底图常年占住蓝牙队列（P3D 一帧都挤不进去）
-        if chunkBytes != nil, !chunkAcked, chunkResendN < 3, Date().timeIntervalSince(chunkSentAt) > chunkWait,
-           !b.bulkPending(type: chunkType), !b.bulkPending(type: Self.TYPE_CHUNK) {   // TYPE_CHUNK 一并查：矢量简图实际发 type1 路网，别 replace 掐断在途路网
-            chunkResendN += 1; sendChunk()
+        let chunkWait: TimeInterval = (chunkSat || Settings.shared.theme == 0) ? 3.0 : 2.0
+        // 0.16.2.256：仅当 sendChunk 实际入队成功才递增补发计数（避免 mapReceipt 窗口期空烧完 3 次重试），
+        // 且原版/卫星图大包允许最多 5 次完整重传（配合 N,3 NACK 秒级恢复）。
+        if chunkBytes != nil, !chunkAcked, chunkResendN < 5, Date().timeIntervalSince(chunkSentAt) > chunkWait,
+           !b.bulkPending(type: chunkType), !b.bulkPending(type: Self.TYPE_CHUNK) {
+            if sendChunk() { chunkResendN += 1 }
         }
         if (Settings.shared.theme == 19 || usesOverseasBld3D), let b3d = bld3dBytes, !bld3dAcked, bld3dResendN < 3,
            Date().timeIntervalSince(bld3dSentAt) > 2.5,
