@@ -107,7 +107,7 @@ jobs:
             -o /tmp/verify_wf_jpegs
           /tmp/verify_wf_jpegs
 
-      - name: Compile MotoNavFull OptionB (musicA.245)
+      - name: Compile MotoNavFull OptionB (musicA.246)
         shell: bash
         run: |
           set -euo pipefail
@@ -124,28 +124,34 @@ jobs:
           BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
           echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
           test "$BIN_SZ" -lt 4194304
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-esp32s3-0x10000-musicA.245.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-firmware-source-musicA.245.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-esp32s3-0x10000-musicA.246.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-Beeline-WatchfaceAudit-firmware-source-musicA.246.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA245
+          name: optionb-firmware-musicA246
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.245)
+      - name: Publish Draft Release (musicA.246)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.245"
-          TITLE="MotoNav 双模圆屏固件 musicA.245 (Draft — Beeline 7× 极速丝滑提帧 + 音乐封面流/背景/闪烁/穿透全修 + 全表盘零缺图 + 实时路网)"
+          TAG="fw-dualmode-musicA.246"
+          TITLE="MotoNav 双模圆屏固件 musicA.246 (Draft — 精简7款核心地图样式释放Flash + 原版/卫星图稳态不空白 + Beeline 7×提帧 + 根治运行期表盘丢图)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.245 (Draft · Beeline 极速满帧优化 + 音乐全套修复 + 全表盘体检 + 实时路网待机)
+          ## MotoNav 双模圆屏固件 musicA.246 (Draft · 地图样式精简至7款 + 原版/卫星图稳态不空白 + Beeline 7×提帧 + 根治表盘丢图)
 
-          ### 0. Beeline 极简线稿导航（样式 #20）7× 极速提帧 + 根治运行一段时间后表盘图像缺失
+          ### 0. 小地图样式精简合并至 7 款核心样式 + 原版/卫星图防空白稳态升级
+          - **保留 7 款高辨识度核心样式**（保持原协议 ID 100% 兼容）：`20 极简线稿 Beeline`、`19 立体城市3D`、`18 晨昏双景`、`1 罪恶都市`、`10 卫星图`、`11 龙珠雷达`、`0 原版`；
+          - **旧选项无损平滑迁移**：收到旧版下线样式 ID 时固件端自动映射（`5/12/13 → 20 Beeline`，`15/16 → 19 立体城市3D`，`14/17/其余 → 1 罪恶都市`）；
+          - **大幅释放 ESP32 Flash 余量**：移除已合并下线的 `大字转向 / 矢量简图 / 昼夜通透 / VICE通透 / GTA6 / 矢量3D鸟瞰 / 蓝图 / 雷达 / 罗盘` 冗余渲染分支；
+          - **原版 (`#0`) & 卫星图 (`#10`) 稳态不空白**：纳入 6h 宽松 sticky 窗口（贴近瓦片边缘或换块期不再因 `rasterCoversView` 掉出地图页/空白，改由边缘渐隐自然过渡），放宽 `rasMaxS`（`≤3.5 m/px`）配合 iOS 新版原生高清小包传输。
+
+          ### 1. Beeline 极简线稿导航（样式 #20）7× 极速提帧 + 根治运行一段时间后表盘图像缺失
           - **根治运行期部分表盘图像缺失**：
             1. 定位双根因：表盘 `wfBaseBuf (434KB)` 原先懒分配（运行导航/音乐/吧唧后 PSRAM 碎片易分配失败），且与音乐封面（`CVR`/`CFQ` `openRAM`）共用同一 `JPEGDEC` 实例未重置状态、直读 Flash MMAP 易受 BLE/NVS 缓存竞争影响；
             2. 开机早期预分配 `wfBaseBuf`、独立表盘解码器 `wfJpegDec` 与 32KB PSRAM 暂存 `wfJpgRam`；每次解码强制清零重置 `JPEGDEC` 并先拷入 PSRAM 走 `openRAM`（附 `openFLASH` 重试与非黑像素自检）；极端内存不足时直解到帧缓冲兜底，杜绝任何运行期丢图。

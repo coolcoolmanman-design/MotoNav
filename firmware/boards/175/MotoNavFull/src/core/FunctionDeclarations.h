@@ -261,15 +261,7 @@ void prepareRingFastColors();
 static void ringPixel(uint16_t *px, int ix, long iy2, int iy);
 void drawRingLayer(bool track, float prog, int thick, uint16_t pcol, bool over, float trip);
 void drawVignette(float r0, float r1, int maxDark);
-static void projXY(float x, float y, float cx, float cy, float sc, float cs, float sn, float &px, float &py);
-void drawBlueprintGrid(float cx, float cy, float sc, float cs, float sn, float viewR);
-void drawRadarSweep();
 void drawDragonRadarSweep();  // musicA.102 soft beam (v3)
-
-void buildHexGrid();
-void drawHexGrid();
-void drawCompassRose(float hdgDeg);
-void drawCompassBlip(float px, float py, bool outside);
 static void profMark(int i);
 void drawMapFrame();
 bool parseCross(const uint8_t *b, uint32_t n, int gen);   // musicA.35 gen = bulk 头里的路口代 id

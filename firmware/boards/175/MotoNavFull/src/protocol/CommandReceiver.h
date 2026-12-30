@@ -762,7 +762,7 @@ void handleText(const String &m) {
     return;
   }
   if (m.startsWith("#t,")) {                             // v2.9 地图配色主题
-    int t = m.substring(3).toInt();
+    int t = normalizeThemeIdx(m.substring(3).toInt());
     if (t >= 0 && t < THEME_N) {
       // App 8.3.23 adds a third field: each style now owns its map data.
       // Old Android/iOS #t,t commands keep their legacy recoloring behavior.

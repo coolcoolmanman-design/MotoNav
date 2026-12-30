@@ -33,8 +33,8 @@ bool mapModeActive() {
   float sc = viewScale > 0.05f ? viewScale : 0.55f;
   // sticky 仅限仍盖住视口的栅格；矢量错帧不 sticky，避免奶油底+平切轮廓。
   if (rasterValid && rasterCoversView(posX, posY, sc)) return true;
-  // musicA.150/226：样式16/19 有瓦片就进地图页（越界由底图渲染补边渐隐），不再因为驶出瓦片掉回大箭头页
-  if ((isGlassStyle() || isPrismStyle()) && rasterValid && millis() - rasterAt < 21600000UL) return true;
+  // musicA.246：立体城市3D / 原版 / 卫星图有未过期瓦片就稳态留在地图页（越界由边缘渐隐过渡），避免换块/边缘瞬弹回大箭头或空白
+  if ((isPrismStyle() || themeIdx == 0 || themeIdx == ST_SAT) && rasterValid && millis() - rasterAt < 21600000UL) return true;
   return false;
 }
 

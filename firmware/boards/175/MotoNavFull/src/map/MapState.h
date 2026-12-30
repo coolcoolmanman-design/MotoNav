@@ -157,22 +157,26 @@ unsigned long beelineToastUntil = 0;              // 双击切档反馈胶囊显
 String pendingBeeAck = "";
 bool nightOn = false;                              // v3.0 夜间配色（手机按日出日落发 "#n,1/0"）
 int trailMode = 1;                                 // v3.0 走过的路线：1 变灰，2 擦除（"#r,1/2"）
-// v6.1 实际用的风格：复古纸地图到了夜间配色时换成霓虹
-static inline int styleIdx() { return (nightOn && themeIdx == ST_PAPER) ? ST_NEON : themeIdx; }
-static inline bool isGlassStyle() { const int s = styleIdx(); return s == ST_DAYNIGHT_GLASS || s == ST_VICE_GLASS; }
-static inline bool isBeelineStyle() { return styleIdx() == ST_BEELINE; }
-// musicA.195：样式16（昼夜通透）、17（GTA通透）、18（晨昏双景）前台统一走 m04 3D 语义楼宇帧（type14），
-// 退后台 M04 过期后 16/17 自动回退原有 t3dActive + rasterRows3D 斜俯视效果，18 回退平铺 2D。
-static inline bool isMapfcStyle() { return themeIdx == ST_MAPFC || themeIdx == ST_DAYNIGHT_GLASS || themeIdx == ST_VICE_GLASS; }
-// 罪恶都市轮廓 / 楼块管线：GTA6 共用；鸟瞰(15) 也要楼块脚印（Tilt3D 拉伸）
-static inline bool isViceLikeTheme() { return themeIdx == 1 || themeIdx == ST_GTA6 || themeIdx == ST_VECTOR_3D_BIRDSEYE; }
-static inline bool isRoofCarryTheme() { return isViceLikeTheme() || isGlassStyle() || themeIdx == ST_PRISM3D; }
-static inline bool isViceLikeStyle() { int s = styleIdx(); return s == 1 || s == ST_GTA6 || s == ST_VECTOR_3D_BIRDSEYE; }
-static inline bool isPrismStyle() { return styleIdx() == ST_PRISM3D; }
-// GTA HUD chrome：仅 GTA6 + 矢量简图；鸟瞰(15) 走 MapFrame + Tilt3D（导航蓝）
-static inline bool isGtaHudStyle() { int s = styleIdx(); return s == ST_GTA6 || s == ST_VECTOR; }
-// musicA.134：鸟瞰改走 MapFrame/Tilt3D；矢量简图仍独立排版
-static inline bool isVectorHeroTheme() { return themeIdx == ST_VECTOR; }
+// musicA.246：精简合并至 7 款高辨识度核心样式（0 原版 / 1 罪恶都市 / 10 卫星图 / 11 龙珠雷达 / 18 晨昏双景 / 19 立体城市3D / 20 极简线稿 Beeline）
+// 下线/合并样式自动平滑迁移：5/12/13 → 20 Beeline；14/17/其余 → 1 罪恶都市；15/16 → 19 立体城市3D。
+static inline int normalizeThemeIdx(int t) {
+  switch (t) {
+    case 0: case 1: case 10: case 11: case 18: case 19: case 20: return t;
+    case 5: case 12: case 13: return ST_BEELINE;
+    case 15: case 16: return ST_PRISM3D;
+    default: return 1;
+  }
+}
+static inline int styleIdx() { return themeIdx; }
+static inline bool isGlassStyle() { return false; }
+static inline bool isBeelineStyle() { return themeIdx == ST_BEELINE; }
+static inline bool isMapfcStyle() { return themeIdx == ST_MAPFC; }
+static inline bool isViceLikeTheme() { return themeIdx == 1; }
+static inline bool isRoofCarryTheme() { return themeIdx == 1 || themeIdx == ST_PRISM3D; }
+static inline bool isViceLikeStyle() { return themeIdx == 1; }
+static inline bool isPrismStyle() { return themeIdx == ST_PRISM3D; }
+static inline bool isGtaHudStyle() { return false; }
+static inline bool isVectorHeroTheme() { return false; }
 #define TH       ((nightOn ? THEMES_NIGHT : THEMES)[themeIdx])
 #define C_BLOCK  (TH.block)
 #define C_ROADM  (TH.road)

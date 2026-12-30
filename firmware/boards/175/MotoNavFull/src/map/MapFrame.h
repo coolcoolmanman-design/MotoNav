@@ -202,10 +202,11 @@ void drawMapFrame() {
   bool vecOK = !dragon && mapValid && (mapFrame == posFrame);
   // musicA.150：样式16 只要手上有瓦片就一直铺（ sticky 不再要求「整视口在瓦片内」）——
   // 车驶出瓦片后由 rasterRows3D 把边界色向外延伸并渐隐，而不是整块地图消失（.149 实机「瓦片一会儿就没了」）。
-  const bool dnGlass = isGlassStyle();
+  const bool dnGlass = false;
   const bool prism3d = isPrismStyle();
   const bool beeline = isBeelineStyle();
-  const bool sticky3d = dnGlass || prism3d || beeline;
+  // musicA.246：立体城市3D / Beeline / 原版(0) / 卫星图(10) 统一进入 6h 稳态 sticky 窗，换块或贴近瓦片边缘不闪白/不掉出地图页
+  const bool sticky3d = prism3d || beeline || themeIdx == 0 || themeIdx == ST_SAT;
   // musicA.151/226/242：样式16/19/20 只要在 6h sticky 窗内就一直铺。
   bool rasFrameOK = !dragon && rasterValid && (sticky3d || rasterFrame == posFrame);
   bool rasStickyOK = !dragon && rasterValid && !rasFrameOK &&
@@ -232,8 +233,8 @@ void drawMapFrame() {
   if (themeIdx == ST_MAPFC) t3dActive = false;
   // 路线/幽灵仍要求 frame 对齐，避免串进上一次导航的线。
   const bool routeOK = !cruiseOn && routeN > 1 && routeFrame == posFrame;
-  // 图片地图每像素 2 米，放太大会显得粗糙；musicA.235 高清 2m/px 卫星图放宽上限至 0.72f 呈现更清晰细节
-  const float rasMaxS = (rasHasPal && rasMpp > 0.01f && rasMpp <= 2.1f) ? 0.72f : 0.6f;
+  // 图片地图每像素 2~3.5 米；musicA.246 原版/高清卫星图（≤3.5m/px）统一放宽上限至 0.72f 呈现清晰细节
+  const float rasMaxS = (rasHasPal && rasMpp > 0.01f && rasMpp <= 3.5f) ? 0.72f : 0.6f;
   float speedS = constrain(0.85f - posKmh * 0.006f, 0.38f, useRaster ? rasMaxS : 0.85f);
   // musicA.80 Option A · 微远推：导航/巡航会话 + 开关开 + 低速延时进入；
   // viewScale 在近端(停车跟车) ↔ 微远端之间 3–20s 呼吸；起步立刻交回车速公式；等待态藏网格。
@@ -355,15 +356,11 @@ void drawMapFrame() {
       else mapPolyline(tmpX, tmpY, np, fmaxf(2.0f, roadW[c] * wk), C_ROADM, false);
     }
   }
-  {                                                     // v6.1 风格特效（画在路线下面）
-    int st = styleIdx();
-    const bool hideGrid = rlWait;                       // 等待态藏主题网格
-    if (st == ST_DRAGON && !hideGrid) {
+  {                                                     // 仅保留龙珠雷达扫束特效（蓝图/雷达/罗盘已精简）
+    if (dragon && !rlWait) {
       DragonRadar::drawGrid(gfx, LCD_WIDTH, LCD_HEIGHT, nightOn);  // v3 方格十字
       drawDragonRadarSweep();                                      // v3 软束扇扫
-    } else if (st == ST_BLUEPRINT && !hideGrid) drawBlueprintGrid(cx, cy, sc, cs, sn, viewR);
-    else if (st == ST_RADAR) drawRadarSweep();
-    else if (st == ST_COMPASS && !hideGrid) drawHexGrid();
+    }
   }
   profMark(1);
   // 导航路线（带深色描边）；v3.0 车已经走过的部分变灰或不画
@@ -375,51 +372,14 @@ void drawMapFrame() {
     float w0 = fmaxf(6, 13 * wk), w1 = fmaxf(4, 9 * wk);
     if (split > 0 && trailMode == 1)
       drawRouteRange(0, split, cx, cy, sc, cs, sn, viewR, w0 * 0.8f, w1 * 0.75f, TH.done2, TH.done);
-    if (styleIdx() == ST_GTA6) {
-      // musicA.131：粉虚线块 trail（MapFrame 早于 VectorTilt，就地画）
-      float phase = 0;
-      for (int bi = 0; bi * RB_STEP < routeN - 1; bi++) {
-        int s = bi * RB_STEP, e = min(routeN - 1, s + RB_STEP);
-        if (e <= split || s >= (float)(routeN - 1)) continue;
-        const int32_t *bb = rbBox + 4 * bi;
-        if (bb[2] < cx - viewR || bb[0] > cx + viewR || bb[3] < cy - viewR || bb[1] > cy + viewR) continue;
-        float a0 = fmaxf(split, (float)s), a1 = fminf((float)(routeN - 1), (float)e);
-        int m = 0; float x, y;
-        routePt(a0, x, y);
-        tmpX[m] = CX + sc * ((x - cx) * cs - (y - cy) * sn); tmpY[m] = MAP_PY - sc * ((x - cx) * sn + (y - cy) * cs); m++;
-        for (int k = (int)floorf(a0) + 1; k < a1; k++) {
-          float dx = routeX[k] - cx, dy = routeY[k] - cy;
-          tmpX[m] = CX + sc * (dx * cs - dy * sn); tmpY[m] = MAP_PY - sc * (dx * sn + dy * cs); m++;
-        }
-        routePt(a1, x, y);
-        tmpX[m] = CX + sc * ((x - cx) * cs - (y - cy) * sn); tmpY[m] = MAP_PY - sc * ((x - cx) * sn + (y - cy) * cs); m++;
-        for (int i = 1; i < m; i++) {
-          float x0 = tmpX[i - 1], y0 = tmpY[i - 1], x1 = tmpX[i], y1 = tmpY[i];
-          float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy);
-          if (len < 0.5f) continue;
-          float ux = dx / len, uy = dy / len, t = 0;
-          while (t < len - 0.01f) {
-            float cycle = 30.0f, mod = fmodf(phase, cycle); if (mod < 0) mod += cycle;
-            bool on = mod < 18.0f;
-            float slot = on ? (18.0f - mod) : (cycle - mod);
-            if (slot > len - t) slot = len - t;
-            if (on && slot > 1.2f) {
-              float ax = x0 + ux * t, ay = y0 + uy * t, bx = x0 + ux * (t + slot), by = y0 + uy * (t + slot);
-              float px[2] = {ax, bx}, py[2] = {ay, by};
-              mapPolyline(px, py, 2, w1, C_ROUTE, true);
-            }
-            t += slot; phase += slot;
-          }
-        }
-      }
-    } else if (beeline) {
+    if (beeline) {
       // musicA.242：Beeline 粗纯白高亮主路线（宽 11px，微暗描边防与背景路粘连）
       drawRouteRange(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, 15.0f, 11.0f, 0x18E3, C_WHITE);
     } else {
       drawRouteRange(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w0, w1, C_ROUTE2, C_ROUTE);
     }
-    if (!dragon && !beeline && styleIdx()!=ST_MINIMAL && styleIdx()!=ST_GTA6 && curveOn && routeCurv) drawRouteCurved(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w1);
-    if (!dragon && !beeline && styleIdx()!=ST_MINIMAL && styleIdx()!=ST_GTA6) drawTraffic(cx, cy, sc, cs, sn, viewR, w0, w1, split);
+    if (!dragon && !beeline && curveOn && routeCurv) drawRouteCurved(split, (float)(routeN - 1), cx, cy, sc, cs, sn, viewR, w1);
+    if (!dragon && !beeline) drawTraffic(cx, cy, sc, cs, sn, viewR, w0, w1, split);
   }
   profMark(2);
   obsN = 0;                                             // v3.8 占位框从头登记
@@ -444,9 +404,8 @@ void drawMapFrame() {
     if (st != 0 && st != ST_MINIMAL && st != ST_BEELINE && st != ST_DRAGON && st != ST_PAPER && st != ST_BLUEPRINT && st != ST_PIXEL && !isGlassStyle() && !prism3d) drawVignette(178, 211, 150);
   }
   profMark(4);
-  if (styleIdx() == ST_COMPASS) drawCompassRose(viewHdg);   // v6.1 罗盘刻度
-  else if (prism3d) drawPrismCompass(viewHdg);              // musicA.226：样式19 左侧圆指南针
-  else if (!dragon && !dnGlass && !beeline) drawNorth(viewHdg);
+  if (prism3d) drawPrismCompass(viewHdg);                    // musicA.226：样式19 左侧圆指南针
+  else if (!dragon && !beeline) drawNorth(viewHdg);
   if (!dragon && !beeline && !cleanOn) drawCamIcons(cx, cy, sc, cs, sn);
   profMark(5);
   if (!beeline) atmoDrawMapLayer();                                 // Beeline 纯净黑白不叠彩色氛围粒子
