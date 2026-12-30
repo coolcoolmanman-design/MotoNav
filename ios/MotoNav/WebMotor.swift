@@ -203,10 +203,6 @@ final class WebMotorSession: ObservableObject {
     @Published var turnMetres = 0
     @Published var turnDirection = "S"
     @Published var remainingSeconds = 0
-    /// 0.16.2.253：NavKit 上拉抽屉逐段实时转向与已行统计
-    @Published var currentStepIndex = 0
-    var traveledMeters: Int { Int(progress.rounded()) }
-    var elapsedSeconds: Int { max(0, Int(Date().timeIntervalSince(startedAt))) }
     /// 0.16.2.186：下一个转向预告（Apple Maps 风格「之后」条）
     @Published var nextInstruction = ""
     @Published var currentRoad = ""
@@ -449,7 +445,6 @@ final class WebMotorSession: ObservableObject {
         position = p
         while stepIndex < route.steps.count-1 && progress+2 >= cum[route.steps[stepIndex].end] { stepIndex += 1 }
         while stepIndex > 0 && progress+2 < cum[route.steps[stepIndex-1].end] { stepIndex -= 1 }   // 0.16.2.220（M8）：progress 回退时 step 同步退
-        if currentStepIndex != stepIndex { currentStepIndex = stepIndex }
         let step = route.steps[stepIndex]
         let fraction=min(1,max(0,(cum[step.end]-progress)/max(0.001,cum[step.end]-cum[min(step.start,step.end)])))
         let distance=step.distance>0 ? Int((Double(step.distance)*fraction).rounded()) : max(0,Int(cum[step.end]-progress))

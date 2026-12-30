@@ -48,19 +48,6 @@ final class NaviBridge: NSObject, ObservableObject {
     private var watchLights = 0                     // 手表端信息条：全程剩余红绿灯数
     @Published var uiTrafficSegs: [[Int]] = []      // 整合版：全程路况分段 [起点米,终点米,状态]（1畅通 2缓行 3拥堵 4严重），自绘光柱用
     @Published var uiRouteTotalM = 0                // 全程总长（米），光柱比例尺
-    /// 0.16.2.253：NavKit 上拉抽屉逐段实时转向清单
-    struct NavTurnStep: Identifiable, Equatable {
-        let id: Int
-        let dir: String
-        let distM: Int
-        let road: String
-    }
-    @Published var uiRouteSteps: [NavTurnStep] = []
-    @Published var uiCurrentStepIdx = 0
-    @Published var uiDestName = ""
-    @Published var uiStartTime = Date()
-    var uiTraveledM: Int { max(0, uiRouteTotalM - uiRemainM) }
-    var uiElapsedS: Int { max(0, Int(Date().timeIntervalSince(uiStartTime))) }
     @Published var planFailed = false               // iOS v0.6 规划失败 / 超时：界面上显示“重新规划”
     // iOS v0.6 模拟导航：暂停 / 继续、车速 40 → 60 → 100 → 150 循环
     @Published private(set) var emulating = false
@@ -496,7 +483,6 @@ final class NaviBridge: NSObject, ObservableObject {
         if emulate { emuSpeed = 60; manager.setEmulatorNaviSpeed(Int32(emuSpeed)) }
         let ok = emulate ? manager.startEmulatorNavi() : manager.startGPSNavi()
         if ok && arrival.acceptsGuidance(token) {
-            uiStartTime = Date()
             if !emulate { RideRecorder.shared.start("导航") }
             info = emulate ? "模拟导航中" : "导航中"
             // 0.16.2.226：天气跟随模拟/导航位置；延迟 3s 等模拟定位落到路线起点再查
@@ -1517,42 +1503,6 @@ extension NaviBridge {
         suggestTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in self?.clearSuggest() }
     }
 
-    /// 0.16.2.253：从高德 routeSegments 推导逐段转向清单（零未文档属性，纯 links + 折线转角）
-    private static func extractTurnSteps(_ r: AMapNaviRoute) -> [NavTurnStep] {
-        let segs = r.routeSegments
-        var out: [NavTurnStep] = []
-        out.reserveCapacity(segs.count)
-        for i in 0..<segs.count {
-            let seg = segs[i]
-            let dist = seg.links.reduce(0) { $0 + max(0, $1.length) }
-            let road = seg.links.compactMap { $0.roadName }.first(where: { !$0.isEmpty }) ?? (i == segs.count - 1 ? "目的地" : "无名道路")
-            var dir = "S"
-            if i + 1 < segs.count {
-                let a = seg.coordinates
-                let b = segs[i + 1].coordinates
-                if a.count >= 2, b.count >= 2 {
-                    let b1 = bearingDeg(fromLat: Double(a[a.count - 2].latitude), fromLng: Double(a[a.count - 2].longitude),
-                                        toLat: Double(a[a.count - 1].latitude), toLng: Double(a[a.count - 1].longitude))
-                    let b2 = bearingDeg(fromLat: Double(b[0].latitude), fromLng: Double(b[0].longitude),
-                                        toLat: Double(b[1].latitude), toLng: Double(b[1].longitude))
-                    var d = b2 - b1
-                    while d > 180 { d -= 360 }
-                    while d < -180 { d += 360 }
-                    if abs(d) >= 145 { dir = "U" }
-                    else if d <= -55 { dir = "L" }
-                    else if d <= -18 { dir = "SL" }
-                    else if d >= 55 { dir = "R" }
-                    else if d >= 18 { dir = "SR" }
-                    else { dir = "S" }
-                }
-            } else {
-                dir = "A"
-            }
-            out.append(NavTurnStep(id: i, dir: dir, distM: dist, road: road))
-        }
-        return out
-    }
-
     // 每秒一次的导航信息
     @objc(driveManager:updateNaviInfo:)
     func mnNaviInfo(_ m: AMapNaviDriveManager, info n: AMapNaviInfo?) {
@@ -1561,14 +1511,11 @@ extension NaviBridge {
         let dir = NaviBridge.iconToDir(icon)
         let step = n.currentSegmentIndex
         curSeg = step
-        if uiCurrentStepIdx != step { uiCurrentStepIdx = step }
         curDir = dir
         // 路线变化（新规划、偏航重算）时把整条路线连同红绿灯发给小地图
         if let r = manager.naviRoute {
             let rk = "\(manager.naviRouteID):\(r.routeUID):\(r.routeLength)"
             if rk != lastRouteKey {
-                uiRouteSteps = Self.extractTurnSteps(r)
-                if uiRouteTotalM != r.routeLength { uiRouteTotalM = r.routeLength }
                 let coords = r.routeCoordinates.map { (lat: Double($0.latitude), lng: Double($0.longitude)) }
                 let wasEmpty = lastRouteKey.isEmpty
                 if MapFeeder.shared.onRoute(key: rk, coords: coords, lights: routeLights(r)) {

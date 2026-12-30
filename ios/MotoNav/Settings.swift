@@ -432,15 +432,6 @@ final class Settings: ObservableObject {
         }
     }
 
-    /// 0.16.2.253：NavKit 悬浮车辆/排量档案（0 摩托 251-400cc / 1 摩托 ≤250cc / 2 摩托 >400cc / 3 驾车 / 4 非机动车）
-    static let vehicleProfileNames = ["摩托车 251-400cc", "摩托车 ≤250cc", "摩托车 >400cc", "驾车", "非机动车"]
-    @Published var vehicleProfile: Int = UserDefaults.standard.integer(forKey: "vehicle_profile") {
-        didSet { ud.set(vehicleProfile, forKey: "vehicle_profile") }
-    }
-    var vehicleProfileLabel: String {
-        Self.vehicleProfileNames[min(max(vehicleProfile, 0), Self.vehicleProfileNames.count - 1)]
-    }
-
     @Published var theme: Int {
         didSet {
             // 海外导航临时切样式时 didSet 被抑制，命令/复位由 applyOverseasDisplayTheme 统一补发。

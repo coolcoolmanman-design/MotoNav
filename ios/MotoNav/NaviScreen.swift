@@ -176,6 +176,8 @@ struct NaviScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClose = false
     @State private var showCrossPreview = true           // iOS 0.16.2.22 路口图预览展开状态
+    @State private var holding = false                  // 正在长按“退出导航”
+    @State private var holdHint = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -184,34 +186,10 @@ struct NaviScreen: View {
             if !navi.showArrived {
                 topOverlay
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                NavKitTurnByTurnDrawer(
-                    destinationName: navi.uiDestName.isEmpty ? navi.uiRoad : navi.uiDestName,
-                    remainMeters: navi.uiRemainM,
-                    remainSeconds: navi.uiRemainS,
-                    traveledMeters: navi.uiTraveledM,
-                    elapsedSeconds: navi.uiElapsedS,
-                    currentTurnDir: navi.uiDir,
-                    currentTurnDistM: navi.uiDist,
-                    currentRoad: navi.uiRoad,
-                    steps: navi.uiRouteSteps.map { NavKitStepRow(id: $0.id, dir: $0.dir, distM: $0.distM, title: $0.road) },
-                    currentStepIdx: navi.uiCurrentStepIdx,
-                    isOverview: drive.isOverview,
-                    isEmulating: navi.emulating,
-                    emuPaused: navi.emuPaused,
-                    emuSpeed: navi.emuSpeed,
-                    endButtonTitle: "结束导航",
-                    onToggleOverview: { drive.toggleOverview() },
-                    onToggleMute: {
-                        settings.voiceMuted.toggle()
-                        if settings.voiceMuted { Speech.shared.stopNow() }
-                    },
-                    onToggleEmuPause: { navi.toggleEmuPause() },
-                    onCycleEmuSpeed: { navi.cycleEmuSpeed() },
-                    onReturnHome: { dismiss() },
-                    onRequestEndNav: { confirmClose = true }
-                )
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+                VStack(spacing: 10) {
+                    controlRow
+                    exitButton
+                }
             }
             if navi.showArrived { arrivalToast }
         }
@@ -356,42 +334,33 @@ struct NaviScreen: View {
         }
     }
 
-    /// 顶部极薄半透转向药丸（NavKit 减法布局，留出 85%+ 地图主视野）
+    /// 自绘转向卡：冷淡科技深色半透明 HUD；下一转向用系统蓝块强调
     private var turnCard: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: Self.dirSymbol(navi.uiDir))
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: 22, weight: .bold))
                 .foregroundColor(.white)
-                .frame(width: 40, height: 40)
+                .frame(width: 44, height: 44)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.accent))
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(navi.uiDist >= 0
                      ? "\(Self.distText(navi.uiDist)) \(navi.uiRoad.isEmpty ? Self.dirWord(navi.uiDir) : "进入")"
                      : Self.dirWord(navi.uiDir))
-                    .font(.headline)
-                    .foregroundColor(AppTheme.text)
-                    .lineLimit(1)
-                if !navi.uiRoad.isEmpty {
-                    Text(navi.uiRoad)
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(AppTheme.sub)
-                        .lineLimit(1)
-                }
+                    .font(.headline).foregroundColor(.white)
+                Text(navi.uiRoad.isEmpty ? " " : navi.uiRoad)
+                    .font(.footnote).foregroundColor(AppTheme.hudSub)
             }
-            Spacer(minLength: 4)
-            Text("\(navi.uiSpeed)")
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
-                .monospacedDigit()
-                .foregroundColor(AppTheme.text)
-            Text("km/h")
-                .font(.caption2)
-                .foregroundColor(AppTheme.sub)
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(Self.etaText(navi.uiRemainS))
+                    .font(.subheadline.weight(.medium)).foregroundColor(.white)
+                Text(Self.remainText(navi.uiRemainM, navi.uiRemainS))
+                    .font(.caption2).foregroundColor(AppTheme.hudSub)
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(AppTheme.stroke.opacity(0.45), lineWidth: 0.8))
-        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(AppTheme.hudCard))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.10)))
     }
 
     private static func dirSymbol(_ d: String) -> String {
@@ -432,6 +401,65 @@ struct NaviScreen: View {
     private static func remainText(_ m: Int, _ s: Int) -> String {
         guard m > 0 || s > 0 else { return " " }
         return String(format: "剩余 %.1f km · %d 分", Double(m) / 1000, max(1, s / 60))
+    }
+
+    /// 静音、（模拟导航时）暂停 / 继续、车速 —— 半透明毛玻璃
+    private var controlRow: some View {
+        HStack(spacing: 10) {
+            chip(settings.voiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                 settings.voiceMuted ? "已静音" : "播报", on: settings.voiceMuted) {
+                settings.voiceMuted.toggle()
+                if settings.voiceMuted { Speech.shared.stopNow() }
+            }
+            if navi.emulating {
+                chip(navi.emuPaused ? "play.fill" : "pause.fill", navi.emuPaused ? "继续" : "暂停", on: navi.emuPaused) { navi.toggleEmuPause() }
+                chip("speedometer", "\(navi.emuSpeed) km/h", on: false) { navi.cycleEmuSpeed() }
+                    .fixedSize()                       // 不被同行挤压截断（实测 "60…" 截断）
+            }
+            Spacer()
+            chip("gearshape", "设置", on: false) { dismiss() }
+        }
+        .padding(.horizontal, 24)
+    }
+
+    /// 导航浮层控制芯片：毛玻璃半透明；选中态系统蓝淡染
+    private func chip(_ icon: String, _ title: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+        GlassChip(title: title, icon: icon, tint: on ? AppTheme.accent : nil, foreground: on ? AppTheme.accent : nil, frosted: true, action: action)
+    }
+
+    /// 长按 0.6 秒才退出；毛玻璃底 + 红字「退出导航」（冷淡科技 destructive）
+    private var exitButton: some View {
+        ZStack(alignment: .leading) {
+            // 仅毛玻璃，去掉实心灰底（否则看起来像不透明白/灰胶囊）
+            Color.clear.liquidGlass(Capsule(), tint: nil, interactive: true)
+            GeometryReader { g in
+                Capsule().fill(AppTheme.red.opacity(0.45))
+                    .frame(width: holding ? g.size.width : 0)
+                    .animation(holding ? .linear(duration: 0.6) : .easeOut(duration: 0.15), value: holding)
+            }
+            HStack(spacing: 4) {
+                Text(holdHint ? "要长按才能退出" : (holding ? "松手取消" : "长按"))
+                    .foregroundColor(AppTheme.text)
+                if !holdHint && !holding {
+                    Text("退出导航").foregroundColor(AppTheme.red)
+                }
+            }
+            .font(.headline)
+            .frame(maxWidth: .infinity)
+        }
+        .frame(height: 48)
+        .clipShape(Capsule())
+        .contentShape(Capsule())
+        .onTapGesture {
+            holdHint = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { holdHint = false }
+        }
+        .onLongPressGesture(minimumDuration: 0.6, pressing: { p in holding = p }) {
+            holding = false
+            exitNavi()
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 24)
     }
 
     /// 到达目的地：短暂提示后自动退出（musicA.21 起不再常驻等点 OK）

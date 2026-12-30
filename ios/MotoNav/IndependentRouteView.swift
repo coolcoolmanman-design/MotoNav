@@ -455,45 +455,78 @@ struct IndependentNavigationView: View {
                     .liquidGlass(Capsule(), tint: AppTheme.green.opacity(0.18))
                 }
                 Spacer()
-                // 0.16.2.253 NavKit 极简三列底栏 + 上拉全程逐段转向抽屉（留出 85%+ 地图视野）
-                NavKitTurnByTurnDrawer(
-                    destinationName: guide.route?.request.end.name ?? "",
-                    remainMeters: guide.remaining,
-                    remainSeconds: guide.remainingSeconds,
-                    traveledMeters: guide.traveledMeters,
-                    elapsedSeconds: guide.elapsedSeconds,
-                    currentTurnDir: guide.turnDirection,
-                    currentTurnDistM: guide.turnMetres,
-                    currentRoad: guide.currentRoad.isEmpty ? guide.instruction : guide.currentRoad,
-                    steps: (guide.route?.steps ?? []).enumerated().map { idx, st in
-                        NavKitStepRow(id: idx, dir: st.dir, distM: st.distance, title: st.instruction.isEmpty ? st.road : st.instruction)
-                    },
-                    currentStepIdx: guide.currentStepIndex,
-                    isOverview: guide.overview,
-                    isEmulating: guide.simulation,
-                    emuPaused: guide.paused,
-                    emuSpeed: guide.speed,
-                    endButtonTitle: guide.fitnessCyclingActive ? "结束骑行" : "结束导航",
-                    onToggleOverview: {
-                        guide.overview.toggle()
-                        if !guide.overview { resumeFollowNow() }
-                    },
-                    onToggleMute: {
-                        settings.voiceMuted.toggle()
-                        if settings.voiceMuted { Speech.shared.stopNow() }
-                    },
-                    onToggleEmuPause: { guide.paused.toggle() },
-                    onCycleEmuSpeed: {
-                        if guide.fitnessCyclingActive {
-                            guide.speed = guide.speed < 25 ? 25 : (guide.speed < 35 ? 35 : (guide.speed < 48 ? 48 : 18))
-                        } else {
-                            guide.speed = guide.speed == 60 ? 120 : guide.speed == 120 ? 180 : 60
+                // 底部卡：速度 / 剩余 / ETA 一行三列 + 控制行（钮高 48，戴手套可按）
+                VStack(spacing:12){
+                    HStack(alignment:.firstTextBaseline,spacing:12){
+                        VStack(alignment:.leading,spacing:1){
+                            Text("\(guide.speed)").font(.system(size:speedFontSize,weight:.bold)).monospacedDigit()
+                            Text("km/h").font(.caption).foregroundColor(ContentView.sub)
                         }
-                    },
-                    onReturnHome: { dismiss() },
-                    onRequestEndNav: { confirmExit = true }
-                )
-            }.padding(.horizontal, 12).padding(.vertical, 10)
+                        Spacer()
+                        VStack(alignment:.center,spacing:1){
+                            Text(NaviBridge.distText(guide.remaining)).font(.title3.weight(.bold)).monospacedDigit()
+                            Text("剩余").font(.caption).foregroundColor(ContentView.sub)
+                        }
+                        Spacer()
+                        VStack(alignment:.trailing,spacing:1){
+                            Text(NaviBridge.durText(guide.remainingSeconds)).font(.title3.weight(.bold)).monospacedDigit()
+                            if settings.overseasNav {
+                                let etaText: String = {
+                                    let fm = DateFormatter()
+                                    fm.dateFormat = "HH:mm"
+                                    return fm.string(from: Date().addingTimeInterval(TimeInterval(guide.remainingSeconds)))
+                                }()
+                                Text("预计 \(etaText) 到达").font(.caption).foregroundColor(ContentView.sub).monospacedDigit()
+                            } else {
+                                Text("预计用时").font(.caption).foregroundColor(ContentView.sub)
+                            }
+                        }
+                    }
+                    .accessibilityElement(children:.combine)
+                    .accessibilityLabel("速度 \(guide.speed) 公里每小时，剩余 \(NaviBridge.distText(guide.remaining))，约 \(NaviBridge.durText(guide.remainingSeconds))")
+                    if !metadata.status.isEmpty {Text(metadata.status).font(.caption).foregroundColor(ContentView.sub)}
+                    HStack(spacing:12){
+                        navControlButton(title: guide.overview ? "回到跟随" : "看全程",
+                                         icon: guide.overview ? "location.fill" : "map") {
+                            guide.overview.toggle()
+                            if !guide.overview { resumeFollowNow() }
+                        }
+                        navControlButton(title: settings.voiceMuted ? "取消静音" : "静音",
+                                         icon: settings.voiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                         tinted: settings.voiceMuted) {
+                            settings.voiceMuted.toggle()
+                            if settings.voiceMuted { Speech.shared.stopNow() }
+                        }
+                        navControlButton(title: guide.fitnessCyclingActive ? "返回健身" : "返回设置", icon: guide.fitnessCyclingActive ? "figure.outdoor.cycle" : "gearshape") { dismiss() }
+                    }
+                    if guide.simulation {
+                        HStack(spacing:12){
+                            navControlButton(title: guide.paused ? "继续" : "暂停",
+                                             icon: guide.paused ? "play.fill" : "pause.fill", tinted: true) {
+                                guide.paused.toggle()
+                            }
+                            navControlButton(title: "\(guide.speed) km/h", icon: "speedometer") {
+                                if guide.fitnessCyclingActive {
+                                    guide.speed = guide.speed < 25 ? 25 : (guide.speed < 35 ? 35 : (guide.speed < 48 ? 48 : 18))
+                                } else {
+                                    guide.speed = guide.speed == 60 ? 120 : guide.speed == 120 ? 180 : 60
+                                }
+                            }
+                        }
+                    }
+                    Button{confirmExit=true} label:{
+                        Label(guide.fitnessCyclingActive ? "结束骑行" : "结束导航", systemImage: "stop.fill")
+                            .font(.headline)
+                            .foregroundColor(AppTheme.red)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .background(Color.clear.liquidGlass(Capsule(), tint: AppTheme.red.opacity(0.12), interactive: true))
+                    .accessibilityLabel(guide.fitnessCyclingActive ? "结束骑行" : "结束导航")
+                }.padding(18).liquidGlass(RoundedRectangle(cornerRadius: AppTheme.radiusHUD, style: .continuous))
+            }.padding(16)
             if guide.arrived {
                 VStack(spacing:18){
                     Text("已到达目的地").font(.title.bold()).foregroundColor(AppTheme.text)
