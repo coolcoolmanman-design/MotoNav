@@ -314,7 +314,7 @@ static void dnChamferHex(float x, float y, const float *EX, const float *EY, flo
   }
   (void)cx; (void)cy;
   for (int i = 1; i + 1 < n; i++)
-  }
+    gfx->fillTriangle(px[0], py[0], px[i], py[i], px[i + 1], py[i + 1], col);
 }
 
 // musicA.247：Beeline 纯矢量径向渐隐抗锯齿道路线（单帧 5~8ms，任意缩放无锯齿，边缘丝滑渐隐入纯黑 OLED）
