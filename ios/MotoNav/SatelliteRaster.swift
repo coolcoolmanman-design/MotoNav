@@ -36,7 +36,7 @@ enum SatelliteRaster {
         return RasterResult(bytes: bytes, tiles: 1, fromCache: 0)
     }
 
-    /// 通用高清卫星图自适应编码：先拦纯色空图，再在 720² → 600² → 500² → 400² 间控体积在 ≤140KB（BLE 3~5 秒送达，不再因 300KB 丢片卡死空白）。
+    /// 0.16.2.257：高清卫星图自适应编码（放宽上限至 225~240KB 锁定 800²/720² 高分辨率，去掉 5×5 糊块滤波，配合固件 2×2 双线性插值彻底消除马赛克）。
     static func encodeAdaptive(raw: [UInt32], srcW: Int, srcH: Int, frameId: Int, x0: Int, y0: Int, half: Double,
                                shouldCancel: () -> Bool) throws -> Data {
         guard !isBlankOrUniform(raw) else {
@@ -44,13 +44,13 @@ enum SatelliteRaster {
         }
         let maxDim = max(srcW, srcH)
         let tiers: [(n: Int, radius: Int, maxBytes: Int)] = [
-            (720, 1, 135_000),   // 2.78 m/px（half=1000m），清晰且快传
-            (600, 1, 135_000),   // 3.33 m/px
-            (500, 1, 145_000),   // 4.00 m/px
-            (400, 2, 220_000),   // 5.00 m/px + 5×5 众数，极限高纹理兜底（<95KB）
+            (800, 0, 225_000),   // 2.50 m/px（half=1000m），无滤波原锐度 + 固件双线性插值
+            (720, 1, 225_000),   // 2.78 m/px + 轻度 3×3 去孤点
+            (600, 1, 235_000),   // 3.33 m/px
+            (500, 1, 260_000),   // 4.00 m/px 极限纹理兜底（不再用 5×5 粗暴糊块）
         ]
         var tryList = tiers.filter { $0.n <= maxDim }
-        if tryList.isEmpty { tryList = [(min(srcW, srcH), 1, 145_000)] }
+        if tryList.isEmpty { tryList = [(min(srcW, srcH), 1, 225_000)] }
 
         var smallest: Data?
         for tier in tryList {
@@ -58,7 +58,7 @@ enum SatelliteRaster {
             let mpp = (2.0 * half) / Double(tier.n)
             let pixels = resampleCrisp(raw, w: srcW, h: srcH, to: tier.n)
             let (idx, pal) = quantizeKMeans16(pixels, n: tier.n, shouldCancel: shouldCancel)
-            let clean = MapStyles.modeFilter16(idx, size: tier.n, radius: tier.radius)
+            let clean = tier.radius > 0 ? despeckle16(idx, size: tier.n) : idx
             let bytes = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: tier.n, h: tier.n,
                                             mmPerPx: Int((mpp * 1000.0).rounded()), idx: clean, pal: pal)
             if smallest == nil || bytes.count < smallest!.count { smallest = bytes }
@@ -66,6 +66,27 @@ enum SatelliteRaster {
         }
         if let smallest, smallest.count <= 460_000, RasterPacket.valid(smallest) { return smallest }
         throw MapProcessingError.invalid("卫星图压缩后 \((smallest?.count ?? 0) / 1024) KB，超过圆屏缓冲")
+    }
+
+    /// 轻度 3×3 去孤点滤波（仅当 ≥6/9 邻居同色时替换，去噪提压缩率的同时完整保留道路/楼檐细节）
+    private static func despeckle16(_ idx: [UInt8], size: Int) -> [UInt8] {
+        guard size > 2, idx.count == size * size else { return idx }
+        var out = idx
+        var counts = [Int](repeating: 0, count: 16)
+        for y in 1..<(size - 1) {
+            for x in 1..<(size - 1) {
+                for k in 0..<16 { counts[k] = 0 }
+                for dy in -1...1 {
+                    let row = (y + dy) * size
+                    for dx in -1...1 { counts[Int(idx[row + x + dx] & 15)] += 1 }
+                }
+                let orig = Int(idx[y * size + x] & 15)
+                var best = orig, bestCnt = counts[orig]
+                for k in 0..<16 where counts[k] > bestCnt { best = k; bestCnt = counts[k] }
+                if bestCnt >= 6 { out[y * size + x] = UInt8(best) }
+            }
+        }
+        return out
     }
 
     private static func resampleCrisp(_ raw: [UInt32], w: Int, h: Int, to n: Int) -> [UInt32] {

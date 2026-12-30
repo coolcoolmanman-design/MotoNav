@@ -10,11 +10,10 @@ import Foundation
 /// （PX_ROAD = 1），所以"真实路网"只能从这张标签图里把中心线抽出来。
 enum RoadNetVectorizer {
 
-    /// 取多大范围（半径，米）。圆屏视野约 480~800 m，600 m 出头足够，再远也看不见。
-    static let windowM = 620.0
+    /// 0.16.2.257：扩大至 1100m 半径（覆盖 2200m×2200m），确保单指缩放到 1100m 视野仍满屏无断边。
+    static let windowM = 1100.0
 
     /// 骨架化前的降采样步长（原图 2 m/px × 2 = 4 m/px）。
-    /// 4 m 的骨架偏差在 466 px 圆屏上只有 1~2 px，肉眼不可见，但细化速度快 4 倍。
     static let step = 2
 
     struct Output {
@@ -31,30 +30,41 @@ enum RoadNetVectorizer {
 
     // MARK: - 入口
 
-    /// - Parameters:
-    ///   - idx: `RasterPacket.decode` 出来的 1200² 标签图（`MapGeo.PX_ROAD` = 1）
-    ///   - originX/originY: 栅格左上角平面坐标（米）；行号增大对应 Y 减小
     static func build(frameId: Int, idx: [UInt8], w: Int, h: Int,
                       originX: Double, originY: Double, mpp: Double,
                       maxBytes: Int, maxFeat: Int) -> Output? {
-        let r = Int((windowM / mpp).rounded())
+        buildScene(frameId: frameId, idx: idx, w: w, h: h,
+                   originX: originX, originY: originY, mpp: mpp,
+                   includePolys: false, includeMinorRoads: false,
+                   maxBytes: maxBytes, maxFeat: maxFeat)
+    }
+
+    /// 0.16.2.257：全矢量地面构建（Beeline 仅平滑分级路网；罪恶都市/立体城市3D 额外提取水系与公园多边形 + 全量支路 + Chaikin 拐角柔化）。
+    static func buildScene(frameId: Int, idx: [UInt8], w: Int, h: Int,
+                           originX: Double, originY: Double, mpp: Double,
+                           includePolys: Bool, includeMinorRoads: Bool,
+                           maxBytes: Int, maxFeat: Int) -> Output? {
+        let maxR = max(16, min(w, h) / 2 - 4)
+        let r = min(maxR, Int((windowM / mpp).rounded()))
         guard r > 8, w > 2 * r, h > 2 * r else { return nil }
         let bx = w / 2 - r, by = h / 2 - r
         let bw = 2 * r, bh = 2 * r
 
-        // 1. 二值化
+        // 1. 道路二值化（兼容基础底图 1 与扩展主干道 9）
         var mask = [UInt8](repeating: 0, count: bw * bh)
         var roadPixels = 0
         for j in 0..<bh {
             let src = (by + j) * w + bx
             let dst = j * bw
-            for i in 0..<bw where idx[src + i] == MapGeo.PX_ROAD {
-                mask[dst + i] = 1
-                roadPixels += 1
+            for i in 0..<bw {
+                let c = idx[src + i]
+                if c == MapGeo.PX_ROAD || c == 9 {
+                    mask[dst + i] = 1
+                    roadPixels += 1
+                }
             }
         }
-        // 道路像素太少说明这块底图还没准备完整，宁可不发也不画一张假路网。
-        guard roadPixels > bw * bh / 100 else { return nil }
+        guard roadPixels > bw * bh / 200 else { return nil }
 
         // 2. 距离变换（道路宽度 → 主干/次干/支路分级）
         let dist = chamfer(mask, bw, bh)
@@ -71,11 +81,11 @@ enum RoadNetVectorizer {
         let skel = thin(small, sw, sh)
 
         // 5. 骨架追踪成折线
-        let raw = trace(skel, sw, sh, minPts: 4)
+        let raw = trace(skel, sw, sh, minPts: 3)
         guard !raw.isEmpty else { return nil }
 
-        // 6. 转平面米坐标 + 量宽度
-        let px = Double(step) * mpp                       // 降采样后每像素米数
+        // 6. 转平面米坐标 + Chaikin 拐角柔化 + 量宽度
+        let px = Double(step) * mpp
         let x0 = originX + Double(bx) * mpp
         let y0 = originY - Double(by) * mpp
         var lines: [RoadLine] = []
@@ -91,47 +101,192 @@ enum RoadNetVectorizer {
                 lastX = sx; lastY = sy
                 pts.append(x0 + Double(sx) * px)
                 pts.append(y0 - Double(sy) * px)
-                // 原分辨率上的距离变换值 × 2 = 道路宽度（米）；dist 是窗口局部坐标，不能拿原图坐标索引
                 let mx = sx * step, my = sy * step
                 if mx < bw && my < bh {
                     wsum += Double(dist[my * bw + mx]); wn += 1
                 }
             }
-            guard pts.count >= 6 else { continue }
+            guard pts.count >= 4 else { continue }
             let width = wn > 0 ? (wsum / Double(wn)) * 2.0 * mpp : 0
-            lines.append(RoadLine(pts: simplify(pts, tol: 3.5), width: width))
+            let simp = simplify(pts, tol: 3.0)
+            let smooth = simp.count >= 6 ? chaikinSmooth(simp) : simp
+            lines.append(RoadLine(pts: simplify(smooth, tol: 1.4), width: width))
         }
         guard lines.count >= 3 else { return nil }
 
-        // 7. 按分位数分级：真实底图里没有道路等级，用宽度自适应分出三层，
-        //    比写死绝对阈值稳（不同城市、不同缩放宽度差很多）。
+        // 7. 分级（1=主干/高架，2=次干，3=支路）
         let widths = lines.map { $0.width }.sorted()
         let mid = widths[widths.count / 2]
-        let hiCut = mid * 1.25, loCut = mid * 0.82
+        let hiCut = mid * 1.28, loCut = mid * 0.80
         var feats: [MapGeo.Feature] = []
-        feats.reserveCapacity(lines.count)
+        feats.reserveCapacity(lines.count + 64)
         var points = 0
         for l in lines {
-            // 标准密度：丢掉最细的一档（支路），只留主干与次干
             let cls: Int
             if l.width >= hiCut { cls = 1 }
             else if l.width >= loCut { cls = 2 }
+            else if includeMinorRoads { cls = 3 }
             else { continue }
             feats.append(MapGeo.Feature(cls: cls, poly: false, pts: l.pts))
             points += l.pts.count / 2
         }
-        // 极端情况（整张图只有一种宽度）会让分级塌成一档，此时退回全都要。
         if feats.count < 3 {
             feats = lines.map { MapGeo.Feature(cls: $0.width >= mid ? 1 : 2, poly: false, pts: $0.pts) }
             points = feats.reduce(0) { $0 + $1.pts.count / 2 }
         }
 
+        // 8. 水系与公园矢量多边形提取（4× 降采样 8m/px 网格半边轮廓追踪，耗时 <20ms）
+        if includePolys {
+            let waterPolys = extractRegionPolys(idx: idx, w: w, h: h, bx: bx, by: by, bw: bw, bh: bh,
+                                                x0: x0, y0: y0, mpp: mpp, targetCls: MapGeo.CLS_WATER,
+                                                match: { $0 == MapGeo.PX_WATER })
+            let parkPolys = extractRegionPolys(idx: idx, w: w, h: h, bx: bx, by: by, bw: bw, bh: bh,
+                                               x0: x0, y0: y0, mpp: mpp, targetCls: MapGeo.CLS_PARK,
+                                               match: { $0 == MapGeo.PX_PARK || $0 == 6 || $0 == 7 })
+            feats.append(contentsOf: waterPolys)
+            feats.append(contentsOf: parkPolys)
+        }
+
         let cx = originX + Double(w) * mpp / 2
         let cy = originY - Double(h) * mpp / 2
-        let data = MapGeo.encodeChunk(frameId: frameId, cx: cx, cy: cy, half: windowM,
+        let effHalf = Double(r) * mpp
+        let data = MapGeo.encodeChunk(frameId: frameId, cx: cx, cy: cy, half: effHalf,
                                       feats: feats, maxBytes: maxBytes, maxFeat: maxFeat)
         guard data.count > 24 else { return nil }
         return Output(data: data, lines: feats.count, points: points)
+    }
+
+    /// 1 轮 Chaikin 切角平滑：消除 4m 骨架折角锯齿，保留起止端点对齐交叉口
+    private static func chaikinSmooth(_ pts: [Double]) -> [Double] {
+        let n = pts.count / 2
+        guard n >= 3 else { return pts }
+        var out: [Double] = []
+        out.reserveCapacity(n * 4)
+        out.append(pts[0]); out.append(pts[1])
+        for i in 0..<(n - 1) {
+            let ax = pts[2 * i], ay = pts[2 * i + 1]
+            let bx = pts[2 * i + 2], by = pts[2 * i + 3]
+            if i > 0 {
+                out.append(ax * 0.75 + bx * 0.25)
+                out.append(ay * 0.75 + by * 0.25)
+            }
+            if i + 1 < n - 1 {
+                out.append(ax * 0.25 + bx * 0.75)
+                out.append(ay * 0.25 + by * 0.75)
+            }
+        }
+        out.append(pts[2 * (n - 1)]); out.append(pts[2 * (n - 1) + 1])
+        return out
+    }
+
+    /// 从分类栅格中提取水系/绿地外轮廓矢量多边形（8m/px 粗网格 + 半边闭合环追踪 + DP 简化）
+    private static func extractRegionPolys(idx: [UInt8], w: Int, h: Int,
+                                           bx: Int, by: Int, bw: Int, bh: Int,
+                                           x0: Double, y0: Double, mpp: Double,
+                                           targetCls: Int, match: (UInt8) -> Bool) -> [MapGeo.Feature] {
+        let ds = 4
+        let gw = bw / ds, gh = bh / ds
+        guard gw >= 8, gh >= 8 else { return [] }
+        let cellM = Double(ds) * mpp
+        var grid = [UInt8](repeating: 0, count: gw * gh)
+        for gy in 0..<gh {
+            let sy0 = by + gy * ds
+            for gx in 0..<gw {
+                let sx0 = bx + gx * ds
+                var hits = 0
+                for dy in 0..<ds {
+                    let row = (sy0 + dy) * w + sx0
+                    for dx in 0..<ds where match(idx[row + dx]) { hits += 1 }
+                }
+                if hits >= 6 { grid[gy * gw + gx] = 1 }
+            }
+        }
+        var visited = [UInt8](repeating: 0, count: gw * gh)
+        var queue = [Int]()
+        queue.reserveCapacity(1024)
+        var out: [MapGeo.Feature] = []
+        let dirDx = [1, 0, -1, 0], dirDy = [0, 1, 0, -1]
+
+        for start in 0..<(gw * gh) where grid[start] == 1 && visited[start] == 0 {
+            queue.removeAll(keepingCapacity: true)
+            queue.append(start); visited[start] = 1
+            var head = 0
+            while head < queue.count {
+                let p = queue[head]; head += 1
+                let px = p % gw, py = p / gw
+                if px > 0 && grid[p - 1] == 1 && visited[p - 1] == 0 { visited[p - 1] = 1; queue.append(p - 1) }
+                if px + 1 < gw && grid[p + 1] == 1 && visited[p + 1] == 0 { visited[p + 1] = 1; queue.append(p + 1) }
+                if py > 0 && grid[p - gw] == 1 && visited[p - gw] == 0 { visited[p - gw] = 1; queue.append(p - gw) }
+                if py + 1 < gh && grid[p + gw] == 1 && visited[p + gw] == 0 { visited[p + gw] = 1; queue.append(p + gw) }
+            }
+            guard queue.count >= 6 else { continue }
+            // 收集连通域外边界网格有向边，追踪最大外环
+            var compSet = Set<Int>(minimumCapacity: queue.count)
+            for p in queue { compSet.insert(p) }
+            var adj: [Int: [Int]] = [:]
+            let strideV = gw + 1
+            func addEdge(_ u: Int, _ v: Int) { adj[u, default: []].append(v) }
+            for p in queue {
+                let px = p % gw, py = p / gw
+                if py == 0 || !compSet.contains(p - gw) { addEdge(py * strideV + px, py * strideV + px + 1) }
+                if px + 1 == gw || !compSet.contains(p + 1) { addEdge(py * strideV + px + 1, (py + 1) * strideV + px + 1) }
+                if py + 1 == gh || !compSet.contains(p + gw) { addEdge((py + 1) * strideV + px + 1, (py + 1) * strideV + px) }
+                if px == 0 || !compSet.contains(p - 1) { addEdge((py + 1) * strideV + px, py * strideV + px) }
+            }
+            var bestRing: [Int] = []
+            var usedEdges = Set<Int64>()
+            for (u0, nexts) in adj {
+                for v0 in nexts {
+                    let ek0 = (Int64(u0) << 24) | Int64(v0)
+                    if usedEdges.contains(ek0) { continue }
+                    var ring = [u0]
+                    var u = u0, v = v0
+                    var prevDir = 0
+                    for d in 0..<4 {
+                        if (v % strideV) - (u % strideV) == dirDx[d] && (v / strideV) - (u / strideV) == dirDy[d] { prevDir = d; break }
+                    }
+                    var guardSteps = 0
+                    while guardSteps < 2048 {
+                        guardSteps += 1
+                        usedEdges.insert((Int64(u) << 24) | Int64(v))
+                        if v == u0 { break }
+                        ring.append(v)
+                        guard let cands = adj[v], !cands.isEmpty else { break }
+                        var chosen = -1
+                        // 优先右转保持外轮廓最大环
+                        for turn in [1, 0, 3, 2] {
+                            let nd = (prevDir + turn) & 3
+                            let nx = (v % strideV) + dirDx[nd], ny = (v / strideV) + dirDy[nd]
+                            let nv = ny * strideV + nx
+                            if cands.contains(nv) && !usedEdges.contains((Int64(v) << 24) | Int64(nv)) {
+                                chosen = nv; prevDir = nd; break
+                            }
+                        }
+                        if chosen < 0 { break }
+                        u = v; v = chosen
+                    }
+                    if ring.count > bestRing.count { bestRing = ring }
+                }
+            }
+            guard bestRing.count >= 4 else { continue }
+            var pts: [Double] = []
+            pts.reserveCapacity(bestRing.count * 2 + 2)
+            for v in bestRing {
+                pts.append(x0 + Double(v % strideV) * cellM)
+                pts.append(y0 - Double(v / strideV) * cellM)
+            }
+            pts.append(pts[0]); pts.append(pts[1])
+            let simp = simplify(pts, tol: 5.5)
+            if simp.count >= 8 {
+                // 去掉末尾重复闭合点，固件 mapFillPoly/vec3dDrawPoly 自动首尾闭合
+                let trimmed = Array(simp.dropLast(2))
+                if trimmed.count >= 6 {
+                    out.append(MapGeo.Feature(cls: targetCls, poly: true, pts: trimmed))
+                }
+            }
+            if out.count >= 48 { break }
+        }
+        return out
     }
 
     // MARK: - 距离变换（chamfer 3-4，只用来量宽度，不需要精确欧氏距离）

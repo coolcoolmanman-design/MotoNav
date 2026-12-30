@@ -1,7 +1,9 @@
 import SwiftUI
 import UIKit
 import CoreLocation
+import CoreMotion
 import EventKit
+import HealthKit
 import MapKit
 
 // MARK: - 13 款纯黑 AMOLED 表盘工坊状态与双向 BLE 同步（iOS v0.16.2.253 / 固件 musicA.242）
@@ -73,13 +75,14 @@ final class WatchfaceStore: ObservableObject {
         WatchfaceCompOption(id: 3,  name: "UVI 紫外",   short: "UVI",  sampleVal: "4",    sampleSub: "MOD",   color: Color(red: 0.96, green: 0.62, blue: 0.04), frac: 0.42),
         WatchfaceCompOption(id: 4,  name: "指南针/海拔", short: "NE",   sampleVal: "45°",  sampleSub: "42m",   color: Color(red: 1.00, green: 0.34, blue: 0.13), frac: 0.55),
         WatchfaceCompOption(id: 5,  name: "日出日落",   short: "SET",  sampleVal: "17:12",sampleSub: "SUN",   color: Color(red: 0.98, green: 0.57, blue: 0.24), frac: 0.78),
-        WatchfaceCompOption(id: 6,  name: "活力三环",   short: "RIDE", sampleVal: "24.6", sampleSub: "KM",    color: Color(red: 0.98, green: 0.07, blue: 0.31), frac: 0.80),
+        WatchfaceCompOption(id: 6,  name: "活力三环",   short: "ACT",  sampleVal: "320",  sampleSub: "35M",   color: Color(red: 0.98, green: 0.07, blue: 0.31), frac: 0.80),
         WatchfaceCompOption(id: 7,  name: "双轮胎压",   short: "TPMS", sampleVal: "240",  sampleSub: "R265",  color: Color(red: 0.13, green: 0.77, blue: 0.37), frac: 0.86),
-        WatchfaceCompOption(id: 8,  name: "正在播放",   short: "PLAY", sampleVal: "ON",   sampleSub: "LIVE",  color: Color(red: 0.22, green: 0.74, blue: 0.97), frac: 0.64),
+        WatchfaceCompOption(id: 8,  name: "正在播放",   short: "MUS",  sampleVal: "PLAY", sampleSub: "LIVE",  color: Color(red: 0.22, green: 0.74, blue: 0.97), frac: 0.64),
         WatchfaceCompOption(id: 9,  name: "实时心率",   short: "BPM",  sampleVal: "74",   sampleSub: "Z1",    color: Color(red: 1.00, green: 0.23, blue: 0.42), frac: 0.44),
         WatchfaceCompOption(id: 10, name: "圆屏电量",   short: "BAT",  sampleVal: "86",   sampleSub: "%",     color: Color(red: 0.29, green: 0.87, blue: 0.50), frac: 0.86),
         WatchfaceCompOption(id: 11, name: "压弯/倾角",  short: "LEAN", sampleVal: "28°",  sampleSub: "0.6G",  color: Color(red: 0.75, green: 0.52, blue: 0.99), frac: 0.58),
         WatchfaceCompOption(id: 13, name: "今日日程",   short: "CAL",  sampleVal: "14:30",sampleSub: "日程",  color: Color(red: 1.00, green: 0.31, blue: 0.27), frac: 0.52),
+        WatchfaceCompOption(id: 14, name: "日期星期",   short: "周二", sampleVal: "29",   sampleSub: "DATE",  color: Color(red: 1.00, green: 0.27, blue: 0.23), frac: 0.50),
         WatchfaceCompOption(id: 12, name: "隐藏留空",   short: "OFF",  sampleVal: "—",    sampleSub: "空",    color: Color.gray, frac: 0.0)
     ]
 
@@ -309,8 +312,13 @@ final class WatchfaceStore: ObservableObject {
     @Published var syncStatus: String = "连接圆屏后自动双向同步"
     @Published var calendarSummary: String = "今天无日程"
     @Published var calendarAuthorized: Bool = false
+    @Published var activitySourceLabel: String = "骑行记录"
+    @Published var healthRingsReady: Bool = false
 
     private let eventStore = EKEventStore()
+    private let healthStore = HKHealthStore()
+    private let pedometer = CMPedometer()
+    private var healthEntitlementBlocked = false
     private var lastCalPushKey: String = ""
     private var calObserver: NSObjectProtocol?
 
@@ -392,6 +400,8 @@ final class WatchfaceStore: ObservableObject {
         pushActiveFace()
         if value == 13 || (i == 1 && slotIdx == 3 && value == 7) {
             pushCalendar(promptIfNeeded: true, force: true)
+        } else if value == 6 {
+            pushTodayStats(promptHealthIfNeeded: true)
         }
     }
 
@@ -441,40 +451,132 @@ final class WatchfaceStore: ObservableObject {
         }
     }
 
-    /// 推送今日骑行活力三环 + 指南针方位 + 本地日出日落时间（#TODAY）
-    func pushTodayStats() {
+    /// 0.16.2.257：推送今日活力三环（三级自动兜底：Apple HealthKit 真实三环 → CoreMotion 手机计步+骑行 → MotoNav 骑行记录）+ 指南针 + 日出日落（#TODAY）
+    func pushTodayStats(promptHealthIfNeeded: Bool = false) {
         let cal = Calendar.current
         let todayRides = RideRecorder.shared.rides.filter {
             cal.isDateInToday($0.started) && !$0.mode.contains("模拟")
         }
-        let totalM = todayRides.reduce(0.0) { $0 + $1.meters }
-        let totalSec = todayRides.reduce(0.0) { acc, r in
+        let rideM = todayRides.reduce(0.0) { $0 + $1.meters }
+        let rideSec = todayRides.reduce(0.0) { acc, r in
             if let mv = r.movingSec, mv > 0 { return acc + mv }
             if let end = r.ended { return acc + max(0, end.timeIntervalSince(r.started)) }
             return acc
         }
-        let totalKcal = todayRides.reduce(0.0) { acc, r in
+        let rideKcal = todayRides.reduce(0.0) { acc, r in
             if let k = r.kcal, k > 0 { return acc + k }
             return acc + (r.meters / 1000.0) * 28.0
         }
-        let km10 = Int((totalM / 100.0).rounded())
-        let mins = Int((totalSec / 60.0).rounded())
-        let kcal = Int(totalKcal.rounded())
+        let rideKm10 = Int((rideM / 100.0).rounded())
+        let rideMin = Int((rideSec / 60.0).rounded())
+        let rideKc = Int(rideKcal.rounded())
         let trips = todayRides.count
 
         let loc = NaviBridge.shared.lastLocation ?? LocationService.shared.location
-        let hdg: Int
-        if let loc, loc.course >= 0 {
-            hdg = Int(loc.course.rounded()) % 360
-        } else {
-            hdg = 45
-        }
-        var sr = 6 * 60 + 48
-        var ss = 17 * 60 + 12
+        let hdg = (loc != nil && loc!.course >= 0) ? (Int(loc!.course.rounded()) % 360) : 45
+        var sr = 6 * 60 + 48, ss = 17 * 60 + 12
         if let c = loc?.coordinate, let t = SunTimes.sunTimes(c.latitude, c.longitude, Date()) {
             sr = t.0; ss = t.1
         }
-        BleLink.shared.send("#TODAY,\(km10),\(mins),\(kcal),\(trips),\(hdg),\(sr),\(ss)")
+
+        func sendPayload(km10: Int, mins: Int, kcal: Int, r0: Int, r1: Int, r2: Int, mode: Int, label: String) {
+            DispatchQueue.main.async {
+                self.activitySourceLabel = label
+                self.healthRingsReady = (mode == 1)
+                BleLink.shared.send("#TODAY,\(km10),\(mins),\(kcal),\(trips),\(hdg),\(sr),\(ss),\(r0),\(r1),\(r2),\(mode)")
+            }
+        }
+
+        func fallbackPedometerOrRide() {
+            let now = Date()
+            let startOfDay = cal.startOfDay(for: now)
+            guard CMPedometer.isStepCountingAvailable() else {
+                let r0 = min(1000, Int((Double(rideKm10) / 300.0 * 1000.0).rounded()))
+                let r1 = min(1000, Int((Double(rideMin) / 60.0 * 1000.0).rounded()))
+                let r2 = min(1000, Int((Double(rideKc) / 500.0 * 1000.0).rounded()))
+                sendPayload(km10: rideKm10, mins: rideMin, kcal: rideKc, r0: r0, r1: r1, r2: r2, mode: 0, label: "骑行记录")
+                return
+            }
+            pedometer.queryPedometerData(from: startOfDay, to: now) { data, err in
+                if let d = data, err == nil {
+                    let steps = d.numberOfSteps.doubleValue
+                    let walkM = d.distance?.doubleValue ?? (steps * 0.72)
+                    let totalKm10 = Int(((rideM + walkM) / 100.0).rounded())
+                    let totalKcal = Int((rideKcal + steps * 0.04).rounded())
+                    let totalMin = Int((Double(rideMin) + steps / 110.0).rounded())
+                    let r0 = min(1000, max(0, Int((Double(totalKcal) / 400.0 * 1000.0).rounded())))
+                    let r1 = min(1000, max(0, Int((Double(totalMin) / 30.0 * 1000.0).rounded())))
+                    let r2 = min(1000, max(0, Int((max(steps / 8000.0, (rideM + walkM) / 10000.0) * 1000.0).rounded())))
+                    let stepLabel = steps >= 1000 ? String(format: "计步 %.1fK", steps / 1000.0) : "计步 \(Int(steps))步"
+                    sendPayload(km10: totalKm10, mins: totalMin, kcal: totalKcal, r0: r0, r1: r1, r2: r2, mode: 2, label: stepLabel)
+                } else {
+                    let r0 = min(1000, Int((Double(rideKm10) / 300.0 * 1000.0).rounded()))
+                    let r1 = min(1000, Int((Double(rideMin) / 60.0 * 1000.0).rounded()))
+                    let r2 = min(1000, Int((Double(rideKc) / 500.0 * 1000.0).rounded()))
+                    sendPayload(km10: rideKm10, mins: rideMin, kcal: rideKc, r0: r0, r1: r1, r2: r2, mode: 0, label: "骑行记录")
+                }
+            }
+        }
+
+        func queryHealthSummary() {
+            var comps = cal.dateComponents([.era, .year, .month, .day], from: Date())
+            comps.calendar = cal
+            let pred = HKQuery.predicateForActivitySummary(with: comps)
+            let q = HKActivitySummaryQuery(predicate: pred) { [weak self] _, summaries, error in
+                if let error {
+                    let ns = error as NSError
+                    if ns.code == HKError.errorAuthorizationDenied.rawValue || ns.domain == HKErrorDomain {
+                        self?.healthEntitlementBlocked = (ns.code == 4 || ns.localizedDescription.lowercased().contains("entitlement"))
+                    }
+                    fallbackPedometerOrRide()
+                    return
+                }
+                guard let s = summaries?.first else {
+                    fallbackPedometerOrRide()
+                    return
+                }
+                let kcalUnit = HKUnit.kilocalorie()
+                let minUnit = HKUnit.minute()
+                let cntUnit = HKUnit.count()
+                let moveVal = s.activeEnergyBurned.doubleValue(for: kcalUnit)
+                let moveGoal = max(100.0, s.activeEnergyBurnedGoal.doubleValue(for: kcalUnit))
+                let exVal = s.appleExerciseTime.doubleValue(for: minUnit)
+                let exGoal = max(10.0, s.appleExerciseTimeGoal.doubleValue(for: minUnit))
+                let stVal = s.appleStandHours.doubleValue(for: cntUnit)
+                let stGoal = max(6.0, s.appleStandHoursGoal.doubleValue(for: cntUnit))
+                let r0 = min(1000, max(0, Int((moveVal / moveGoal * 1000.0).rounded())))
+                let r1 = min(1000, max(0, Int((exVal / exGoal * 1000.0).rounded())))
+                let r2 = min(1000, max(0, Int((stVal / stGoal * 1000.0).rounded())))
+                // 仅当 HealthKit 确实有今日数据（任一环 > 0）才采用，否则走 CoreMotion 计步保活
+                if moveVal > 0 || exVal > 0 || stVal > 0 {
+                    sendPayload(km10: rideKm10, mins: Int(exVal.rounded()), kcal: Int(moveVal.rounded()),
+                                r0: r0, r1: r1, r2: r2, mode: 1, label: "Apple 健康 \(Int(moveVal))kcal")
+                } else {
+                    fallbackPedometerOrRide()
+                }
+            }
+            healthStore.execute(q)
+        }
+
+        if HKHealthStore.isHealthDataAvailable() && !healthEntitlementBlocked {
+            let summaryType = HKObjectType.activitySummaryType()
+            if promptHealthIfNeeded {
+                healthStore.requestAuthorization(toShare: nil, read: [summaryType]) { [weak self] ok, err in
+                    if ok && err == nil {
+                        queryHealthSummary()
+                    } else {
+                        if let err, err.localizedDescription.lowercased().contains("entitlement") {
+                            self?.healthEntitlementBlocked = true
+                        }
+                        fallbackPedometerOrRide()
+                    }
+                }
+            } else {
+                queryHealthSummary()
+            }
+        } else {
+            fallbackPedometerOrRide()
+        }
         pushCalendar(promptIfNeeded: false, force: false)
     }
 
@@ -922,6 +1024,13 @@ struct WatchfaceDialPreview: View {
         let rect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
         ctx.fill(Path(ellipseIn: rect), with: .color(Color(white: 0.08).opacity(glass ? 0.75 : 0.95)))
         ctx.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(0.14)), lineWidth: max(1, r * 0.1))
+        if compId == 14 {
+            if !thumb {
+                drawText(&ctx, "周二", at: CGPoint(x: cx, y: cy - r * 0.34), size: r * 0.32, weight: .bold, color: mono ?? Color(red: 1.0, green: 0.27, blue: 0.23))
+                drawText(&ctx, "29", at: CGPoint(x: cx, y: cy + r * 0.20), size: r * 0.56, weight: .heavy, color: .white)
+            }
+            return
+        }
         var arc = Path()
         arc.addArc(center: CGPoint(x: cx, y: cy), radius: r - max(1, r * 0.08),
                    startAngle: .degrees(135), endAngle: .degrees(135 + 270 * opt.frac), clockwise: false)
@@ -959,7 +1068,19 @@ struct WatchfaceDialPreview: View {
         ctx.fill(Path(roundedRect: rect, cornerRadius: h * 0.5), with: .color(Color(white: 0.08).opacity(0.84)))
         ctx.stroke(Path(roundedRect: rect, cornerRadius: h * 0.5), with: .color(.white.opacity(0.15)), lineWidth: 1.5 * s)
         if !thumb {
-            drawText(&ctx, "\(opt.short) \(opt.sampleVal)", at: CGPoint(x: cx, y: cy), size: 13 * s, weight: .bold, color: color)
+            if compId == 8 {
+                let hs: [CGFloat] = [8, 14, 10, 16]
+                for (i, bh) in hs.enumerated() {
+                    let br = CGRect(x: cx - 38 * s + CGFloat(i) * 6 * s, y: cy + (8 - bh) * s, width: 3.5 * s, height: bh * s)
+                    ctx.fill(Path(roundedRect: br, cornerRadius: 1.5 * s), with: .color(color))
+                }
+                drawText(&ctx, "PLAY", at: CGPoint(x: cx + 16 * s, y: cy), size: 13 * s, weight: .bold, color: .white)
+            } else if compId == 14 {
+                drawText(&ctx, "周二", at: CGPoint(x: cx - 18 * s, y: cy), size: 13 * s, weight: .bold, color: Color(red: 1.0, green: 0.27, blue: 0.23))
+                drawText(&ctx, "29", at: CGPoint(x: cx + 18 * s, y: cy), size: 15 * s, weight: .heavy, color: .white)
+            } else {
+                drawText(&ctx, "\(opt.short) \(opt.sampleVal)", at: CGPoint(x: cx, y: cy), size: 13 * s, weight: .bold, color: color)
+            }
         }
     }
 
@@ -1285,6 +1406,12 @@ struct WatchfaceStudioView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(AppTheme.text)
                     Spacer()
+                    Button("三环: \(store.activitySourceLabel)") {
+                        store.pushTodayStats(promptHealthIfNeeded: true)
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(Color(red: 0.98, green: 0.24, blue: 0.36))
+                    .buttonStyle(.plain)
                     Button(store.calendarAuthorized ? "日程: \(store.calendarSummary)" : "授权同步日历") {
                         store.pushCalendar(promptIfNeeded: true, force: true)
                     }

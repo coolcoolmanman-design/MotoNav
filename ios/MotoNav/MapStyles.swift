@@ -15,9 +15,8 @@ enum MapStyles {
         return (raw.map { c in lookup[Int((c >> 19) & 31) << 11 | Int((c >> 10) & 63) << 5 | Int((c >> 3) & 31)]! }, palette)
     }
 
-    /// 0.16.2.256：国内样式 0「原版」原生尺寸多档自适应编码（不再 expand 回 1200² 导致行数翻 2~3× 暴涨）：
-    /// 保持 2400m×2400m 覆盖不变，按原生网格 1200@2m → 800@3m → 600@4m → 480@5m 逐级压至 ≤160KB，
-    /// 兼顾市中心文字清晰度与 BLE 3~5 秒秒传，彻底根绝「高德原版底图过大」与空白问题。
+    /// 0.16.2.257：国内样式 0「原版」无字高清多档自适应编码：
+    /// 关闭高德糊字后 RLE 体积大幅下降，放宽上限至 195KB 优先锁定 1200²@2m/px 或 800²@3m/px 清晰无糊底图。
     static func encodeOriginalAdaptive(raw: [UInt32], frameId: Int, x0: Int, y0: Int, n: Int)
         -> (packet: Data, indices: [UInt8], palette: [Int], size: Int, previewRaw: [UInt32])
     {
@@ -25,15 +24,14 @@ enum MapStyles {
         let qFull = original(raw)
         let dFull = modeFilter16(qFull.indices, size: n, radius: 1)
         let pFull = MapGeo.encodeRaster(frameId: frameId, x0: x0, y0: y0, w: n, h: n, mmPerPx: 2000, idx: dFull, pal: qFull.palette)
-        if pFull.count <= 155_000, RasterPacket.valid(pFull) {
+        if pFull.count <= 195_000, RasterPacket.valid(pFull) {
             return (pFull, dFull, qFull.palette, n, raw)
         }
 
         let tiers: [(grid: Int, radius: Int, maxBytes: Int)] = [
-            (800, 1, 155_000),   // 3.0 m/px：高清带路名，体积比 1200² 降 55%+
-            (600, 1, 160_000),   // 4.0 m/px
-            (600, 2, 175_000),   // 4.0 m/px + 5×5 众数
-            (480, 2, 220_000),   // 5.0 m/px 极限兜底（实测 <90KB，100% 不超限）
+            (800, 1, 195_000),   // 3.0 m/px：高清无字底图，体积比 1200² 降 55%+
+            (600, 1, 200_000),   // 4.0 m/px
+            (480, 1, 220_000),   // 5.0 m/px 极限兜底
         ]
         var cachedGrid = 0
         var cachedDs: [UInt32] = []

@@ -34,6 +34,7 @@ enum OverseasMvtBuildings {
     private static var memOrder: [String] = []
     private static var memOverpass: [String: Data] = [:]
     private static var memB3d: [String: (output: Bld3DEncoder.Output, source: String)] = [:]
+    private static var memVecGround: [String: (data: Data, features: Int, source: String)] = [:]
 
     private static var diskDir: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -60,6 +61,7 @@ enum OverseasMvtBuildings {
         memOrder.removeAll()
         memOverpass.removeAll()
         memB3d.removeAll()
+        memVecGround.removeAll()
         ofmCooldownUntil = .distantPast
         vtCooldownUntil = .distantPast
         lock.unlock()
@@ -184,6 +186,379 @@ enum OverseasMvtBuildings {
         }
 
         return FetchResult(output: nil, source: "", error: errors.joined(separator: " / "))
+    }
+
+    // MARK: - 0.16.2.257：海外全矢量地面提取（复用同一批 OpenFreeMap / VersaTiles z14 MVT 瓦片，零额外请求！）
+
+    struct VectorGroundResult {
+        let data: Data?
+        let features: Int
+        let source: String
+        let error: String
+    }
+
+    /// 直接从 OpenFreeMap / VersaTiles z14 MVT 瓦片解析道路（transportation/streets）、水系（water）与公园绿地（park/landcover/landuse），
+    /// 打包为标准固件矢量块（bulk type 1），15–45 KB 极速秒传且缩放无损。
+    static func fetchVectorGround(frame f: MapGeo.Frame, cx: Double, cy: Double, half: Double = 1150.0,
+                                  includePolys: Bool, includeMinorRoads: Bool,
+                                  maxBytes: Int = 56_000, maxFeat: Int = 1_800,
+                                  shouldCancel: @escaping () -> Bool) -> VectorGroundResult {
+        let modeTag = "\(includePolys ? 1 : 0)\(includeMinorRoads ? 1 : 0)"
+        let memKey = "\(f.id)_\(modeTag)_\(Int((cx / 250.0).rounded()))_\(Int((cy / 250.0).rounded()))"
+        let hit: (data: Data, features: Int, source: String)? = {
+            lock.lock(); defer { lock.unlock() }
+            return memVecGround[memKey]
+        }()
+        if let hit {
+            return VectorGroundResult(data: hit.data, features: hit.features, source: hit.source, error: "")
+        }
+
+        let latMin = f.lat(cy - half), latMax = f.lat(cy + half)
+        let lngMin = f.lng(cx - half), lngMax = f.lng(cx + half)
+        let z = tileZoom
+        let tx0 = tileX(lng: lngMin, z: z), tx1 = tileX(lng: lngMax, z: z)
+        let ty0 = tileY(lat: latMax, z: z), ty1 = tileY(lat: latMin, z: z)
+        guard tx0 <= tx1, ty0 <= ty1, (tx1 - tx0 + 1) * (ty1 - ty0 + 1) <= 9 else {
+            return VectorGroundResult(data: nil, features: 0, source: "", error: "瓦片范围异常")
+        }
+        let coords = makeCoords(tx0: tx0, tx1: tx1, ty0: ty0, ty1: ty1)
+
+        func runSource(template: String, prefix: String, name: String) -> VectorGroundResult {
+            var tileDatas = [Data?](repeating: nil, count: coords.count)
+            var lastErr = ""
+            let dLock = NSLock()
+            let grp = DispatchGroup()
+            for (i, c) in coords.enumerated() {
+                grp.enter()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { grp.leave() }
+                    if shouldCancel() { return }
+                    let r = fetchTile(template: template, cachePrefix: prefix, z: z, x: c.x, y: c.y, shouldCancel: shouldCancel)
+                    dLock.lock()
+                    tileDatas[i] = r.data
+                    if r.data == nil && !r.error.isEmpty { lastErr = r.error }
+                    dLock.unlock()
+                }
+            }
+            grp.wait()
+            if shouldCancel() { return VectorGroundResult(data: nil, features: 0, source: name, error: "已取消") }
+            var feats: [MapGeo.Feature] = []
+            feats.reserveCapacity(1200)
+            var got = 0
+            for (i, dOpt) in tileDatas.enumerated() {
+                guard let d = dOpt else { continue }
+                got += 1
+                parseGroundLayers(data: d, z: z, tx: coords[i].x, ty: coords[i].y,
+                                  frame: f, cx: cx, cy: cy, half: half,
+                                  includePolys: includePolys, includeMinorRoads: includeMinorRoads,
+                                  into: &feats)
+            }
+            if got == 0 {
+                return VectorGroundResult(data: nil, features: 0, source: name, error: lastErr.isEmpty ? "瓦片下载失败" : lastErr)
+            }
+            let roadCount = feats.reduce(0) { $0 + ($1.poly ? 0 : 1) }
+            guard roadCount >= 2 else {
+                return VectorGroundResult(data: nil, features: 0, source: name, error: "矢量路网为空")
+            }
+            let packed = MapGeo.encodeChunk(frameId: f.id, cx: cx, cy: cy, half: half,
+                                            feats: feats, maxBytes: maxBytes, maxFeat: maxFeat)
+            guard packed.count > 24 else {
+                return VectorGroundResult(data: nil, features: 0, source: name, error: "矢量打包为空")
+            }
+            return VectorGroundResult(data: packed, features: feats.count, source: name, error: "")
+        }
+
+        let skipOfm: Bool = { lock.lock(); defer { lock.unlock() }; return Date() < ofmCooldownUntil }()
+        let skipVt: Bool  = { lock.lock(); defer { lock.unlock() }; return Date() < vtCooldownUntil }()
+        guard !skipOfm || !skipVt else {
+            return VectorGroundResult(data: nil, features: 0, source: "", error: "MVT冷却中")
+        }
+
+        let raceLock = NSLock()
+        let sem = DispatchSemaphore(value: 0)
+        var winner: VectorGroundResult?
+        var errs: [String] = []
+        let pending = (!skipOfm ? 1 : 0) + (!skipVt ? 1 : 0)
+        var done = 0
+
+        func finish(_ r: VectorGroundResult, tag: String) {
+            raceLock.lock()
+            if winner == nil, r.data != nil {
+                winner = r
+                raceLock.unlock()
+                sem.signal()
+                return
+            }
+            if !r.error.isEmpty { errs.append("\(tag):\(r.error)") }
+            done += 1
+            let allDone = done >= pending
+            raceLock.unlock()
+            if allDone { sem.signal() }
+        }
+
+        if !skipOfm {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let tmpl = resolveTemplate(shouldCancel: shouldCancel)
+                guard let t = tmpl.template else {
+                    finish(VectorGroundResult(data: nil, features: 0, source: "OpenFreeMap", error: tmpl.error), tag: "OFM")
+                    return
+                }
+                finish(runSource(template: t, prefix: "ofm", name: "OpenFreeMap"), tag: "OFM")
+            }
+        }
+        if !skipVt {
+            DispatchQueue.global(qos: .userInitiated).async {
+                finish(runSource(template: versatilesTemplate, prefix: "vt", name: "VersaTiles"), tag: "VT")
+            }
+        }
+        _ = sem.wait(timeout: .now() + 5.5)
+        raceLock.lock()
+        let w = winner
+        let errJoin = errs.joined(separator: " / ")
+        raceLock.unlock()
+
+        if let w, let d = w.data {
+            lock.lock()
+            if memVecGround.count > 24 { memVecGround.removeAll() }
+            memVecGround[memKey] = (d, w.features, w.source)
+            lock.unlock()
+            return w
+        }
+        return VectorGroundResult(data: nil, features: 0, source: "", error: errJoin.isEmpty ? "超时" : errJoin)
+    }
+
+    private static func parseGroundLayers(data: Data, z: Int, tx: Int, ty: Int,
+                                          frame f: MapGeo.Frame, cx: Double, cy: Double, half: Double,
+                                          includePolys: Bool, includeMinorRoads: Bool,
+                                          into out: inout [MapGeo.Feature]) {
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+            let totalLen = rawBuf.count
+            var i = 0
+            while i < totalLen {
+                guard let (key, nextI) = readVarint(base, i, totalLen) else { break }
+                i = nextI
+                let tag = key >> 3, wt = key & 7
+                if tag == 3 && wt == 2 {
+                    guard let (len, s) = readVarint(base, i, totalLen) else { break }
+                    let e = s + Int(len)
+                    guard e <= totalLen else { break }
+                    parseGroundLayer(base, s, e, z: z, tx: tx, ty: ty, frame: f, cx: cx, cy: cy, half: half,
+                                     includePolys: includePolys, includeMinorRoads: includeMinorRoads, into: &out)
+                    i = e
+                } else {
+                    guard let skipped = skipField(base, i, totalLen, wt: wt) else { break }
+                    i = skipped
+                }
+            }
+        }
+    }
+
+    private static func parseGroundLayer(_ buf: UnsafePointer<UInt8>, _ start: Int, _ end: Int,
+                                         z: Int, tx: Int, ty: Int,
+                                         frame f: MapGeo.Frame, cx: Double, cy: Double, half: Double,
+                                         includePolys: Bool, includeMinorRoads: Bool,
+                                         into out: inout [MapGeo.Feature]) {
+        var name = ""
+        var extent = 4096.0
+        var keys: [String] = []
+        var vals: [MvtVal] = []
+        var featureRanges: [(Int, Int)] = []
+
+        var i = start
+        while i < end {
+            guard let (key, nextI) = readVarint(buf, i, end) else { return }
+            i = nextI
+            let tag = key >> 3, wt = key & 7
+            switch (tag, wt) {
+            case (1, 2):
+                guard let (ln, s) = readVarint(buf, i, end), s + Int(ln) <= end else { return }
+                name = String(decoding: UnsafeBufferPointer(start: buf + s, count: Int(ln)), as: UTF8.self)
+                i = s + Int(ln)
+            case (5, 0):
+                guard let (v, ni) = readVarint(buf, i, end) else { return }
+                if v > 0 { extent = Double(v) }
+                i = ni
+            case (3, 2):
+                guard let (ln, s) = readVarint(buf, i, end), s + Int(ln) <= end else { return }
+                keys.append(String(decoding: UnsafeBufferPointer(start: buf + s, count: Int(ln)), as: UTF8.self))
+                i = s + Int(ln)
+            case (4, 2):
+                guard let (ln, s) = readVarint(buf, i, end), s + Int(ln) <= end else { return }
+                vals.append(parseValue(buf, s, s + Int(ln)))
+                i = s + Int(ln)
+            case (2, 2):
+                guard let (ln, s) = readVarint(buf, i, end), s + Int(ln) <= end else { return }
+                featureRanges.append((s, s + Int(ln)))
+                i = s + Int(ln)
+            default:
+                guard let skipped = skipField(buf, i, end, wt: wt) else { return }
+                i = skipped
+            }
+        }
+        guard !featureRanges.isEmpty else { return }
+
+        let isRoadLayer = (name == "transportation" || name == "streets")
+        let isWaterLayer = includePolys && (name == "water" || name == "water_polygons" || name == "ocean")
+        let isParkLayer = includePolys && (name == "park" || name == "landcover" || name == "landuse" || name == "land")
+        guard isRoadLayer || isWaterLayer || isParkLayer else { return }
+
+        let kClass = keys.firstIndex(of: "class") ?? keys.firstIndex(of: "kind")
+        let kSub = keys.firstIndex(of: "subclass")
+
+        let nTiles = Double(1 << z)
+        let lngLeft = Double(tx) / nTiles * 360.0 - 180.0
+        let lngRight = Double(tx + 1) / nTiles * 360.0 - 180.0
+        let latTop = tileYToLat(Double(ty), n: nTiles)
+        let latBot = tileYToLat(Double(ty + 1), n: nTiles)
+        let xLeftM = f.x(lngLeft), xRightM = f.x(lngRight)
+        let yTopM = f.y(latTop), yBotM = f.y(latBot)
+        let sxM = (xRightM - xLeftM) / extent
+        let syM = (yBotM - yTopM) / extent
+        let bound = half + 180.0
+
+        var ringTile: [(Int, Int)] = []
+        ringTile.reserveCapacity(64)
+
+        for (fs, fe) in featureRanges {
+            var fi = fs
+            var gtype: UInt64 = 0
+            var tagsRange: (Int, Int)?
+            var geomRange: (Int, Int)?
+            while fi < fe {
+                guard let (key, ni) = readVarint(buf, fi, fe) else { break }
+                fi = ni
+                let tag = key >> 3, wt = key & 7
+                if tag == 3 && wt == 0 {
+                    guard let (v, n2) = readVarint(buf, fi, fe) else { break }
+                    gtype = v; fi = n2
+                } else if tag == 2 && wt == 2 {
+                    guard let (ln, s) = readVarint(buf, fi, fe), s + Int(ln) <= fe else { break }
+                    tagsRange = (s, s + Int(ln)); fi = s + Int(ln)
+                } else if tag == 4 && wt == 2 {
+                    guard let (ln, s) = readVarint(buf, fi, fe), s + Int(ln) <= fe else { break }
+                    geomRange = (s, s + Int(ln)); fi = s + Int(ln)
+                } else {
+                    guard let sk = skipField(buf, fi, fe, wt: wt) else { break }
+                    fi = sk
+                }
+            }
+            guard let gRange = geomRange else { continue }
+            if isRoadLayer && gtype != 2 { continue }
+            if (isWaterLayer || isParkLayer) && gtype != 3 { continue }
+
+            var clsStr = ""
+            var subStr = ""
+            if let tRange = tagsRange {
+                var tp = tRange.0
+                while tp < tRange.1 {
+                    guard let (kIdxU, p1) = readVarint(buf, tp, tRange.1),
+                          let (vIdxU, p2) = readVarint(buf, p1, tRange.1) else { break }
+                    tp = p2
+                    let kIdx = Int(kIdxU), vIdx = Int(vIdxU)
+                    guard vIdx < vals.count else { continue }
+                    if kIdx == kClass, case .string(let s) = vals[vIdx] { clsStr = s }
+                    else if kIdx == kSub, case .string(let s) = vals[vIdx] { subStr = s }
+                }
+            }
+
+            let featCls: Int
+            let isPoly: Bool
+            if isRoadLayer {
+                isPoly = false
+                switch clsStr {
+                case "motorway", "trunk", "motorway_link", "trunk_link":
+                    featCls = 1
+                case "primary", "primary_link":
+                    featCls = 2
+                case "secondary", "tertiary", "secondary_link", "tertiary_link":
+                    featCls = 3
+                case "minor", "residential", "unclassified", "living_street", "street", "street_limited":
+                    guard includeMinorRoads else { continue }
+                    featCls = 4
+                default:
+                    continue
+                }
+            } else if isWaterLayer {
+                isPoly = true
+                featCls = MapGeo.CLS_WATER
+            } else {
+                isPoly = true
+                if name == "park" {
+                    featCls = MapGeo.CLS_PARK
+                } else {
+                    let k = clsStr.isEmpty ? subStr : clsStr
+                    switch k {
+                    case "park", "wood", "forest", "grass", "meadow", "garden", "recreation_ground", "cemetery", "pitch", "golf_course", "scrub":
+                        featCls = MapGeo.CLS_PARK
+                    default:
+                        continue
+                    }
+                }
+            }
+
+            var gp = gRange.0
+            var curX = 0, curY = 0
+            ringTile.removeAll(keepingCapacity: true)
+
+            func flushGeom() {
+                defer { ringTile.removeAll(keepingCapacity: true) }
+                let m = ringTile.count
+                guard m >= (isPoly ? 3 : 2) else { return }
+                if isPoly {
+                    var tileArea2: Int64 = 0
+                    for k in 0..<m {
+                        let kn = (k + 1 == m) ? 0 : k + 1
+                        tileArea2 += Int64(ringTile[k].0) * Int64(ringTile[kn].1) - Int64(ringTile[kn].0) * Int64(ringTile[k].1)
+                    }
+                    guard tileArea2 > 0 else { return }
+                }
+                var pts: [Double] = []
+                pts.reserveCapacity(m * 2)
+                var minX = Double.greatestFiniteMagnitude, maxX = -Double.greatestFiniteMagnitude
+                var minY = Double.greatestFiniteMagnitude, maxY = -Double.greatestFiniteMagnitude
+                for pt in ringTile {
+                    let wx = xLeftM + Double(pt.0) * sxM
+                    let wy = yTopM + Double(pt.1) * syM
+                    if wx < minX { minX = wx }; if wx > maxX { maxX = wx }
+                    if wy < minY { minY = wy }; if wy > maxY { maxY = wy }
+                    pts.append(wx); pts.append(wy)
+                }
+                if maxX < cx - bound || minX > cx + bound || maxY < cy - bound || minY > cy + bound { return }
+                if isPoly && (maxX - minX) < 12.0 && (maxY - minY) < 12.0 { return }
+                out.append(MapGeo.Feature(cls: featCls, poly: isPoly, pts: pts))
+            }
+
+            while gp < gRange.1 {
+                guard let (cmdInt, p1) = readVarint(buf, gp, gRange.1) else { break }
+                gp = p1
+                let cmd = cmdInt & 7
+                let cnt = Int(cmdInt >> 3)
+                if cmd == 1 {
+                    if !ringTile.isEmpty { flushGeom() }
+                    for _ in 0..<cnt {
+                        guard let (dxU, p2) = readVarint(buf, gp, gRange.1),
+                              let (dyU, p3) = readVarint(buf, p2, gRange.1) else { gp = gRange.1; break }
+                        gp = p3
+                        curX += zigzagDecode(dxU); curY += zigzagDecode(dyU)
+                        ringTile.append((curX, curY))
+                    }
+                } else if cmd == 2 {
+                    for _ in 0..<cnt {
+                        guard let (dxU, p2) = readVarint(buf, gp, gRange.1),
+                              let (dyU, p3) = readVarint(buf, p2, gRange.1) else { gp = gRange.1; break }
+                        gp = p3
+                        curX += zigzagDecode(dxU); curY += zigzagDecode(dyU)
+                        ringTile.append((curX, curY))
+                    }
+                } else if cmd == 7 {
+                    flushGeom()
+                } else {
+                    break
+                }
+            }
+            if !ringTile.isEmpty { flushGeom() }
+        }
     }
 
     // MARK: - Tier 1：OpenFreeMap z14 MVT
@@ -581,6 +956,7 @@ enum OverseasMvtBuildings {
 
     private enum MvtVal {
         case none
+        case string(String)
         case number(Double)
         case bool(Bool)
     }
@@ -1045,6 +1421,9 @@ enum OverseasMvtBuildings {
             i = ni
             let tag = key >> 3, wt = key & 7
             switch (tag, wt) {
+            case (1, 2):
+                guard let (ln, s) = readVarint(buf, i, end), s + Int(ln) <= end else { return .none }
+                return .string(String(decoding: UnsafeBufferPointer(start: buf + s, count: Int(ln)), as: UTF8.self))
             case (2, 5):
                 guard i + 4 <= end else { return .none }
                 let bits = UInt32(buf[i]) | (UInt32(buf[i + 1]) << 8) | (UInt32(buf[i + 2]) << 16) | (UInt32(buf[i + 3]) << 24)

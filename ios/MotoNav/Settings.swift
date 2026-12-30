@@ -7,10 +7,9 @@ final class Settings: ObservableObject {
     static let shared = Settings()
     private let ud = UserDefaults.standard
 
-    /// 0.16.2.256：精简合并至 7 款高辨识度核心样式（协议编号保持 100% 兼容）
+    /// 0.16.2.257：7 款高辨识度核心样式国内海外全面统一开放（海外样式 18 晨昏双景走自研矢量 3D 棱柱 + 全矢量地面）
     static let themeOrder = [20, 19, 18, 1, 10, 11, 0]
-    /// 海外导航支持除 18（高德 M04 专属）外的全部 6 款核心样式。
-    static let overseasThemeOrder = [20, 19, 1, 10, 11, 0]
+    static let overseasThemeOrder = [20, 19, 18, 1, 10, 11, 0]
     /// 这些样式下固件不叠路口放大图，App 直接跳过编码/传输，省 BLE 带宽。
     static let crossHiddenThemes: Set<Int> = [20]
     /// 旧版下线样式平滑迁移到对应合并样式：5/12/13→20 Beeline，15/16→19 立体城市3D，14/17/其余→1 罪恶都市。
@@ -42,7 +41,7 @@ final class Settings: ObservableObject {
     /// iOS v0.6 风格的一句话说明（和安卓版一样）
     static func themeDesc(_ t: Int) -> String {
         switch t {
-        case 20: return "纯黑 OLED 极简黑白线稿导航：径向渐隐银灰路网 + 11px 纯白高亮主路线 + 极细外圈进度弧 + 巨幅无边框转向；支持「纯净极简 / 路名读秒轻增强」两档切换（圆屏双击中央可瞬切），国内海外双端通用；需 musicA.242+ 固件"
+        case 20: return "纯黑 OLED 全矢量极简黑白线稿导航：径向渐隐抗锯齿银灰路网 + 11px 纯白高亮主路线 + 单指无损缩放 + 两档极简/轻增强切换；需 musicA.247+ 固件"
         case 11: return "绿色雷达、路线与目标；不下载底图"
         case 12: return "无底图大字排版：超大转向与距离，晴空蓝日间 / 深蓝琥珀夜间；路口图与车道自动隐藏，不下载底图"
         case 13: return "倾斜矢量简图 + GTA HUD：粉虚线路线、白三角、粉目的地青准星；不下载栅格底图"
@@ -50,8 +49,8 @@ final class Settings: ObservableObject {
         case 15: return "Tilt3D 栅格透视鸟瞰 + 楼块拉伸；浅灰白地 / 导航蓝路线；路口放大图已恢复（musicA.136+ 固定均衡密楼）"
         case 16: return "Tilt3D 透视鸟瞰 + 青蓝通透地图：国内前台真 3D 语义楼宇，海外统一走 OpenFreeMap/Overpass/Google 三级矢量 3D 棱柱（锁屏亦出楼），日夜自动随光而变；需配套 musicA.230+ 固件"
         case 17: return "GTA6 VICE 配色 + 昼夜通透布局：粉红导航线、霓虹/夕阳三面光影 3D 建筑（海外同走三级矢量 3D 棱柱）；需配套 musicA.230+ 固件"
-        case 18: return "m04 语义帧：高德斜俯视真 3D 建筑，楼顶/侧墙明暗分层，昼夜两套查色；需配套 musicA.185+ 固件"
-        case 19: return "矢量多边形 3D 棱柱城市 + 连续定向光影 + 天际渐变（昼蓝紫楼/夜皇家蓝粉线，海外支持 OpenFreeMap/Overpass/Google 三级矢量楼高），无撕裂跟手旋转 + 瓦片边界无缝拼接，导航页单指上下滑动实时缩放视野（250m–1100m），双击恢复自动车速缩放；需配套 musicA.230+ 固件"
+        case 18: return "晨昏双景：国内前台高德斜俯视真 3D 语义沙盘（后台 2D 兜底），海外自动切换自研全矢量地面 + 3D 棱柱建筑（晨曦暖白 / 午夜极光，支持单指缩放）；需 musicA.247+ 固件"
+        case 19: return "全矢量立体城市3D：矢量透视地面路网/水系/公园 + 三面光影 3D 棱柱建筑（国内高德矢量化 / 海外 OpenFreeMap 原生 MVT 矢量），单指上下无损缩放（250m–1100m）；需 musicA.247+ 固件"
         case 2: return "深色地面、浅色道路、紫色路线"
         case 3: return "黑底青色道路、品红路线，夜里最酷"
         case 4: return "米黄纸色，白天太阳下最清楚；夜间配色时自动换成霓虹"
@@ -60,9 +59,9 @@ final class Settings: ObservableObject {
         case 7: return "老掌机的 4 色绿屏，大像素，帧率更高"
         case 8: return "墨绿单色 + 转动的扫描线和距离圈"
         case 9: return "六边形网格、罗盘刻度、目的地菱形脉冲"
-        case 10: return "高清卫星实景照片（国内支持天地图/高德免 Key 卫星自动兜底，海外支持 Apple/Google 双源兜底）"
-        case 0: return "高德/海外原版默认底图与路名标注，16 色自适应压缩传输"
-        default: return "暖沙色街区、粉紫路线（默认）"
+        case 10: return "高清卫星实景照片（800²/720² 提档 + 固件双核 2×2 双线性去马赛克，国内外双源兜底）"
+        case 0: return "高德/海外纯净无字高清原版底图（1200²/800² 自适应压缩，干净锐利）"
+        default: return "全矢量暖沙色街区 + 锐利 2D 建筑轮廓 + 抗锯齿路网 + 粉紫路线（支持单指无损缩放）"
         }
     }
 
@@ -447,7 +446,8 @@ final class Settings: ObservableObject {
             ud.set(theme, forKey: "map_theme")
             BleLink.shared.send(MapStyleTransfer.command(theme))
             if theme == 20 { syncBeelineMode() }
-            BleLink.shared.send((theme == 15 || theme == 16 || theme == 17 || theme == 19) ? "#3D,1" : "#3D,0")
+            let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19 || (overseasNav && theme == 18))
+            BleLink.shared.send(want3D ? "#3D,1" : "#3D,0")
             syncBuildingContinuity()
             // 卫星图和普通地图的数据不一样：切换时重新下载
             if oldValue != theme {
@@ -456,29 +456,22 @@ final class Settings: ObservableObject {
             }
         }
     }
-    /// 海外不支持 18「晨昏双景」（高德 M04 专属），切海外时临时替为 19「立体城市3D」，切回国内恢复。
+    /// 0.16.2.257：海外已全面支持 18「晨昏双景」（自研 3D 矢量棱柱 + 全矢量地面），无需再强制回退。
     static let overseasFallbackTheme = 19
-    /// 进入海外前用户的真实样式（仅当原样式为 18 时记录）；切回「国内导航」时恢复。
     private var themeBeforeOverseas: Int?
-    /// 抑制 theme didSet 的持久化与命令下发，避免临时样式覆盖用户设置。
     private var suppressThemeSync = false
-    /// 区域切换时同步样式与固件管线：
-    /// 0.16.2.195：海外全面开放多样式，仅当国内停在 18（M04 专属）时临时切到 16「昼夜通透」；切回国内恢复。
+    /// 区域切换时同步样式与固件管线（国内 18 走 M04 发 #3D,0；海外 18 走自研 3D 发 #3D,1）
     private func applyOverseasDisplayTheme() {
-        suppressThemeSync = true
-        if overseasNav {
-            if theme == 18 {
-                if themeBeforeOverseas == nil { themeBeforeOverseas = theme }
-                theme = Self.overseasFallbackTheme
-            }
-        } else if let orig = themeBeforeOverseas {
+        if !overseasNav, let orig = themeBeforeOverseas {
+            suppressThemeSync = true
             theme = orig
             themeBeforeOverseas = nil
+            suppressThemeSync = false
         }
-        suppressThemeSync = false
-        // didSet 被抑制，这里补发固件命令并复位底图管线。
         BleLink.shared.send(MapStyleTransfer.command(theme))
-        BleLink.shared.send((theme == 15 || theme == 16 || theme == 17 || theme == 19) ? "#3D,1" : "#3D,0")
+        if theme == 20 { syncBeelineMode() }
+        let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19 || (overseasNav && theme == 18))
+        BleLink.shared.send(want3D ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         MapFeeder.shared.resetChunk()
     }
@@ -746,13 +739,6 @@ final class Settings: ObservableObject {
             ud.set(true, forKey: "slot_f_defaults_v40")
         }
         ud.set(false, forKey: "bg_auto")   // 取消昼夜自动；固件始终深色
-        // 冷启动时若停在海外态且原样式为 18（高德 M04 专属），临时替为 16「昼夜通透」。
-        if overseasNav && theme == 18 {
-            themeBeforeOverseas = theme
-            suppressThemeSync = true
-            theme = Self.overseasFallbackTheme
-            suppressThemeSync = false
-        }
     }
 
     private var brightTimer: Timer?
@@ -773,7 +759,7 @@ final class Settings: ObservableObject {
     func syncBuildingContinuity() {
         let on: Bool
         if overseasNav {
-            on = mapOn && (theme == 15 || theme == 16 || theme == 17 || theme == 19 || ((theme == 1 || theme == 14) && buildings))
+            on = mapOn && (theme == 15 || theme == 16 || theme == 17 || theme == 18 || theme == 19 || ((theme == 1 || theme == 14) && buildings))
         } else {
             let hybridOk = mapSource == MapFeeder.SRC_AMAP || mapSource == MapFeeder.SRC_TDT
             on = mapOn && hybridOk && (theme == 19 || ((theme == 1 || theme == 14 || theme == 15 || theme == 16 || theme == 17) && buildings))
@@ -916,7 +902,9 @@ final class Settings: ObservableObject {
         MusicBridge.shared.refresh(force: true)
         applyDayNight(force: true)                      // 亮度、夜间配色
         b.send(MapStyleTransfer.command(theme))
-        b.send((theme == 15 || theme == 16 || theme == 17 || theme == 19) ? "#3D,1" : "#3D,0")
+        if theme == 20 { syncBeelineMode() }
+        let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19 || (overseasNav && theme == 18))
+        b.send(want3D ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         b.send(rotationMsg)
         b.send(autoRotate ? "#AR,1" : "#AR,0")    // musicA.110 / FO-260

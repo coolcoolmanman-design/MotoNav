@@ -85,7 +85,8 @@ final class AmapCaptureHost: NSObject {
             let m = try ensureMap(size: CGFloat(AmapCapturePolicy.renderSize(for: n)))
             satelliteCapture=satellite
             m.mapType = satellite ? .satellite : .standard
-            m.isShowsLabels = style == 0
+            // 0.16.2.257：国内原版(#0)同样关闭底图糊字（圆屏底部已有矢量路名），省出 60%+ RLE 体积稳跑 1200²/800² 高清底图
+            m.isShowsLabels = false
             pending = completion; reference = nil; referenceProjection = nil; emptyBuildingChecks = 0; started = Date(); serial += 1
             let id = serial
             m.isShowsBuildings = false; m.rotationDegree = 0; m.cameraDegree = n == 600 ? 0.05 : 0

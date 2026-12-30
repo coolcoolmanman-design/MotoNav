@@ -81,12 +81,15 @@ final class MapFeeder: ObservableObject {
     private var lastBuildingTry = Date.distantPast
     private var chunkId = 0
     private var nextChunkId = 0
-    private var netId = 0                 // musicA.59：矢量路网要素（bulk type 1）
+    private var netId = 1                 // musicA.59/247：矢量底图要素（bulk type 1，id 1..127）
     private var netSerial = 0
     private var netBusy = false
     private var netKey = ""
     private var netBytes: Data?
-    private var bld3dId = 0               // musicA.227：样式19「立体城市3D」矢量棱柱包（bulk type 1，"B3D1"）
+    private var netAcked = true
+    private var netSentAt = Date.distantPast
+    private var netResendN = 0
+    private var bld3dId = 128             // musicA.227/247：矢量 2D/3D 建筑包（bulk type 1，"B3D1"，id 128..255）
     private var bld3dSerial = 0
     private var bld3dBusy = false
     private var bld3dKey = ""
@@ -174,12 +177,26 @@ final class MapFeeder: ObservableObject {
     private func mfcSrcLabel(_ baseKind: MapfcEncoder.BaseKind) -> String {
         baseKind == .apple ? "Apple源" : (baseKind == .googleSemantic ? "Google源" : "高德源")
     }
-    static let THEME_M04: Set<Int> = [18]  // 0.16.2.256：精简至 7 款核心样式后，仅国内晨昏双景(18) 前台走 M04 3D 语义楼宇 + 后台 2D 兜底
-    /// 海外样式 19「立体城市3D」走 OpenFreeMap → Overpass 双环 → Google 三级矢量 3D 棱柱（"B3D1"）。
-    private var usesOverseasBld3D: Bool {
-        Settings.shared.overseasNav && Settings.shared.theme == 19
+    static let THEME_M04: Set<Int> = [18]  // 国内晨昏双景(18) 前台走 M04 3D 语义楼宇 + 后台 2D 兜底；海外 18 走自研全矢量 3D
+    /// 0.16.2.257：全矢量地面样式（Beeline 20 / 罪恶都市 1 / 立体城市3D 19 / 海外晨昏双景 18）
+    private var isVectorGroundStyle: Bool {
+        let t = Settings.shared.theme
+        return t == 20 || t == 1 || t == 19 || (Settings.shared.overseasNav && t == 18)
     }
-    /// 实际启用 M04 3D 帧流（type 14）：国内样式 16/17/18（海外 16/17 改走矢量 B3D1，海外 18 会自动切 16）。
+    /// 需要矢量建筑包（'B3D1'，bulk type 1）的样式：罪恶都市(1，2D轮廓) + 立体城市3D(19) + 海外晨昏双景(18)
+    private var usesVecBld3D: Bool {
+        let t = Settings.shared.theme
+        return t == 1 || t == 19 || (Settings.shared.overseasNav && t == 18)
+    }
+    /// 海外样式 1「罪恶都市」/ 18「晨昏双景」/ 19「立体城市3D」均走 OpenFreeMap/VersaTiles/Overpass/Google 四级矢量建筑（"B3D1"）。
+    private var usesOverseasBld3D: Bool {
+        Settings.shared.overseasNav && (Settings.shared.theme == 1 || Settings.shared.theme == 18 || Settings.shared.theme == 19)
+    }
+    /// 海外全矢量样式优先直取 OpenFreeMap / VersaTiles 原生 MVT 矢量道路/水系/公园，无需走截图栅格。
+    private var usesOverseasMvtGround: Bool {
+        Settings.shared.overseasNav && isVectorGroundStyle
+    }
+    /// 实际启用 M04 3D 帧流（type 14）：仅国内样式 18（海外 18 改走自研全矢量 3D 棱柱）。
     private var usesMapfc: Bool {
         !Settings.shared.overseasNav && Self.THEME_M04.contains(Settings.shared.theme)
     }
@@ -206,7 +223,7 @@ final class MapFeeder: ObservableObject {
     /// 卫星图 / 天地图 vec_w / 海外 Google Static Maps 只走网络 + CPU，不需要高德截图 / UIKit 渲染：锁屏、息屏、SDK 渲染暂停时仍可取底图。
     private var httpBasemap: Bool {
         if Settings.shared.overseasNav {
-            return Settings.shared.overseasProvider == .google
+            return usesOverseasMvtGround || Settings.shared.overseasProvider == .google
         }
         return satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback || Self.THEME_M04.contains(Settings.shared.theme)
     }
@@ -356,6 +373,8 @@ final class MapFeeder: ObservableObject {
         buildingInfo = ""; lastBuildingTry = .distantPast
         bld3dSerial += 1; bld3dBusy = false; bld3dKey = ""; bld3dBytes = nil
         bld3dAcked = true; bld3dResendN = 0; bld3dSourcePacket = nil; bld3dPendingCenter = nil
+        netSerial += 1; netBusy = false; netKey = ""; netBytes = nil
+        netAcked = true; netResendN = 0; netSentAt = .distantPast
         resetPersp()
         resetMapfc()
         workToken.cancel(); requestSerial += 1; fetching = false
@@ -589,8 +608,8 @@ final class MapFeeder: ObservableObject {
             MapPipelineTrace.event("movement-cancel", ["serial": requestSerial, "baseReady": fetchingBaseReady, "needsCoverage": needsCoverage, "nextBlock": changedNode, "kmh": kmh])
             workToken.cancel(); requestSerial += 1; fetching = false
         }
-        let isPrism = Settings.shared.theme == 19
-        let retryBuildings = (offlineMaps == nil || (isPrism && !Settings.shared.overseasNav)) && canCaptureBuildings && (isPrism || MapCoveragePolicy.mayCaptureBuildings(kmh:kmh)) && !chunkBuildingsComplete && Date().timeIntervalSince(lastBuildingTry) >= (isPrism ? 2.5 : 10)
+        let isVecBld = (Settings.shared.theme == 19 || Settings.shared.theme == 1)
+        let retryBuildings = (offlineMaps == nil || (isVecBld && !Settings.shared.overseasNav)) && canCaptureBuildings && (isVecBld || MapCoveragePolicy.mayCaptureBuildings(kmh:kmh)) && !chunkBuildingsComplete && Date().timeIntervalSince(lastBuildingTry) >= (isVecBld ? 2.5 : 10)
         // Preparation and display targets differ: a future block may be captured now,
         // then held until it covers the viewport and the previous ATT transfer finishes.
         let wanted = haveChunk && prepareEarly && !recovering ? (futureNode ?? node) : node
@@ -680,20 +699,40 @@ final class MapFeeder: ObservableObject {
         MapPipelineTrace.event("roof-upgrade",["bytes":candidate.bytes.count,"kmh":pose?.kmh ?? 0,"rate":BleLink.shared.mapBytesPerSecond ?? 0])
         acceptChunk(candidate.bytes,cx:candidate.cx,cy:candidate.cy,sat:candidate.sat,type:candidate.type,info:candidate.info,src:candidate.source)
     }
+    private func acceptVectorChunk(_ data: Data, cx: Double, cy: Double, info: String) {
+        let style = Settings.shared.theme
+        guard enabled, !Self.THEME_NO_BASEMAP.contains(style) else { return }
+        haveChunk = true; chunkSat = false; chunkCx = cx; chunkCy = cy
+        chunkStyle = style; chunkType = Self.TYPE_CHUNK
+        chunkBytes = data; chunkRoadBytes = data.count
+        chunkBuildingsComplete = true
+        chunkAcked = false; chunkResendN = 0
+        netBytes = data; netKey = "mvt-\(frame?.id ?? 0)-\(Int(cx.rounded()))-\(Int(cy.rounded()))-\(style)"
+        netId = 1 + (netId % 127)
+        chunkId = netId
+        netAcked = false; netResendN = 0
+        let kb = String(format: "%.1f", Double(data.count) / 1024.0)
+        status = "全矢量地图已就绪（\(kb) KB）"
+        chunkInfo = "矢量块 #\(netId)：\(info)，\(kb) KB"
+        flushType1Queue()
+        if usesOverseasBld3D {
+            sendOverseasMvtBld3D(cx: cx, cy: cy)
+        }
+    }
+
     private func acceptChunk(_ incoming: Data, cx: Double, cy: Double, sat: Bool, type: Int, info: String, src: Int) {
         guard enabled, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else { return }
         let kmh=pose?.kmh ?? 0
-        let isPrism = Settings.shared.theme == 19
+        let isVecBld = (Settings.shared.theme == 19 || Settings.shared.theme == 1)
         let incomingHasBld = RasterPacket.isBuilding(incoming)
         if buildingMode,incomingHasBld {
             deferredRoofs = .init(bytes:incoming,cx:cx,cy:cy,sat:sat,type:type,info:info,source:src,style:Settings.shared.theme)
         }
-        // 0.16.2.237：样式 19 地面层固定发轻量 ~35KB 纯净道路底图（圆屏自动补 1px 路缘与 45° 斜路柔化），
-        // 3D 建筑独立走 ~10KB B3D1 矢量棱柱包（bulk type 1），首帧/高速/锁屏缓存均可秒传且无栅格锯齿垫底。
-        let allowRoofs = !isPrism && buildingMode && roofDeliveryAllowed(incoming,cx:cx,cy:cy)
+        // 0.16.2.257：样式 1/19 地面层已改全矢量，建筑独立走 ~14KB B3D1 矢量包（bulk type 1），首帧/高速/导航全程瞬出建筑轮廓
+        let allowRoofs = !isVecBld && buildingMode && roofDeliveryAllowed(incoming,cx:cx,cy:cy)
         let styled = sat ? incoming : MapStyleTransfer.adapt(incoming, style: Settings.shared.theme)
         let b=allowRoofs ? styled:MapDeliveryPolicy.compactBase(styled)
-        if !isPrism, b.count<incoming.count {
+        if !isVecBld, b.count<incoming.count {
             MapPipelineTrace.event("map-base-priority",["beforeBytes":incoming.count,"bytes":b.count,"kmh":kmh])
             if kmh>=60 {buildingInfo="高速行驶优先保证底图，稍后补充建筑"}
         }
@@ -701,7 +740,7 @@ final class MapFeeder: ObservableObject {
         guard !(src == Self.SRC_AMAP || src == Self.SRC_TDT) || Settings.shared.theme != 1 || RasterPacket.hasMapContent(b) else {
             status="底图尚未准备完整，保留已有地图";return
         }
-        let complete = isPrism ? (Settings.shared.overseasNav || incomingHasBld) : (usesOverseasBld3D ? true : RasterPacket.isBuilding(b))
+        let complete = isVecBld ? (Settings.shared.overseasNav || incomingHasBld) : (usesOverseasBld3D ? true : RasterPacket.isBuilding(b))
         // 0.16.2.136：若旧包已 ACK 且发送超过 RESEND 仍无新确认，视为固件侧丢失，允许底图替换。
         let ackLost = haveChunk && chunkAcked && Date().timeIntervalSince(chunkSentAt) > 8.0
         if haveChunk,chunkType==type,chunkSat==sat,chunkBuildingsComplete,!complete,
@@ -718,12 +757,12 @@ final class MapFeeder: ObservableObject {
         // The complete incoming detail packet was budgeted; do not inflate it
         // by carrying extra roofs from an older map after that decision.
         let displayBytes = b
-        if isPrism, incomingHasBld, haveChunk, chunkType == type, chunkSat == sat,
+        if isVecBld, incomingHasBld, haveChunk, chunkType == type, chunkSat == sat,
            abs(cx - chunkCx) < 1, abs(cy - chunkCy) < 1, displayBytes == chunkBytes {
             chunkBuildingsComplete = true
             bld3dSourcePacket = incoming
             if deferredRoofs?.cx == cx, deferredRoofs?.cy == cy { deferredRoofs = nil }
-            status = "立体 3D 建筑已就绪"
+            status = Settings.shared.theme == 19 ? "立体 3D 建筑已就绪" : "矢量建筑轮廓已就绪"
             chunkInfo = "地图块 #\(chunkId)：\(info)，\(b.count / 1024) KB"
             sendBld3D(incoming)
             return
@@ -748,7 +787,7 @@ final class MapFeeder: ObservableObject {
             return
         }
         if handoff.contains(cx:cx,cy:cy,style:Settings.shared.theme) {handoff.clear()}
-        if !isPrism, !usesOverseasBld3D, complete, haveChunk, chunkAcked,
+        if !isVecBld, !usesOverseasBld3D, complete, haveChunk, chunkAcked,
            abs(cx - chunkCx) < 1, abs(cy - chunkCy) < 1, let previous = chunkBytes {
             upgradeBase=(.init(bytes:previous,cx:chunkCx,cy:chunkCy,sat:chunkSat,type:chunkType,info:"已确认底图",source:src,style:chunkStyle ?? Settings.shared.theme),chunkId)
         } else {upgradeBase=nil}
@@ -756,7 +795,7 @@ final class MapFeeder: ObservableObject {
         chunkRoadBytes=MapDeliveryPolicy.compactBase(displayBytes).count
         chunkStyle=Settings.shared.theme
         chunkBuildingsComplete = complete
-        bld3dSourcePacket = (isPrism && incomingHasBld) ? incoming : nil
+        bld3dSourcePacket = (isVecBld && incomingHasBld) ? incoming : nil
         if complete,deferredRoofs?.cx==cx,deferredRoofs?.cy==cy {deferredRoofs=nil}
         haveChunk = true; chunkSat = sat; chunkCx = cx; chunkCy = cy
         nextChunkId = (nextChunkId + 1) & 0xFF;chunkId=nextChunkId;chunkType = type; chunkAcked = false;chunkResendN = 0
@@ -770,7 +809,7 @@ final class MapFeeder: ObservableObject {
         if haveChunk,chunkAcked,chunkStyle==Settings.shared.theme,chunkBuildingsComplete,abs(chunkCx-node.x)<1,abs(chunkCy-node.y)<1 {return true}
         let src=Settings.shared.overseasNav ? (100 + Settings.shared.overseasProviderRaw) : Settings.shared.mapSource,style=Settings.shared.theme
         let roofs=buildingMode ? readMapCache(f,source:src,buildings:true,node:node,style:style):nil
-        if style == 19, !Settings.shared.overseasNav, roofs == nil, haveChunk, chunkStyle == style, !chunkBuildingsComplete,
+        if (style == 19 || style == 1), !Settings.shared.overseasNav, roofs == nil, haveChunk, chunkStyle == style, !chunkBuildingsComplete,
            abs(chunkCx - node.x) < 1, abs(chunkCy - node.y) < 1, canCaptureBuildings {
             return false
         }
@@ -809,9 +848,10 @@ final class MapFeeder: ObservableObject {
         let overseas = Settings.shared.overseasNav
         let src = overseas ? (100 + Settings.shared.overseasProviderRaw) : Settings.shared.mapSource
         let sat = satMode, style = Settings.shared.theme
-        // 建筑双截图仅前台（海外 Google HTTP 除外）；样式 19 无论是否有路线均即时提取当前视口 3D 建筑，不等待远端道路预下载队列。
-        let isPrism = (style == 19)
-        let buildings = (overseas || isPrism || node == nil) && canCaptureBuildings && (overseas || isPrism || MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0))
+        // 0.16.2.257：国内样式 1「罪恶都市」与样式 19「立体城市3D」均即时提取当前视口矢量建筑（不再因导航有路线 node != nil 而跳过建筑提取！）
+        let isVecBldStyle = (style == 19 || style == 1)
+        let buildings = (overseas || isVecBldStyle || node == nil) && canCaptureBuildings && (overseas || isVecBldStyle || MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0))
+        let wantOverseasMvtGround = overseas && (style == 20 || style == 1 || style == 18 || style == 19)
         let half = HALF, satHalf = SAT_HALF
         let tdtKey = Settings.shared.tdtKeyInUse        // 主线程取值，后台只做网络/编码
         let canUseSdkSat = appActive
@@ -853,16 +893,32 @@ final class MapFeeder: ObservableObject {
             do {
                 if token.isCancelled { throw MapProcessingError.cancelled }
                 if overseas {
-                    // 0.16.2.208：国外全样式底图 + 卫星图（Google/Apple 双源，精确纬度裁剪，gotSat 正确同步）
-                    let r = try OverseasRaster.build(f, cx: cx, cy: cy,
-                        provider: Settings.shared.overseasProvider,
-                        style: style,
-                        includeBuildings: buildings,
-                        shouldCancel: { token.isCancelled })
-                    bytes = r.packet
-                    gotSat = sat
-                    storeSrc = 100 + r.used.rawValue   // 0.16.2.216：按实际出图源缓存，跨源兜底不混源
-                    info = "\(r.used.label)·\(Settings.themeName(style))\(RasterPacket.isBuilding(r.packet) ? "·3D建筑" : "")"
+                    // 0.16.2.257：海外全矢量样式（20 Beeline / 1 罪恶都市 / 18 晨昏双景 / 19 立体城市3D）优先直取 OpenFreeMap/VersaTiles 原生 MVT 矢量地面，
+                    // 零截图延迟、锁屏可用、包体仅 15~45KB；仅在 MVT 不可用时无缝回落 Apple/Google 栅格。
+                    if wantOverseasMvtGround {
+                        let mvt = OverseasMvtBuildings.fetchVectorGround(
+                            frame: f, cx: cx, cy: cy, half: 1150.0,
+                            includePolys: style != 20,
+                            includeMinorRoads: style != 20,
+                            shouldCancel: { token.isCancelled })
+                        if let vecData = mvt.data {
+                            bytes = vecData
+                            type = Self.TYPE_CHUNK
+                            gotSat = false
+                            info = "原生矢量(\(mvt.source))·\(mvt.features)要素"
+                        }
+                    }
+                    if bytes == nil {
+                        let r = try OverseasRaster.build(f, cx: cx, cy: cy,
+                            provider: Settings.shared.overseasProvider,
+                            style: style,
+                            includeBuildings: buildings,
+                            shouldCancel: { token.isCancelled })
+                        bytes = r.packet
+                        gotSat = sat
+                        storeSrc = 100 + r.used.rawValue
+                        info = "\(r.used.label)·\(Settings.themeName(style))\(RasterPacket.isBuilding(r.packet) ? "·3D建筑" : "")"
+                    }
                 } else if sat {
                     // 0.16.2.256：国内卫星图三级零盲区兜底：天地图 img_w（已填 Key）→ 免 Key 高德 HTTP 卫星（锁屏可用）→ 高德 SDK 卫星（前台）
                     var satRes: Data?
@@ -950,7 +1006,7 @@ final class MapFeeder: ObservableObject {
                 } else {
                     throw TdtRaster.Fail("未知地图来源 \(src)")
                 }
-                if let packet = bytes, !sat, !token.isCancelled {
+                if let packet = bytes, !sat, type == Self.TYPE_RASTER, !token.isCancelled {
                     try? RouteMapCache.shared.store(packet, frame: f, source: storeSrc, node: cacheNode, style: style)
                 }
             } catch { errorText = error.localizedDescription }
@@ -965,9 +1021,14 @@ final class MapFeeder: ObservableObject {
                     MapSampleReport.shared.failIfWaiting("本次取图未完成，请保持 App 前台后重试。");return
                 }
                 if Settings.shared.overseasNav {
-                    self.overseasDiag = "海外底图已生成 \(packet.count / 1024) KB：\(info)"
+                    let kb = String(format: "%.1f", Double(packet.count) / 1024.0)
+                    self.overseasDiag = "海外地图已生成 \(kb) KB：\(info)"
                 }
-                self.acceptChunk(packet, cx: cx, cy: cy, sat: gotSat, type: type, info: info, src: src)
+                if type == Self.TYPE_CHUNK {
+                    self.acceptVectorChunk(packet, cx: cx, cy: cy, info: info)
+                } else {
+                    self.acceptChunk(packet, cx: cx, cy: cy, sat: gotSat, type: type, info: info, src: src)
+                }
             }
         }
     }
@@ -979,23 +1040,59 @@ final class MapFeeder: ObservableObject {
             acceptChunk(next.bytes,cx:next.cx,cy:next.cy,sat:next.sat,type:next.type,info:next.info,src:next.source)
         }
     }
+    /// 0.16.2.257：Bulk Type 1 严格串行调度（先传矢量底图 id 1..127，ACK 后立即续传 B3D1 建筑 id 128..255，杜绝同通道抢占覆盖）
+    @discardableResult
+    private func flushType1Queue() -> Bool {
+        guard BleLink.shared.isReady, !BleLink.shared.bulkPending(type: Self.TYPE_CHUNK) else { return false }
+        if isVectorGroundStyle, let nb = netBytes, !netAcked {
+            if BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: netId, data: nb, prio: 6) {
+                netSentAt = Date()
+                chunkSentAt = Date()
+                return true
+            }
+            return false
+        }
+        if usesVecBld3D, let b3d = bld3dBytes, !bld3dAcked {
+            if BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: bld3dId, data: b3d, prio: 4) {
+                bld3dSentAt = Date()
+                return true
+            }
+        }
+        return false
+    }
+
     @discardableResult
     private func sendChunk() -> Bool {
-        guard let b = chunkBytes, enabled, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme),chunkStyle==Settings.shared.theme else { return false }
-        // musicA.59：矢量简图不上屏栅格，改把道路层矢量化后走 bulk type 1。
-        if Self.THEME_ROADNET.contains(Settings.shared.theme) { sendRoadNet(b); return true }
+        guard let b = chunkBytes, enabled, !Self.THEME_NO_BASEMAP.contains(Settings.shared.theme), chunkStyle == Settings.shared.theme else { return false }
+        // 0.16.2.257：全矢量风格（Beeline 20 / 罪恶都市 1 / 立体城市3D 19 / 海外晨昏双景 18）：
+        // 若已是原生矢量块（TYPE_CHUNK）直接走 Type 1 串行队列；若为国内语义栅格则本地矢量化后发 15~35KB 矢量块（大幅提速省带宽）。
+        if isVectorGroundStyle {
+            if chunkType == Self.TYPE_CHUNK {
+                let queued = flushType1Queue()
+                if usesOverseasBld3D { sendOverseasMvtBld3D(cx: chunkCx, cy: chunkCy) }
+                return queued
+            }
+            sendRoadNet(b)
+            if usesOverseasBld3D {
+                sendOverseasMvtBld3D(cx: chunkCx, cy: chunkCy)
+            } else if usesVecBld3D, let srcPkt = bld3dSourcePacket {
+                sendBld3D(srcPkt)
+            }
+            return true
+        }
         let wire = BleLink.shared.buildingsSupported ? b : RasterPacket.forLegacy(b)
         MapPipelineTrace.packet(wire, type: chunkType, id: chunkId, ready: BleLink.shared.isReady)
-        let prio = (usesMapfc && (!chunkAcked || !appActive)) ? 10
-            : ((Settings.shared.theme == 19 || usesOverseasBld3D) && !chunkAcked ? 5 : -1)
+        let prio = (usesMapfc && (!chunkAcked || !appActive)) ? 10 : -1
         let queued = BleLink.shared.sendBulk(type: chunkType, id: chunkId, data: wire, prio: prio)
         if queued { chunkSentAt = Date() }
-        if usesOverseasBld3D {
-            sendOverseasMvtBld3D(cx: chunkCx, cy: chunkCy)
-        } else if Settings.shared.theme == 19, let srcPkt = bld3dSourcePacket {
-            sendBld3D(srcPkt)
-        }
         return queued
+    }
+
+    private func sendRasterFallback(_ b: Data) {
+        let wire = BleLink.shared.buildingsSupported ? b : RasterPacket.forLegacy(b)
+        if BleLink.shared.sendBulk(type: Self.TYPE_RASTER, id: chunkId, data: wire) {
+            chunkSentAt = Date()
+        }
     }
 
     /// 0.16.2.240 海外样式 16「昼夜通透」/ 17「VICE 通透」/ 19「立体城市3D」：独立队列拉取 OpenFreeMap → Overpass 双环 → Google 三级海外 3D 建筑，
@@ -1039,15 +1136,13 @@ final class MapFeeder: ObservableObject {
                 if let out = res.output, hypot(self.chunkCx - cx, self.chunkCy - cy) < 1050 {
                     self.bld3dBytes = out.data
                     self.bld3dKey = key
-                    self.bld3dId = (self.bld3dId + 1) & 0xFF
+                    self.bld3dId = 128 + ((self.bld3dId - 128 + 1) & 0x7F)
                     self.bld3dAcked = false
                     self.bld3dResendN = 0
-                    if BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: self.bld3dId, data: out.data) {
-                        self.bld3dSentAt = Date()
-                    }
+                    self.flushType1Queue()
                     let kb = String(format: "%.1f", Double(out.data.count) / 1024.0)
-                    self.buildingInfo = "海外 3D 棱柱(\(res.source))：\(out.buildings) 栋 · \(out.vertices) 顶点 · \(kb) KB"
-                    self.overseasDiag = "海外 3D 建筑(\(res.source))：\(out.buildings) 栋 · \(kb) KB"
+                    self.buildingInfo = "海外矢量建筑(\(res.source))：\(out.buildings) 栋 · \(out.vertices) 顶点 · \(kb) KB"
+                    self.overseasDiag = "海外矢量建筑(\(res.source))：\(out.buildings) 栋 · \(kb) KB"
                     MapPipelineTrace.event("bld3d-send", ["id": self.bld3dId, "bytes": out.data.count])
                 } else if res.output == nil {
                     self.bld3dSentAt = Date()
@@ -1062,20 +1157,17 @@ final class MapFeeder: ObservableObject {
         }
     }
 
-    /// 0.16.2.237 样式 19「立体城市3D」：将建筑栅格包矢量化为旋转矩形（OBB）与平滑多边形棱柱（"B3D1"），走 bulk type 1 下发（~8-14KB）。
+    /// 0.16.2.257：国内样式 1「罪恶都市」与样式 19「立体城市3D」：将建筑栅格包矢量化为旋转矩形（OBB）与平滑多边形（"B3D1"），经 Type 1 串行队列下发（~12-20KB）。
     private func sendBld3D(_ packet: Data) {
-        guard Settings.shared.theme == 19, RasterPacket.isBuilding(packet), packet.count >= 16 else { return }
+        let style = Settings.shared.theme
+        guard (style == 19 || style == 1), RasterPacket.isBuilding(packet), packet.count >= 16 else { return }
         let head = Array(packet.prefix(16))
         let fid = RasterPacket.u16(head, 0)
         let x0 = RasterPacket.i32(head, 2), y0 = RasterPacket.i32(head, 6)
         let w = RasterPacket.u16(head, 10), h = RasterPacket.u16(head, 12)
         let key = "\(fid)-\(x0)-\(y0)"
         if let cached = bld3dBytes, bld3dKey == key {
-            if !bld3dAcked && !BleLink.shared.bulkPending(type: Self.TYPE_CHUNK) {
-                if BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: bld3dId, data: cached) {
-                    bld3dSentAt = Date()
-                }
-            }
+            if !bld3dAcked { flushType1Queue() }
             return
         }
         guard !bld3dBusy else { return }
@@ -1093,51 +1185,43 @@ final class MapFeeder: ObservableObject {
             DispatchQueue.main.async {
                 self.bld3dBusy = false
                 guard self.bld3dSerial == serial, self.enabled,
-                      Settings.shared.theme == 19,
+                      (Settings.shared.theme == 19 || Settings.shared.theme == 1),
                       abs(self.chunkCx - cx) < 1, abs(self.chunkCy - cy) < 1 else { return }
                 guard let out else {
-                    self.buildingInfo = "此区域暂无独立 3D 建筑"
+                    self.buildingInfo = "此区域暂无独立矢量建筑"
                     return
                 }
                 self.bld3dBytes = out.data
                 self.bld3dKey = key
-                self.bld3dId = (self.bld3dId + 1) & 0xFF
+                self.bld3dId = 128 + ((self.bld3dId - 128 + 1) & 0x7F)
                 self.bld3dAcked = false
                 self.bld3dResendN = 0
-                if BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: self.bld3dId, data: out.data) {
-                    self.bld3dSentAt = Date()
-                }
+                self.flushType1Queue()
                 let kb = String(format: "%.1f", Double(out.data.count) / 1024.0)
-                self.buildingInfo = "立体 3D 棱柱：\(out.buildings) 栋 · \(out.vertices) 顶点 · \(kb) KB"
+                self.buildingInfo = (Settings.shared.theme == 19 ? "立体 3D 棱柱" : "罪恶都市矢量建筑") + "：\(out.buildings) 栋 · \(out.vertices) 顶点 · \(kb) KB"
                 MapPipelineTrace.event("bld3d-send", ["id": self.bld3dId, "bytes": out.data.count])
             }
         }
     }
 
-    /// 矢量简图（13）：把刚抓到的栅格底图的道路标签层抽成折线，只发要素。
-    /// 栅格包留在本地做矢量化输入，不上 BLE；要素包 10 KB 级，导航中不会挤掉路线与路口图。
+    /// 0.16.2.257：国内全矢量地面（Beeline 20 / 罪恶都市 1 / 立体城市3D 19）：将语义栅格抽为平滑分级道路 + 水系/公园多边形，
+    /// 走 bulk type 1（15~38 KB 极速秒传），若提取失败则自动回退发送原栅格兜底。
     private func sendRoadNet(_ packet: Data) {
         guard let f = frame else { return }
-        // 建筑包的索引是建筑类型而不是道路标签，等基础底图那一版；已发出的路网保持不动。
-        guard !RasterPacket.isBuilding(packet) else {
-            if netBytes != nil { return }
-            status = "等基础底图，暂缓路网"
-            return
-        }
-        let key = "\(chunkId)-\(Int(chunkCx))-\(Int(chunkCy))"
-        if let cached = netBytes, netKey == key {           // 同一块只算一次，重发直接复用
-            chunkSentAt = Date()
-            netId = (netId + 1) & 0xFF
-            BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: netId, data: cached)
+        let style = Settings.shared.theme
+        let key = "\(f.id)-\(Int(chunkCx.rounded()))-\(Int(chunkCy.rounded()))-\(style)"
+        if let cached = netBytes, netKey == key {
+            if !netAcked { flushType1Queue() }
             return
         }
         guard !netBusy else { return }
         netBusy = true
-        chunkSentAt = Date()                                 // 矢量化期间不要被 checkResend 打断
+        chunkSentAt = Date()
         netSerial += 1
         let serial = netSerial
         let cx = chunkCx, cy = chunkCy
-        let style = Settings.shared.theme
+        let includePolys = (style != 20)
+        let includeMinor = (style != 20)
         worker.async { [weak self] in
             guard let self else { return }
             var out: RoadNetVectorizer.Output?
@@ -1146,27 +1230,31 @@ final class MapFeeder: ObservableObject {
                 let head = [UInt8](packet)
                 let x0 = Double(RasterPacket.i32(head, 2)), y0 = Double(RasterPacket.i32(head, 6))
                 let w = RasterPacket.u16(head, 10), h = RasterPacket.u16(head, 12)
-                out = RoadNetVectorizer.build(frameId: f.id, idx: idx, w: w, h: h,
-                                              originX: x0, originY: y0, mpp: 2.0,
-                                              maxBytes: 48_000, maxFeat: 1_400)
+                out = RoadNetVectorizer.buildScene(
+                    frameId: f.id, idx: idx, w: w, h: h,
+                    originX: x0, originY: y0, mpp: 2.0,
+                    includePolys: includePolys, includeMinorRoads: includeMinor,
+                    maxBytes: includePolys ? 56_000 : 36_000, maxFeat: 1_800)
             }
             DispatchQueue.main.async {
                 self.netBusy = false
                 self.chunkSentAt = Date()
                 guard self.netSerial == serial, self.enabled,
-                      Settings.shared.theme == style,
-                      Self.THEME_ROADNET.contains(Settings.shared.theme),
+                      Settings.shared.theme == style, self.isVectorGroundStyle,
                       abs(self.chunkCx - cx) < 1, abs(self.chunkCy - cy) < 1 else { return }
                 guard let out else {
-                    self.status = "路网要素提取失败，保留主路线"
+                    self.status = "矢量提取不足，改发栅格兜底"
+                    self.sendRasterFallback(packet)
                     return
                 }
                 self.netBytes = out.data
                 self.netKey = key
-                self.netId = (self.netId + 1) & 0xFF
-                BleLink.shared.sendBulk(type: Self.TYPE_CHUNK, id: self.netId, data: out.data)
+                self.netId = 1 + (self.netId % 127)
+                self.netAcked = false
+                self.netResendN = 0
+                self.flushType1Queue()
                 let kb = String(format: "%.1f", Double(out.data.count) / 1024.0)
-                self.status = "路网已就绪：\(out.lines) 条 · \(out.points) 点 · \(kb) KB"
+                self.status = "全矢量地面已就绪：\(out.lines) 要素 · \(out.points) 点 · \(kb) KB"
             }
         }
     }
@@ -1846,14 +1934,16 @@ final class MapFeeder: ObservableObject {
 
     /// 圆屏回复 "K,类型,编号"：这一份收齐了
     func onAck(type: Int, id: Int) {
-        // musicA.59：矢量简图发的是要素包（type 1），回执也算底图就绪，否则会反复重算。
-        if type == MapFeeder.TYPE_CHUNK, id == netId, Self.THEME_ROADNET.contains(Settings.shared.theme) {
-            chunkAcked = true
+        if type == MapFeeder.TYPE_CHUNK, id == netId, isVectorGroundStyle {
+            netAcked = true; netResendN = 0
+            chunkAcked = true; chunkResendN = 0
             confirmedCenter = (chunkCx, chunkCy)
-            status = "圆屏已收到路网"
+            status = "圆屏已收到矢量地图"
+            flushType1Queue()   // 矢量地面确认后立刻续发 B3D1 矢量建筑，零冲突！
+            DispatchQueue.main.async { [weak self] in self?.flushPreparedMap() }
             return
         }
-        if type == MapFeeder.TYPE_CHUNK, id == bld3dId, (Settings.shared.theme == 19 || usesOverseasBld3D) {
+        if type == MapFeeder.TYPE_CHUNK, id == bld3dId, usesVecBld3D {
             bld3dAcked = true
             bld3dResendN = 0
             return
@@ -1879,8 +1969,16 @@ final class MapFeeder: ObservableObject {
         }
     }
 
-    /// 0.16.2.256：圆屏回复 "N,类型,编号"（分片丢失/毒化）：立刻重发当前大块底图，避免卫星图/原版丢片后永久空白
+    /// 0.16.2.256/257：圆屏回复 "N,类型,编号"（分片丢失/毒化）：立刻重发当前大块底图或矢量包
     func onNack(type: Int, id: Int) {
+        if type == Self.TYPE_CHUNK {
+            if id == netId && !netAcked && netBytes != nil && netResendN < 5 {
+                if flushType1Queue() { netResendN += 1 }
+            } else if id == bld3dId && !bld3dAcked && bld3dBytes != nil && bld3dResendN < 4 {
+                if flushType1Queue() { bld3dResendN += 1 }
+            }
+            return
+        }
         if type == chunkType && id == chunkId && !chunkAcked && chunkBytes != nil && chunkResendN < 5 {
             if sendChunk() { chunkResendN += 1 }
         }
@@ -1889,6 +1987,7 @@ final class MapFeeder: ObservableObject {
     /// 蓝牙重新连上 / 小地图重新打开：圆屏可能重启过，全部重发
     func resendAll() {
         chunkAcked = false; routeAcked = false; ghostAcked = false; chunkResendN = 0
+        netAcked = false; netResendN = 0
         bld3dAcked = false; bld3dResendN = 0
         sendChunk(); sendRoute(); sendGhost()
         if perspBytes != nil { perspAcked = false; sendPersp() }
@@ -1898,19 +1997,24 @@ final class MapFeeder: ObservableObject {
     private func checkResend() {
         let b = BleLink.shared
         if !b.isReady { return }
-        let chunkWait: TimeInterval = (chunkSat || Settings.shared.theme == 0) ? 3.0 : 2.0
-        // 0.16.2.256：仅当 sendChunk 实际入队成功才递增补发计数（避免 mapReceipt 窗口期空烧完 3 次重试），
-        // 且原版/卫星图大包允许最多 5 次完整重传（配合 N,3 NACK 秒级恢复）。
-        if chunkBytes != nil, !chunkAcked, chunkResendN < 5, Date().timeIntervalSince(chunkSentAt) > chunkWait,
-           !b.bulkPending(type: chunkType), !b.bulkPending(type: Self.TYPE_CHUNK) {
-            if sendChunk() { chunkResendN += 1 }
-        }
-        if (Settings.shared.theme == 19 || usesOverseasBld3D), let b3d = bld3dBytes, !bld3dAcked, bld3dResendN < 3,
-           Date().timeIntervalSince(bld3dSentAt) > 2.5,
-           !b.bulkPending(type: Self.TYPE_CHUNK) {
-            bld3dResendN += 1
-            if b.sendBulk(type: Self.TYPE_CHUNK, id: bld3dId, data: b3d) {
-                bld3dSentAt = Date()
+        if isVectorGroundStyle {
+            if netBytes != nil, !netAcked, netResendN < 5, Date().timeIntervalSince(netSentAt) > 2.5,
+               !b.bulkPending(type: Self.TYPE_CHUNK) {
+                if flushType1Queue() { netResendN += 1 }
+            } else if netBytes == nil, !netBusy, chunkBytes != nil, chunkType == Self.TYPE_RASTER,
+                      !chunkAcked, chunkResendN < 5, Date().timeIntervalSince(chunkSentAt) > 2.5,
+                      !b.bulkPending(type: Self.TYPE_RASTER), !b.bulkPending(type: Self.TYPE_CHUNK) {
+                if sendChunk() { chunkResendN += 1 }
+            } else if usesVecBld3D, bld3dBytes != nil, !bld3dAcked, bld3dResendN < 4,
+                      Date().timeIntervalSince(bld3dSentAt) > 2.5,
+                      !b.bulkPending(type: Self.TYPE_CHUNK) {
+                if flushType1Queue() { bld3dResendN += 1 }
+            }
+        } else {
+            let chunkWait: TimeInterval = (chunkSat || Settings.shared.theme == 0) ? 3.0 : 2.0
+            if chunkBytes != nil, !chunkAcked, chunkResendN < 5, Date().timeIntervalSince(chunkSentAt) > chunkWait,
+               !b.bulkPending(type: chunkType), !b.bulkPending(type: Self.TYPE_CHUNK) {
+                if sendChunk() { chunkResendN += 1 }
             }
         }
         if usesOverseasBld3D, haveChunk, !bld3dBusy,
