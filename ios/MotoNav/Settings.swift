@@ -778,18 +778,30 @@ final class Settings: ObservableObject {
     /// 天气氛围三档：0 自动 / 1 手动 / 2 关
     @Published var atmoWxMode = UserDefaults.standard.integer(forKey: "atmo_wx_mode") {
         didSet { ud.set(atmoWxMode, forKey: "atmo_wx_mode"); syncAtmosphere() } }
-    /// 手动天气：0 无 1 雨 2 雪 3 雾 4 晴夜星尘
+    /// 手动天气：0 无 1 雨 2 雪 3 雾 4 晴夜星尘 5 樱花花瓣 6 秋日落叶 7 流光金粉
     @Published var atmoWxManual = UserDefaults.standard.integer(forKey: "atmo_wx_manual") {
         didSet { ud.set(atmoWxManual, forKey: "atmo_wx_manual"); syncAtmosphere() } }
     /// 强度：0 轻 / 1 标准 / 2 浓
     @Published var atmoStrength = UserDefaults.standard.object(forKey: "atmo_strength") as? Int ?? 1 {
         didSet { ud.set(atmoStrength, forKey: "atmo_strength"); syncAtmosphere() } }
+    /// 0.16.2.261 / musicA.252：显示 A1 圆弧光带微徽 + B1 高定节日车标（关闭则仅保留粒子）
+    @Published var atmoShowCrest: Bool = {
+        UserDefaults.standard.object(forKey: "atmo_show_crest") as? Bool ?? true
+    }() {
+        didSet { ud.set(atmoShowCrest, forKey: "atmo_show_crest"); syncAtmosphere() } }
+    /// 0.16.2.261 / musicA.252：待机表盘轻叠加粒子（不挡指针/插件，切换立即可见）
+    @Published var atmoStandby: Bool = {
+        UserDefaults.standard.object(forKey: "atmo_standby") as? Bool ?? true
+    }() {
+        didSet { ud.set(atmoStandby, forKey: "atmo_standby"); syncAtmosphere() } }
     /// 锁定皮肤：节日/天气都不打扰
     @Published var atmoLock = UserDefaults.standard.bool(forKey: "atmo_lock") {
         didSet { ud.set(atmoLock, forKey: "atmo_lock"); syncAtmosphere() } }
     @Published var atmoDesc = ""
+    @Published var atmoStatus = "连接圆屏后自动同步"
 
     static let atmoFestNames = ["无", "春节", "元宵", "清明", "端午", "中秋", "国庆", "圣诞", "元旦"]
+    static let atmoWxNames = ["无", "雨", "雪", "雾", "晴夜星尘", "樱花花瓣", "秋日落叶", "流光金粉"]
     /// 节日 → (粒子, 基础密度, 挂件)；粒子 1雨2雪3花瓣4星尘5金粉6雾7落叶8彩带9柳竹叶10桂花，
     /// 挂件 1灯笼对2圆月3叶簇4五星5松树6彩带弧7灯笼+圆月8双松雪9柳枝10粽子11月+桂枝12双星红弧
     /// 0.16.2.226 八节日补齐：元宵灯笼+月、清明柳叶粒子+柳枝、端午竹叶+粽子、
@@ -835,46 +847,63 @@ final class Settings: ObservableObject {
     }
 
     /// 算好优先级只发一条综合 #ATMO（同前缀互斥，见 BleLink 去重键）：
-    /// 锁定 > 节日挂件保留 + 天气粒子优先 > 节日粒子。天气数据过期 >30 分钟回退。
+    /// 锁定 > 节日圆弧微徽/车标保留 + 实景降水(雨/雪)优先 > 节日粒子 > 非降水天气粒子。天气数据过期 >30 分钟回退。
     func syncAtmosphere() {
         if atmoLock {
             atmoDesc = "已锁定皮肤，节日/天气氛围不打扰"
-            BleLink.shared.send("#ATMO,0,0,0,0")
+            atmoStatus = "等待圆屏确认…"
+            BleLink.shared.send("#ATMO,0,0,0,0,0")
             return
         }
         let fest = atmoFestMode == 2 ? 0 : (atmoFestMode == 1 ? atmoFestManual : Self.atmoFestivalToday())
         let festStyle = Self.atmoFestStyle[fest]
         var particle = festStyle?.0 ?? 0
         var density = festStyle?.1 ?? 0
-        let hang = festStyle?.2 ?? 0
+        let hang = atmoShowCrest ? (festStyle?.2 ?? 0) : 0
+        let marker = atmoShowCrest ? fest : 0
         var wxDesc = ""
         if atmoWxMode == 1 {
-            let manual: [Int: (Int, Int)] = [1: (1, 55), 2: (2, 55), 3: (6, 60), 4: (4, 40)]
-            if let w = manual[atmoWxManual] { particle = w.0; density = w.1; wxDesc = "手动天气" }
+            let manual: [Int: (Int, Int)] = [
+                1: (1, 55), 2: (2, 55), 3: (6, 60), 4: (4, 40),
+                5: (3, 48), 6: (7, 48), 7: (5, 50)
+            ]
+            if let w = manual[atmoWxManual] {
+                particle = w.0; density = w.1
+                wxDesc = (atmoWxManual > 0 && atmoWxManual < Self.atmoWxNames.count) ? Self.atmoWxNames[atmoWxManual] : "手动天气"
+            }
         } else if atmoWxMode == 0, let s = Weather.shared.snapshot,
                   Date().timeIntervalSince(s.at) < 1800,
                   // 0.16.2.226：快照城市与当前模拟/导航位置差 >50km 时不用旧城市天气
                   // （上海下雨模拟到东京的根因之一），等跨城重查回来再上氛围。
                   Weather.targetCoordinate().map({ s.lat.isNaN || NaviBridge.distM($0.lat, $0.lng, s.lat, s.lng) <= 50_000 }) ?? true {
             let rainSum = s.bars.filter { $0 > 0 }.reduce(0, +)
-            switch s.icon {
-            case 3: particle = 1; density = rainSum > 200 ? 65 : 45; wxDesc = "雨"
-            case 4: particle = 1; density = 90; wxDesc = "大雨"
-            case 5: particle = 1; density = 70; wxDesc = "雷阵雨"
-            case 6, 8: particle = 2; density = 60; wxDesc = "雪"
-            case 7: particle = 6; density = s.aqi >= 150 ? 80 : 60; wxDesc = "雾"
-            case 9: particle = 7; density = 50; wxDesc = "沙尘落叶"
-            case 10: particle = 4; density = 35; wxDesc = "晴夜星尘"
-            default: break
+            let isPrecip = [3, 4, 5, 6, 8].contains(s.icon)
+            // 0.16.2.261：节日期间仅真实降水（雨/雪/雷阵雨）覆盖节日粒子；晴夜星尘/薄雾不再粗暴顶掉圣诞雪花与春节金粉
+            if fest == 0 || isPrecip {
+                switch s.icon {
+                case 3: particle = 1; density = rainSum > 200 ? 65 : 45; wxDesc = "雨"
+                case 4: particle = 1; density = 90; wxDesc = "大雨"
+                case 5: particle = 1; density = 70; wxDesc = "雷阵雨"
+                case 6, 8: particle = 2; density = 60; wxDesc = "雪"
+                case 7: particle = 6; density = s.aqi >= 150 ? 80 : 60; wxDesc = "雾"
+                case 9: particle = 7; density = 50; wxDesc = "沙尘落叶"
+                case 10: particle = 4; density = 35; wxDesc = "晴夜星尘"
+                default: break
+                }
+                if s.alertLevel >= 3 && particle != 0 { density = min(100, density + 15) }
             }
-            if s.alertLevel >= 3 && particle != 0 { density = min(100, density + 15) }
         }
         let factor = [0.6, 1.0, 1.4][max(0, min(2, atmoStrength))]
         density = particle == 0 ? 0 : max(5, min(100, Int((Double(density) * factor).rounded())))
         let festName = fest > 0 ? Self.atmoFestNames[fest] : ""
         atmoDesc = [festName.isEmpty ? "" : "\(festName)氛围", wxDesc].filter { !$0.isEmpty }.joined(separator: " + ")
         if atmoDesc.isEmpty { atmoDesc = "当前无氛围（节日自动/天气自动待触发）" }
-        BleLink.shared.send("#ATMO,\(particle),\(density),\(hang),\(fest)")   // 0.16.2.225 第4参=节日车标 id，随三档同步
+        atmoStatus = "等待圆屏确认…"
+        BleLink.shared.send("#ATMO,\(particle),\(density),\(hang),\(marker),\(atmoStandby ? 1 : 0)")
+    }
+
+    func atmoReply(_ p: [String]) {
+        atmoStatus = "已应用，立即生效"
     }
 
     /// 连上圆屏时把所有设置发一遍

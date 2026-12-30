@@ -2552,10 +2552,12 @@ struct ContentView: View {
             .pickerStyle(.segmented)
             if settings.atmoWxMode == 1 {
                 HStack {
-                    Text("手动天气").foregroundColor(AppTheme.text)
+                    Text("手动粒子 / 天气").foregroundColor(AppTheme.text)
                     Spacer()
-                    Picker("手动天气", selection: $settings.atmoWxManual) {
-                        Text("无").tag(0); Text("雨").tag(1); Text("雪").tag(2); Text("雾").tag(3); Text("晴夜星尘").tag(4)
+                    Picker("手动粒子 / 天气", selection: $settings.atmoWxManual) {
+                        ForEach(0..<Settings.atmoWxNames.count, id: \.self) { i in
+                            Text(Settings.atmoWxNames[i]).tag(i)
+                        }
                     }
                 }
             }
@@ -2564,9 +2566,12 @@ struct ContentView: View {
                 Text("轻").tag(0); Text("标准").tag(1); Text("浓").tag(2)
             }
             .pickerStyle(.segmented)
+            Toggle("圆弧微徽与高定节日车标", isOn: $settings.atmoShowCrest).foregroundColor(AppTheme.text).tint(ContentView.cyan)
+            Toggle("待机表盘轻叠加粒子", isOn: $settings.atmoStandby).foregroundColor(AppTheme.text).tint(ContentView.cyan)
             Toggle("锁定皮肤（节日/天气不打扰）", isOn: $settings.atmoLock).foregroundColor(AppTheme.text).tint(ContentView.pink)
             if !settings.atmoDesc.isEmpty { Text(settings.atmoDesc).font(.caption2).foregroundColor(ContentView.sub) }
-            Text("氛围只叠加粒子与挂件，不换地图主题；高速自动减密度，HUD 永远在氛围之上。").font(.caption2).foregroundColor(ContentView.sub)
+            Text(settings.atmoStatus).font(.caption2).foregroundColor(ContentView.sub)
+            Text("A1 圆弧微徽 + B1 高定立体涂装车标 + 通透玻璃细镶边，不遮挡导航视野；开启待机叠加后在表盘即可即时预览粒子。需固件 musicA.252+。").font(.caption2).foregroundColor(ContentView.sub)
         }
     }
     private var favoritesCard: some View {
