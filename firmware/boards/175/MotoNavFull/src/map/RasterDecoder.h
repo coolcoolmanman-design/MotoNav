@@ -464,10 +464,16 @@ static void cvrExtractColors(const uint16_t *src, int w, int h) {
 }
 
 // 共享 PSRAM JPEGDEC（零内部 RAM 占用）供 CVR v2 (240²) 与 CFQ v2 (128²) 解码
+// musicA.245：表盘底图独立使用 wfJpegDec + wfJpgRam（开机预分配），绝不与音乐封面共用状态，
+// 每次解码前强制清零并重新构造，且优先拷入 PSRAM 走 openRAM 避免运行期 Flash 缓存/BLE/NVS 竞争导致底图缺失！
 static JPEGDEC *cvrJpeg = nullptr;
+static JPEGDEC *wfJpegDec = nullptr;
+static uint8_t *wfJpgRam = nullptr;
+static const uint32_t WF_JPG_RAM_CAP = 24576u;
 static uint16_t *cvrJpegDst = nullptr;
 static int cvrJpegStride = 0;
 static int cvrJpegMaxW = 0, cvrJpegMaxH = 0;
+static uint32_t cvrJpegNonBlack = 0;
 
 static int cvrJpegCb(JPEGDRAW *pDraw) {
   if (!cvrJpegDst) return 0;
@@ -480,10 +486,24 @@ static int cvrJpegCb(JPEGDRAW *pDraw) {
   uint16_t *dst = cvrJpegDst + (size_t)y0 * cvrJpegStride + x0;
   for (int r = 0; r < ch; r++) {
     memcpy(dst, src, (size_t)cw * 2);
+    if (cvrJpegNonBlack < 512u) {
+      for (int c = 0; c < cw; c += 2) if (src[c] != 0) cvrJpegNonBlack++;
+    }
     dst += cvrJpegStride;
     src += w;
   }
   return 1;
+}
+
+static void wfJpegPrealloc() {
+  if (!wfJpegDec) {
+    void *mem = ps_malloc(sizeof(JPEGDEC));
+    if (!mem) mem = malloc(sizeof(JPEGDEC));
+    if (mem) { memset(mem, 0, sizeof(JPEGDEC)); wfJpegDec = new (mem) JPEGDEC(); }
+  }
+  if (!wfJpgRam) {
+    wfJpgRam = (uint8_t *)ps_malloc(WF_JPG_RAM_CAP);
+  }
 }
 
 static bool cvrJpegDecode(const uint8_t *jpg, uint32_t jpgLen, uint16_t *dst,
@@ -493,7 +513,11 @@ static bool cvrJpegDecode(const uint8_t *jpg, uint32_t jpgLen, uint16_t *dst,
     void *mem = ps_malloc(sizeof(JPEGDEC));
     if (!mem) mem = malloc(sizeof(JPEGDEC));
     if (!mem) return false;
+    memset(mem, 0, sizeof(JPEGDEC));
     cvrJpeg = new (mem) JPEGDEC();
+  } else {
+    memset(cvrJpeg, 0, sizeof(JPEGDEC));
+    new (cvrJpeg) JPEGDEC();
   }
   if (!cvrJpeg->openRAM((uint8_t *)jpg, (int)jpgLen, cvrJpegCb)) return false;
   int jw = cvrJpeg->getWidth(), jh = cvrJpeg->getHeight();
@@ -505,6 +529,7 @@ static bool cvrJpegDecode(const uint8_t *jpg, uint32_t jpgLen, uint16_t *dst,
   cvrJpegStride = jw;
   cvrJpegMaxW = jw;
   cvrJpegMaxH = jh;
+  cvrJpegNonBlack = 0;
   cvrJpeg->setPixelType(RGB565_LITTLE_ENDIAN);
   bool ok = (cvrJpeg->decode(0, 0, 0) == 1);
   cvrJpeg->close();
@@ -513,43 +538,58 @@ static bool cvrJpegDecode(const uint8_t *jpg, uint32_t jpgLen, uint16_t *dst,
   return ok;
 }
 
-// musicA.242：PROGMEM/Flash 内置底图专用解码（优先 openFLASH，失败回退 openRAM 并输出精确错误码）
+// musicA.245：表盘底图专用独立解码器（独立 wfJpegDec + 每次重置状态 + PSRAM 暂存 openRAM 避开 Flash 缓存竞争 + openFLASH 兜底）
 static bool cvrJpegDecodeFlash(const uint8_t *jpg, uint32_t jpgLen, uint16_t *dst,
                                int maxW, int maxH, int &outW, int &outH) {
   if (!jpg || jpgLen < 16 || !dst) return false;
-  if (!cvrJpeg) {
+  wfJpegPrealloc();
+  JPEGDEC *dec = wfJpegDec ? wfJpegDec : cvrJpeg;
+  if (!dec) {
     void *mem = ps_malloc(sizeof(JPEGDEC));
     if (!mem) mem = malloc(sizeof(JPEGDEC));
     if (!mem) return false;
-    cvrJpeg = new (mem) JPEGDEC();
+    memset(mem, 0, sizeof(JPEGDEC));
+    wfJpegDec = new (mem) JPEGDEC();
+    dec = wfJpegDec;
   }
-  bool opened = (cvrJpeg->openFLASH(jpg, (int)jpgLen, cvrJpegCb) == 1);
-  if (!opened) opened = (cvrJpeg->openRAM((uint8_t *)jpg, (int)jpgLen, cvrJpegCb) == 1);
-  if (!opened) {
-    Serial.printf("[WF-JPG] open fail err=%d len=%u\n", cvrJpeg->getLastError(), (unsigned)jpgLen);
-    return false;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    memset(dec, 0, sizeof(JPEGDEC));
+    new (dec) JPEGDEC();
+    bool opened = false;
+    if (attempt == 0 && wfJpgRam && jpgLen <= WF_JPG_RAM_CAP) {
+      memcpy(wfJpgRam, jpg, jpgLen);
+      opened = (dec->openRAM(wfJpgRam, (int)jpgLen, cvrJpegCb) == 1);
+    }
+    if (!opened) opened = (dec->openFLASH(jpg, (int)jpgLen, cvrJpegCb) == 1);
+    if (!opened) opened = (dec->openRAM((uint8_t *)jpg, (int)jpgLen, cvrJpegCb) == 1);
+    if (!opened) {
+      Serial.printf("[WF-JPG] open fail try=%d err=%d len=%u\n", attempt, dec->getLastError(), (unsigned)jpgLen);
+      continue;
+    }
+    int jw = dec->getWidth(), jh = dec->getHeight();
+    if (jw <= 0 || jh <= 0 || jw > maxW || jh > maxH) {
+      Serial.printf("[WF-JPG] bad dim %dx%d\n", jw, jh);
+      dec->close();
+      continue;
+    }
+    cvrJpegDst = dst;
+    cvrJpegStride = jw;
+    cvrJpegMaxW = jw;
+    cvrJpegMaxH = jh;
+    cvrJpegNonBlack = 0;
+    dec->setPixelType(RGB565_LITTLE_ENDIAN);
+    bool ok = (dec->decode(0, 0, 0) == 1);
+    int err = dec->getLastError();
+    dec->close();
+    cvrJpegDst = nullptr;
+    if (ok && cvrJpegNonBlack > 16u) {
+      outW = jw; outH = jh;
+      return true;
+    }
+    Serial.printf("[WF-JPG] decode fail try=%d ok=%d err=%d nb=%u len=%u dim=%dx%d\n",
+                  attempt, (int)ok, err, (unsigned)cvrJpegNonBlack, (unsigned)jpgLen, jw, jh);
   }
-  int jw = cvrJpeg->getWidth(), jh = cvrJpeg->getHeight();
-  if (jw <= 0 || jh <= 0 || jw > maxW || jh > maxH) {
-    Serial.printf("[WF-JPG] bad dim %dx%d\n", jw, jh);
-    cvrJpeg->close();
-    return false;
-  }
-  cvrJpegDst = dst;
-  cvrJpegStride = jw;
-  cvrJpegMaxW = jw;
-  cvrJpegMaxH = jh;
-  cvrJpeg->setPixelType(RGB565_LITTLE_ENDIAN);
-  bool ok = (cvrJpeg->decode(0, 0, 0) == 1);
-  int err = cvrJpeg->getLastError();
-  cvrJpeg->close();
-  cvrJpegDst = nullptr;
-  if (!ok) {
-    Serial.printf("[WF-JPG] decode fail err=%d len=%u dim=%dx%d\n", err, (unsigned)jpgLen, jw, jh);
-    return false;
-  }
-  outW = jw; outH = jh;
-  return true;
+  return false;
 }
 
 // 仅旧 App CVR v1 (128²) 兜底上采样；新版 v2 (240²) 直采 coverImg 跳过此步并省 408KB PSRAM

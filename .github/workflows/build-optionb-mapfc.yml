@@ -145,14 +145,18 @@ jobs:
           cat > /tmp/fw_notes.md <<'EOF'
           ## MotoNav 双模圆屏固件 musicA.245 (Draft · Beeline 极速满帧优化 + 音乐全套修复 + 全表盘体检 + 实时路网待机)
 
-          ### 0. Beeline 极简线稿导航（样式 #20）7× 极速提帧（解决实测卡顿）
-          - **根因定位**：旧版每帧调用两次全屏 `wfSdfArc` 扫描 43.4 万像素算 `sqrtf/atan2f`（单核耗时 ~50ms）+ 冗余整屏 `fillScreen`（~7ms）+ 无 SRAM 行缓冲直写 PSRAM + 底部 7.3 万像素二次读改写羽化 + `iconHalo` 5× 重画大箭头 + 转向限速 `3.5°/帧`；
-          - **5 重彻底提速**：
-            1. 新增弦段扫环 `beeDrawOuterArc`（仅扫环形 ~4,500 像素，零 `atan2f`，`<0.5ms` 替代 50ms `wfSdfArc`）；
-            2. `rasterBeelineRows` 改用 SRAM 行缓冲 + `d2>>8` 查表零 `sqrtf` + 双核融合底部羽化（2 核 ~4ms）；
-            3. 有合格栅格时跳过冗余整屏 `fillScreen`；
-            4. 取消大箭头 5× `iconHalo` 冗余描边、仅紧致羽化底部数字区；
-            5. 将 Beeline 纳入 `fastRot`（150°/s 丝滑跟手转向），整帧绘制从 ~85ms 压至 ~10ms 跑满 80MHz 屏幕上限。
+          ### 0. Beeline 极简线稿导航（样式 #20）7× 极速提帧 + 根治运行一段时间后表盘图像缺失
+          - **根治运行期部分表盘图像缺失**：
+            1. 定位双根因：表盘 `wfBaseBuf (434KB)` 原先懒分配（运行导航/音乐/吧唧后 PSRAM 碎片易分配失败），且与音乐封面（`CVR`/`CFQ` `openRAM`）共用同一 `JPEGDEC` 实例未重置状态、直读 Flash MMAP 易受 BLE/NVS 缓存竞争影响；
+            2. 开机早期预分配 `wfBaseBuf`、独立表盘解码器 `wfJpegDec` 与 32KB PSRAM 暂存 `wfJpgRam`；每次解码强制清零重置 `JPEGDEC` 并先拷入 PSRAM 走 `openRAM`（附 `openFLASH` 重试与非黑像素自检）；极端内存不足时直解到帧缓冲兜底，杜绝任何运行期丢图。
+          - **Beeline 7× 极速提帧（解决实测卡顿）**：
+            - **根因定位**：旧版每帧调用两次全屏 `wfSdfArc` 扫描 43.4 万像素算 `sqrtf/atan2f`（单核耗时 ~50ms）+ 冗余整屏 `fillScreen`（~7ms）+ 无 SRAM 行缓冲直写 PSRAM + 底部 7.3 万像素二次读改写羽化 + `iconHalo` 5× 重画大箭头 + 转向限速 `3.5°/帧`；
+            - **5 重彻底提速**：
+              1. 新增弦段扫环 `beeDrawOuterArc`（仅扫环形 ~4,500 像素，零 `atan2f`，`<0.5ms` 替代 50ms `wfSdfArc`）；
+              2. `rasterBeelineRows` 改用 SRAM 行缓冲 + `d2>>8` 查表零 `sqrtf` + 双核融合底部羽化（2 核 ~4ms）；
+              3. 有合格栅格时跳过冗余整屏 `fillScreen`；
+              4. 取消大箭头 5× `iconHalo` 冗余描边、仅紧致羽化底部数字区；
+              5. 将 Beeline 纳入 `fastRot`（150°/s 丝滑跟手转向），整帧绘制从 ~85ms 压至 ~10ms 跑满 80MHz 屏幕上限。
 
           ### 1. 全面根治 12 款表盘底图丢失（CI 真机 `JPEGDEC` 库 100% 解码验证）
           - **Modular Ultra / Infograph / Solar Analog** 改为原生矢量 + RGB565 Bayer 消色带直渲并缓存进 `wfBaseBuf`（零 JPEG 振铃、零色带、4 方向无损旋转，永不丢失底图）；

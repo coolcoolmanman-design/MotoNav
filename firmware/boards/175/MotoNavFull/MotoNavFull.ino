@@ -232,7 +232,8 @@ void setup() {
     Serial.println("[WIFI3D] start failed, continuing in BLE mode");
   }
   applyFace(faceId);                                   // v7.12.10 待机页可换表盘：按保存的 faceId 选背景
-  wfLoadNvs();                                         // musicA.238 恢复 12 款暗夜 OLED 表盘 NVS 配置
+  wfPreallocBufs();                                    // musicA.245：开机早期预分配表盘底图缓存与独立 JPEG 解码器，永不因运行期内存碎片丢图
+  wfLoadNvs();                                         // musicA.238 恢复 13 款暗夜 OLED 表盘 NVS 配置
   drawWaiting(WAIT_NOLINK);
   flushSync();
   needFlush = false;

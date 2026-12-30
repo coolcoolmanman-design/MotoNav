@@ -517,36 +517,17 @@ static void wfTintCalifornia(uint16_t *buf, uint8_t mode) {
   }
 }
 
-static bool wfEnsureBase(uint8_t face, uint8_t variant, uint8_t pal) {
-  uint8_t effKeyVar = variant, effKeyPal = pal;
-  if (face == 2 || face == 9) { effKeyVar = 0; effKeyPal = 0; }
-  else if (face == 3 || face == 4 || face == 5 || face == 7) { effKeyVar = variant & 1; effKeyPal = 0; }
-  else if (face == 6) { effKeyVar = variant & 3; effKeyPal = 0; }
-  else if (face == 8) { effKeyVar = variant % 3; effKeyPal = 0; }
-  else if (face == 1) { effKeyVar = variant & 1; effKeyPal = (variant & 1) ? 1 : (pal % 5); }
-  else return false;
-
-  uint32_t key = ((uint32_t)face << 12) | ((uint32_t)effKeyVar << 4) | effKeyPal;
+// musicA.245：开机早期预分配表盘常驻底图缓存与独立 JPEG 解码器，彻底避免运行一段时间后 PSRAM 碎片/耗尽导致底图分配失败
+static void wfPreallocBufs() {
   if (!wfBaseBuf) wfBaseBuf = (uint16_t *)ps_malloc((size_t)LCD_WIDTH * LCD_HEIGHT * 2);
-  if (!wfBaseBuf) return false;
-  if (wfBaseKey == key) return true;
+  wfJpegPrealloc();
+}
 
-  wfNikeBakeHash = 0xFFFFFFFFu;
-  if (face == 1) {
-    wfBuildUltraBase(wfBaseBuf, WF_PALS[effKeyPal % 5].pri);
-    wfBaseKey = key;
-    return true;
-  }
-  if (face == 2) {
-    wfBuildInfographBase(wfBaseBuf);
-    wfBaseKey = key;
-    return true;
-  }
-  if (face == 6) {
-    wfBuildSolarBase(wfBaseBuf, effKeyVar);
-    wfBaseKey = key;
-    return true;
-  }
+static bool wfRenderBaseInto(uint16_t *dst, uint8_t face, uint8_t effKeyVar, uint8_t effKeyPal) {
+  if (!dst) return false;
+  if (face == 1) { wfBuildUltraBase(dst, WF_PALS[effKeyPal % 5].pri); return true; }
+  if (face == 2) { wfBuildInfographBase(dst); return true; }
+  if (face == 6) { wfBuildSolarBase(dst, effKeyVar); return true; }
 
   const uint8_t *jpg = nullptr; uint32_t jlen = 0;
   switch (face) {
@@ -562,12 +543,37 @@ static bool wfEnsureBase(uint8_t face, uint8_t variant, uint8_t pal) {
     default: return false;
   }
   int jw = 0, jh = 0;
-  if (!cvrJpegDecodeFlash(jpg, jlen, wfBaseBuf, LCD_WIDTH, LCD_HEIGHT, jw, jh)) {
+  if (!cvrJpegDecodeFlash(jpg, jlen, dst, LCD_WIDTH, LCD_HEIGHT, jw, jh)) return false;
+  if (face == 7 && effKeyVar) wfTintGmtSprite(dst);
+  else if (face == 8 && effKeyVar != 0) wfTintCalifornia(dst, effKeyVar);
+  return true;
+}
+
+static bool wfNormalizeBaseKey(uint8_t face, uint8_t variant, uint8_t pal, uint8_t &ev, uint8_t &ep) {
+  ev = variant; ep = pal;
+  if (face == 2 || face == 9) { ev = 0; ep = 0; }
+  else if (face == 3 || face == 4 || face == 5 || face == 7) { ev = variant & 1; ep = 0; }
+  else if (face == 6) { ev = variant & 3; ep = 0; }
+  else if (face == 8) { ev = variant % 3; ep = 0; }
+  else if (face == 1) { ev = variant & 1; ep = (variant & 1) ? 1 : (pal % 5); }
+  else return false;
+  return true;
+}
+
+static bool wfEnsureBase(uint8_t face, uint8_t variant, uint8_t pal) {
+  uint8_t effKeyVar = 0, effKeyPal = 0;
+  if (!wfNormalizeBaseKey(face, variant, pal, effKeyVar, effKeyPal)) return false;
+
+  uint32_t key = ((uint32_t)face << 12) | ((uint32_t)effKeyVar << 4) | effKeyPal;
+  if (!wfBaseBuf) wfBaseBuf = (uint16_t *)ps_malloc((size_t)LCD_WIDTH * LCD_HEIGHT * 2);
+  if (!wfBaseBuf) return false;
+  if (wfBaseKey == key) return true;
+
+  wfNikeBakeHash = 0xFFFFFFFFu;
+  if (!wfRenderBaseInto(wfBaseBuf, face, effKeyVar, effKeyPal)) {
     wfBaseKey = 0xFFFFFFFFu;
     return false;
   }
-  if (face == 7 && effKeyVar) wfTintGmtSprite(wfBaseBuf);
-  else if (face == 8 && effKeyVar != 0) wfTintCalifornia(wfBaseBuf, effKeyVar);
   wfBaseKey = key;
   return true;
 }
@@ -607,6 +613,19 @@ static bool wfEnsureNikeBaked(const WfFaceCfg &c, uint16_t nkCol) {
 static inline void wfBlitBase() {
   uint16_t *fb = gfx->getFramebuffer();
   if (fb && wfBaseBuf) memcpy(fb, wfBaseBuf, (size_t)LCD_WIDTH * LCD_HEIGHT * 2);
+}
+
+// musicA.245：wfEnsureBase 成功则整帧拷贝缓存；失败时（如极端内存不足）直接渲染到帧缓冲，永不黑屏
+static void wfBlitOrDirect(uint8_t f, uint8_t v, uint8_t p) {
+  if (wfEnsureBase(f, v, p)) {
+    wfBlitBase();
+  } else {
+    uint16_t *fb = gfx->getFramebuffer();
+    uint8_t ev = 0, ep = 0;
+    if (!fb || !wfNormalizeBaseKey(f, v, p, ev, ep) || !wfRenderBaseInto(fb, f, ev, ep)) {
+      gfx->fillScreen(C_BLACK);
+    }
+  }
 }
 
 static inline void wfBlitBaseDisc(int cx, int cy, int r) {
@@ -1645,7 +1664,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
     // -------- 1: Modular Ultra (高清 120 格夜视外圈 + 7 大槽) --------
     case 1: {
       uint16_t pri = (c.variant & 1) ? WF_PALS[1].pri : pal.pri;
-      if (wfEnsureBase(1, c.variant, c.pal)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+      wfBlitOrDirect(1, c.variant, c.pal);
       if (hasClk) {
         float sa = (S * 6.0f - 90.0f) * 0.01745329f;
         aaDisc(CX + cosf(sa) * 221.0f, CX + sinf(sa) * 221.0f, 4.6f, C_WHITE);
@@ -1663,7 +1682,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
 
     // -------- 2: Infograph 图文暗夜（97% 满屏 1B 宽光带 + 顶置弯曲中文日程/日期 + 完整 360° 刻度环） --------
     case 2: {
-      if (wfEnsureBase(2, 0, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+      wfBlitOrDirect(2, 0, 0);
       uint16_t mono = (c.variant & 1) ? 0xE73C : 0;
       // 12 点最顶端弧轨（r=212.5, y≈21）：优先弯曲显示 iOS 推送的中文日程（「今天无日程」/「14:30 评审」），未同步时弯曲显示 TUE 29！
       if (imgs[11].showW > 0) {
@@ -1683,7 +1702,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
     // -------- 3: Wayfinder 暗夜寻路者（完整 360° 战术罗盘 + 2 条 1B 21px 宽光带 + 3 大内子盘） --------
     case 3: {
       bool compMode = (c.variant & 1) != 0;
-      if (wfEnsureBase(3, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+      wfBlitOrDirect(3, c.variant, 0);
       uint16_t pri = pal.pri;
       if (compMode) {
         char hb[16]; snprintf(hb, sizeof(hb), "%s %d~", wfDirLabel(wfHeadingDeg), wfHeadingDeg);
@@ -1702,7 +1721,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
 
     // -------- 4: Hermès 爱马仕暗夜（高清幸运马 + 自动眨眼 / 黑橙斜拼 + 立体指针） --------
     case 4: {
-      if (wfEnsureBase(4, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+      wfBlitOrDirect(4, c.variant, 0);
       if (!(c.variant & 1)) {
         bool blink = (wfUiMode == 0) && ((now / 3400UL) % 4 == 0) && ((now % 3400UL) < 180UL);
         wfHermesBlinkShown = blink;
@@ -1721,7 +1740,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
     case 5: {
       uint16_t nk = pal.nike;
       if (c.variant & 1) {
-        if (wfEnsureBase(5, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+        wfBlitOrDirect(5, c.variant, 0);
         wfScaledTextC(WF_NIKE, hhStr, 316, 218, 1.24f, 1.24f, C_WHITE, true);
         wfScaledTextC(WF_NIKE, mmStr, 302, 316, 1.24f, 1.24f, C_WHITE, true);
         for (uint8_t q = 0; q < 4; q++) wfDrawCornerArc1B(q, c.slots[q], nk);
@@ -1729,7 +1748,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
         if (wfEnsureNikeBaked(c, nk)) {
           wfBlitBase();
         } else {
-          gfx->fillScreen(C_BLACK);
+          wfBlitOrDirect(5, 0, 0);
           for (uint8_t q = 0; q < 4; q++) wfDrawCornerArc1B(q, c.slots[q], nk);
         }
         wfDrawNikeGlobeCore(now, hhStr, mmStr);
@@ -1739,7 +1758,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
 
     // -------- 6: Solar Analog 暗夜日晷（Bayer 消色带钴蓝光影 + 大胶囊） --------
     case 6: {
-      if (wfEnsureBase(6, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+      wfBlitOrDirect(6, c.variant, 0);
       wfDrawCompPill(158, 114, 150, 38, c.slots[0], 0x967F);
       wfDrawCompPill(158, 314, 150, 38, c.slots[1], 0x967F);
       wfDrawProHands(CX, CX, 186, H, Mi, S, 0x3DFD);
@@ -1748,7 +1767,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
 
     // -------- 7: GMT 百事圈 / 雪碧圈（大号 24h 表圈 + 大号 3 点日历 + GMT 副针） --------
     case 7: {
-      if (wfEnsureBase(7, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+      wfBlitOrDirect(7, c.variant, 0);
       wfTextC(WF_F24, String(D), 331, 233, C_WHITE);
       wfDrawCompCircle(146, 233, 38, c.slots[0], 0, false, now);
       wfDrawCompCircle(233, 314, 38, c.slots[1], 0, false, now);
@@ -1758,7 +1777,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
 
     // -------- 8: California 加利福尼亚（Bayer 消色带 + 大号混排字 + 大子盘） --------
     case 8: {
-      if (wfEnsureBase(8, c.variant, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+      wfBlitOrDirect(8, c.variant, 0);
       wfDrawCompPill(158, 118, 150, 38, c.slots[0], 0xFDE4);
       wfDrawCompCircle(233, 308, 42, c.slots[1], 0, false, now);
       wfDrawProHands(CX, CX, 182, H, Mi, S, 0xFDE4);
@@ -1767,7 +1786,7 @@ static void wfRenderFace(uint8_t idx, unsigned long now) {
 
     // -------- 9: Metropolitan 大都会（Bayer 消色带英伦暗墨绿 + 大号拉伸数字） --------
     case 9: {
-      if (wfEnsureBase(9, 0, 0)) wfBlitBase(); else gfx->fillScreen(C_BLACK);
+      wfBlitOrDirect(9, 0, 0);
       wfDrawCompPill(161, 304, 144, 38, c.slots[0], 0x8775);
       wfDrawProHands(CX, CX, 184, H, Mi, S, 0xE73C);
       break;

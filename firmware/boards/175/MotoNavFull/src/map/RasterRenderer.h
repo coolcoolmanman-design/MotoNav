@@ -409,7 +409,7 @@ void __attribute__((optimize("O3"))) rasterBeelineRows(int y0, int y1, int step)
         if (!color) continue;
         const int dxi = x - CX;
         const uint32_t d2 = (uint32_t)(dxi * dxi + dy2);
-        uint32_t fa = (d2 > 152u * 152u) ? beeFadeD2Lut[min(255u, d2 >> 8)] : 255u;
+        uint32_t fa = (d2 > 152u * 152u) ? beeFadeD2Lut[min((uint32_t)255u, d2 >> 8)] : 255u;
         if (botKeep < 255u) fa = (fa * botKeep) >> 8;
         if (fa >= 252u) line[x] = color;
         else if (fa > 4u) line[x] = beeScale565(color, fa);
@@ -430,7 +430,7 @@ void __attribute__((optimize("O3"))) rasterBeelineRows(int y0, int y1, int step)
         if (!color) continue;
         const int dxi = x - CX;
         const uint32_t d2 = (uint32_t)(dxi * dxi + dy2);
-        uint32_t fa = (d2 > 152u * 152u) ? beeFadeD2Lut[min(255u, d2 >> 8)] : 255u;
+        uint32_t fa = (d2 > 152u * 152u) ? beeFadeD2Lut[min((uint32_t)255u, d2 >> 8)] : 255u;
         if (botKeep < 255u) fa = (fa * botKeep) >> 8;
         if (fa >= 252u) line[x] = color;
         else if (fa > 4u) line[x] = beeScale565(color, fa);
