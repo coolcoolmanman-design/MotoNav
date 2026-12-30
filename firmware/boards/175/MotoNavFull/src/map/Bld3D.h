@@ -491,7 +491,7 @@ static void bld3dCollectSet(const Bld3DSet &s, float cx, float cy, float sc, flo
   }
 }
 
-void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, float cs, float sn) {
+void bld3dDraw(float cx, float cy, float sc, float cs, float sn) {
   const bool pr = isPrismStyle();
   const bool gl = isGlassStyle();
   if (!(pr || gl) || !t3dActive) return;
@@ -716,7 +716,7 @@ void __attribute__((optimize("O3"))) bld3dDraw(float cx, float cy, float sc, flo
 }
 
 // musicA.248：样式1「罪恶都市」高速 2D 矢量建筑脚印（单遍 32 位屋顶填充 + 1px 锐利轮廓，跳过冗余阴影遍、上限 100 栋，~2ms）
-void __attribute__((optimize("O3"))) bld2dDrawFootprints(float cx, float cy, float sc, float cs, float sn) {
+void bld2dDrawFootprints(float cx, float cy, float sc, float cs, float sn) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
   const bool curOk = bld3dCur.valid && (bld3dCur.frame == posFrame || bld3dCur.frame == mapFrame || bld3dCur.frame == rasterFrame);

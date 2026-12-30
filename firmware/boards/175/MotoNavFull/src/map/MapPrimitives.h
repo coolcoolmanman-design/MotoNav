@@ -186,7 +186,7 @@ void __attribute__((optimize("O3"))) viceAAQuad(const float *px, const float *py
   }
 }
 
-void __attribute__((optimize("O3"))) viceAACircle(float cx, float cy, float radius, uint16_t color) {
+void viceAACircle(float cx, float cy, float radius, uint16_t color) {
   uint16_t *fb = gfx->getFramebuffer();
   int ya = max(0, (int)floorf(cy - radius - 1)), yb = min(LCD_HEIGHT - 1, (int)ceilf(cy + radius + 1));
   float outer = radius + 0.5f, inner = fmaxf(0, radius - 0.5f);
@@ -213,7 +213,7 @@ void __attribute__((optimize("O3"))) viceAACircle(float cx, float cy, float radi
   }
 }
 
-void __attribute__((optimize("O3"))) mapPolyline(const float *xs, const float *ys, int n, float w, uint16_t c, bool caps) {
+void mapPolyline(const float *xs, const float *ys, int n, float w, uint16_t c, bool caps) {
   bool vice = isViceLikeStyle();
   if (vice) initViceSampling();
   float r = w / 2;
@@ -691,24 +691,14 @@ void dnGlassPlayer(float x, float y) {
   gfx->fillTriangle(x, y - 10, x, y - 0.5f, x - 9.0f, y + 5.5f, core);
 }
 
-// musicA.150 样式16：底部渐变遮罩（参考稿路名/底部胶囊下方的地面压到近黑）
-// musicA.217 借鉴实拍：托底提前到 y330 并改 0.7 次幂曲线，路名（中心 y364）整行落在压暗区，
-// 昼间浅底白字同样可读；底部峰值压暗 175（保留 80），中性黑不随节日换色。
-void __attribute__((optimize("O3"))) dnGlassBottomScrim() {
+static void dnGlassScrimSpan(int y0, int y1, const uint8_t *kLut) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
-  const int y0 = 330, y1 = LCD_HEIGHT;
-  static uint8_t botK[LCD_HEIGHT - 330];
-  static bool botInit = false;
-  if (!botInit) {
-    for (int y = y0; y < y1; y++) botK[y - y0] = (uint8_t)(255 - (int)(175.0f * powf((float)(y - y0) / (y1 - y0), 0.7f)));
-    botInit = true;
-  }
   uint16_t buf[LCD_WIDTH];
   for (int y = y0; y < y1; y++) {
     const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
     if (xa > xb) continue;
-    const int k = botK[y - y0];
+    const int k = kLut[y - y0];
     const int len = xb - xa + 1;
     uint16_t *row = fb + (size_t)y * LCD_WIDTH + xa;
     memcpy(buf, row, (size_t)len * 2);
@@ -720,32 +710,22 @@ void __attribute__((optimize("O3"))) dnGlassBottomScrim() {
   }
 }
 
-// ---- musicA.147c 样式16：顶部「深色渐变遮罩」（参考图文案里写的「深色渐变顶遮罩」）----
-// 上方最浓、向下一路淡出，HUD 文字压在上面才不会和亮色路网打起来。
-// musicA.231：仅处理圆内有效区间 [xa..xb] + SRAM 行缓冲，节省 ~55% PSRAM 读写。
-void __attribute__((optimize("O3"))) dnGlassTopScrim() {
-  uint16_t *fb = gfx->getFramebuffer();
-  if (!fb) return;
-  const int yEnd = 132;
-  const int peak = 158;
-  static uint8_t dnScrimA[yEnd];
-  static bool dnScrimInit = false;
-  if (!dnScrimInit) {
-    for (int y = 0; y < yEnd; y++) dnScrimA[y] = (uint8_t)fminf(255.0f, peak * powf((float)(yEnd - y) / yEnd, 0.78f) + 0.5f);
-    dnScrimInit = true;
+void dnGlassBottomScrim() {
+  static uint8_t botK[LCD_HEIGHT - 330];
+  static bool botInit = false;
+  if (!botInit) {
+    for (int y = 330; y < LCD_HEIGHT; y++) botK[y - 330] = (uint8_t)(255 - (int)(175.0f * powf((float)(y - 330) / (LCD_HEIGHT - 330), 0.7f)));
+    botInit = true;
   }
-  uint16_t buf[LCD_WIDTH];
-  for (int y = 0; y < yEnd; y++) {
-    const int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
-    if (xa > xb) continue;
-    const int k = 255 - dnScrimA[y];
-    const int len = xb - xa + 1;
-    uint16_t *row = fb + (size_t)y * LCD_WIDTH + xa;
-    memcpy(buf, row, (size_t)len * 2);
-    for (int i = 0; i < len; i++) {
-      const uint16_t c = buf[i];
-      buf[i] = (uint16_t)(((((c >> 11) & 0x1F) * k) >> 8 << 11) | ((((c >> 5) & 0x3F) * k) >> 8 << 5) | (((c & 0x1F) * k) >> 8));
-    }
-    memcpy(row, buf, (size_t)len * 2);
+  dnGlassScrimSpan(330, LCD_HEIGHT, botK);
+}
+
+void dnGlassTopScrim() {
+  static uint8_t topK[132];
+  static bool topInit = false;
+  if (!topInit) {
+    for (int y = 0; y < 132; y++) topK[y] = (uint8_t)(255 - (int)fminf(255.0f, 158.0f * powf((float)(132 - y) / 132.0f, 0.78f) + 0.5f));
+    topInit = true;
   }
+  dnGlassScrimSpan(0, 132, topK);
 }

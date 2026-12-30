@@ -29,7 +29,7 @@ static void drawBeelineChevron(int cx, int cy) {
 }
 
 // musicA.245：极速环带弦段扫描外圈进度弧（仅扫 ~4,500 环形像素，零 atan2f/每像素 sqrtf，<0.5ms 替代 50ms wfSdfArc！）
-static void __attribute__((optimize("O3"))) beeDrawOuterArc(float frac, uint16_t trackCol, uint16_t fgCol, bool fullCircle) {
+static void beeDrawOuterArc(float frac, uint16_t trackCol, uint16_t fgCol, bool fullCircle) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb) return;
   const float rIn = 226.5f, rOut = 230.5f;
@@ -225,10 +225,10 @@ void drawMapFrame() {
   if (p3dOn || mfcOn) useRaster = false;
   // 路线/幽灵仍要求 frame 对齐，避免串进上一次导航的线。
   const bool routeOK = !cruiseOn && routeN > 1 && routeFrame == posFrame;
-  // musicA.248：卫星图拉近视角（匹配 Z=17 1.625m/px 高清底图），其它栅格按 mpp 限上限
+  // musicA.249：卫星图近景视野曲线（匹配 half=800m / 2.0m/px 高清底图），其它栅格按 mpp 限上限
   const float rasMaxS = (rasHasPal && rasMpp > 0.01f && rasMpp <= 3.5f) ? 0.72f : 0.6f;
   float speedS = (themeIdx == ST_SAT)
-      ? constrain(1.02f - posKmh * 0.0055f, 0.56f, 0.92f)
+      ? constrain(0.96f - posKmh * 0.0050f, 0.54f, 0.88f)
       : constrain(0.85f - posKmh * 0.006f, 0.38f, useRaster ? rasMaxS : 0.85f);
   // musicA.80 Option A · 微远推：导航/巡航会话 + 开关开 + 低速延时进入；
   // viewScale 在近端(停车跟车) ↔ 微远端之间 3–20s 呼吸；起步立刻交回车速公式；等待态藏网格。
@@ -286,7 +286,7 @@ void drawMapFrame() {
   const bool zoomable = isZoomableStyle();
   if (zoomable) {
     if (mapZoomManual) {
-      const float maxZM = (themeIdx == ST_SAT) ? 900.0f : PRISM_ZOOM_MAX_M;
+      const float maxZM = (themeIdx == ST_SAT) ? 950.0f : PRISM_ZOOM_MAX_M;
       targetS = PRISM_ZOOM_REF_PX / constrain(mapZoomRangeM, PRISM_ZOOM_MIN_M, maxZM);
       zoomTau = mapZoomGesture ? 0.08f : 0.22f;         // 单指拖动缩放即时跟手，松手平滑定格
     } else if (prism3d) {
@@ -361,49 +361,59 @@ void drawMapFrame() {
       int np = min((int)featNp[i], 180);
       vec3dDrawPoly(mapShow + featOff[i], np, lx, ly, sc, cs, sn, (cls & 0x7F) == 11 ? vWater : vPark, vHaze, ryNear, ryMax, polyBudget);
     }
-    // 2) 单遍高速 3D 透视分级矢量道路（每顶点只投影 1 次 + 屏幕微段合并 + 仅近景主干道加路缘 + 严格段预算）
+    // 2) 分级预算双遍 3D 透视矢量道路：先画支路/次干（预算独立），再画主干/高架压顶（永不被支路耗尽预算而缺失！）
     const float w3d[6] = {0, 15.5f, 12.0f, 8.8f, 6.0f, 4.5f};
-    const bool skipSmall = (sc < 0.48f) || bld3dTurning;
-    int segBudget = bld3dTurning ? 210 : 320;
-    for (int i = 0; i < mapFeatN && segBudget > 0; i++) {
-      uint8_t cls = featCls[i];
-      if (cls & 0x80) continue;
-      int c = cls & 0x7F;
-      if (c < 1 || c > 5) c = 5;
-      if (skipSmall && c >= 4) continue;
-      const int16_t *bx = featBox + 4 * i;
-      if (bx[2] < lx - vecCullR || bx[0] > lx + vecCullR || bx[3] < ly - vecCullR || bx[1] > ly + vecCullR) continue;
-      int np = min((int)featNp[i], POLY_PTS);
-      vec3dDrawRoadPoly(mapShow + featOff[i], np, lx, ly, sc, cs, sn, w3d[c] * wk,
-                        (c == 1) ? vRoadArt : vRoad, vRoadCas, c <= 2,
-                        vHaze, ryNear, ryMax, yHorizon, segBudget);
+    const bool skipSmall = (sc < 0.42f) || bld3dTurning;
+    int minorBudget = bld3dTurning ? 200 : 340;
+    int majorBudget = bld3dTurning ? 160 : 260;
+    for (int pass = 0; pass < 2; pass++) {
+      int &budget = (pass == 0) ? minorBudget : majorBudget;
+      for (int i = 0; i < mapFeatN && budget > 0; i++) {
+        uint8_t cls = featCls[i];
+        if (cls & 0x80) continue;
+        int c = cls & 0x7F;
+        if (c < 1 || c > 5) c = 5;
+        if (pass == 0 ? (c <= 2) : (c > 2)) continue;
+        if (skipSmall && c >= 4) continue;
+        const int16_t *bx = featBox + 4 * i;
+        if (bx[2] < lx - vecCullR || bx[0] > lx + vecCullR || bx[3] < ly - vecCullR || bx[1] > ly + vecCullR) continue;
+        int np = min((int)featNp[i], POLY_PTS);
+        vec3dDrawRoadPoly(mapShow + featOff[i], np, lx, ly, sc, cs, sn, w3d[c] * wk,
+                          (c == 1) ? vRoadArt : vRoad, vRoadCas, c <= 2,
+                          vHaze, ryNear, ryMax, yHorizon, budget);
+      }
     }
   } else if (drawVectors && beeline) {
-    // 极简线稿 Beeline O(L) 高速纯矢量路网（任意缩放无锯齿，单帧 ~5ms）
-    int segBudget = bld3dTurning ? 300 : 440;
-    const bool skipSmall = (sc < 0.45f);
-    for (int i = 0; i < mapFeatN && segBudget > 0; i++) {
-      uint8_t cls = featCls[i];
-      if (cls & 0x80) continue;
-      int c = cls & 0x7F;
-      if (c < 1 || c > 5) c = 5;
-      if (skipSmall && c >= 5) continue;
-      const int16_t *bx = featBox + 4 * i;
-      if (bx[2] < lx - viewR || bx[0] > lx + viewR || bx[3] < ly - viewR || bx[1] > ly + viewR) continue;
-      int np = min((int)featNp[i], POLY_PTS);
-      const uint8_t *pp = mapShow + featOff[i];
-      for (int k = 0; k < np; k++) {
-        float dx = rd16(pp + 4 * k) - lx, dy = rd16(pp + 4 * k + 2) - ly;
-        tmpX[k] = CX + sc * (dx * cs - dy * sn);
-        tmpY[k] = MAP_PY - sc * (dx * sn + dy * cs);
+    // 极简线稿 Beeline O(L) 高速纯矢量路网（分级独立预算：主干道恒在顶层永不丢失）
+    int minorBudget = bld3dTurning ? 240 : 380;
+    int majorBudget = bld3dTurning ? 200 : 320;
+    const bool skipSmall = (sc < 0.42f);
+    for (int pass = 0; pass < 2; pass++) {
+      int &budget = (pass == 0) ? minorBudget : majorBudget;
+      for (int i = 0; i < mapFeatN && budget > 0; i++) {
+        uint8_t cls = featCls[i];
+        if (cls & 0x80) continue;
+        int c = cls & 0x7F;
+        if (c < 1 || c > 5) c = 5;
+        if (pass == 0 ? (c <= 2) : (c > 2)) continue;
+        if (skipSmall && c >= 5) continue;
+        const int16_t *bx = featBox + 4 * i;
+        if (bx[2] < lx - viewR || bx[0] > lx + viewR || bx[3] < ly - viewR || bx[1] > ly + viewR) continue;
+        int np = min((int)featNp[i], POLY_PTS);
+        const uint8_t *pp = mapShow + featOff[i];
+        for (int k = 0; k < np; k++) {
+          float dx = rd16(pp + 4 * k) - lx, dy = rd16(pp + 4 * k + 2) - ly;
+          tmpX[k] = CX + sc * (dx * cs - dy * sn);
+          tmpY[k] = MAP_PY - sc * (dx * sn + dy * cs);
+        }
+        uint16_t rc = (c == 1) ? (uint16_t)0x94D3 : ((c <= 2) ? (uint16_t)0x6B6F : (uint16_t)0x4228);
+        float rw = (c == 1) ? fmaxf(2.4f, 4.2f * wk) : ((c <= 2) ? fmaxf(1.8f, 3.0f * wk) : fmaxf(1.3f, 2.0f * wk));
+        beeVecPolyline(tmpX, tmpY, np, rw, rc, budget);
       }
-      uint16_t rc = (c == 1) ? (uint16_t)0x94D3 : ((c <= 2) ? (uint16_t)0x6B6F : (uint16_t)0x4228);
-      float rw = (c == 1) ? fmaxf(2.4f, 4.2f * wk) : ((c <= 2) ? fmaxf(1.8f, 3.0f * wk) : fmaxf(1.3f, 2.0f * wk));
-      beeVecPolyline(tmpX, tmpY, np, rw, rc, segBudget);
     }
   } else if (drawVectors) {
-    // 罪恶都市等 2D 全矢量：先画水系/绿地 → 叠高速 2D 矢量建筑脚印与轮廓 → 叠高速 32 位扫描线背景道路（粉导航主线保持高精 AA）
-    int polyBudget = 40;
+    // 罪恶都市等 2D 全矢量：先画水系/绿地 → 叠高速 2D 矢量建筑脚印与轮廓 → 逆序优先绘主干道+高预算高速 32 位扫描线背景路网
+    int polyBudget = 44;
     for (int i = 0; i < mapFeatN && polyBudget > 0; i++) {
       uint8_t cls = featCls[i];
       if (!(cls & 0x80)) continue;
@@ -421,9 +431,10 @@ void drawMapFrame() {
       polyBudget--;
     }
     if (themeIdx == 1) bld2dDrawFootprints(cx, cy, sc, cs, sn);
-    int segBudget = bld3dTurning ? 260 : 380;
-    const bool skipSmall = (sc < 0.48f);
-    for (int i = 0; i < mapFeatN && segBudget > 0; i++) {
+    int segBudget = bld3dTurning ? 480 : 760;
+    const bool skipSmall = (sc < 0.36f);
+    // musicA.249：按数组逆序绘制（cls=1 主干道在数组尾部，优先获得预算绝不丢失；背景道路同为 C_ROADM 无遮挡差异）
+    for (int i = mapFeatN - 1; i >= 0 && segBudget > 0; i--) {
       uint8_t cls = featCls[i];
       if (cls & 0x80) continue;
       int c = cls & 0x7F;

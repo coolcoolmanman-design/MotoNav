@@ -110,7 +110,7 @@ void updateRouteProgress(float cx, float cy) {
   routeProg = bestU;
 }
 
-void __attribute__((optimize("O3"))) mapPolyline(const float *xs, const float *ys, int n, float w, uint16_t c, bool caps);
+void mapPolyline(const float *xs, const float *ys, int n, float w, uint16_t c, bool caps);
 
 // 画路线的一段（u 从 a 到 b），先画整段描边再画内芯
 // v6.1 弯道上色：内芯按每段的弯急程度分成几截，各用绿 / 黄 / 红画

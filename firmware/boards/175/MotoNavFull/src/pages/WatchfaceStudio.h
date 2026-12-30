@@ -2024,25 +2024,64 @@ static void wfDrawGalleryOverlay() {
   wfTextC(WF_F24, "OK",   310, 372, C_WHITE);
 }
 
+// musicA.249：按每款表盘的无槽位留白区智能停靠编辑操作条，数学零重叠确保全部 13 款表盘所有插件均可自由点按
+static void wfGetEditBarRect(uint8_t face, int &bx, int &by, int &bw, int &bh, bool &twoBtn) {
+  twoBtn = false;
+  switch (face) {
+    case 0:  bx = 83;  by = 66;  bw = 300; bh = 46; break;                  // Stage: 上方留白（远高于中央Hero与底3圆）
+    case 1:  bx = 73;  by = 148; bw = 320; bh = 46; break;                  // Mod Ultra: 顶3圆(≤132)与中宽槽(≥212)之间
+    case 2:  bx = 145; by = 26;  bw = 176; bh = 40; twoBtn = true; break;   // Infograph: 顶部正中留白(仅STYLE/DONE，避开8槽)
+    case 3:  bx = 113; by = 384; bw = 240; bh = 40; break;                  // Wayfinder: 底圆(≤370)下方留白，圆框内留9px余量
+    case 4:  bx = 73;  by = 344; bw = 320; bh = 48; break;                  // Hermès: 下半区大留白
+    case 7:  bx = 73;  by = 86;  bw = 320; bh = 46; break;                  // GMT: 上半区大留白
+    case 8:  bx = 73;  by = 186; bw = 320; bh = 46; break;                  // California: 顶胶囊(≤156)与底圆(≥266)之间
+    case 9:  bx = 73;  by = 186; bw = 320; bh = 46; break;                  // Metro: 中部大留白（底槽≥304）
+    case 11: bx = 73;  by = 86;  bw = 320; bh = 46; break;                  // Activity: 上方留白（底3圆≥316）
+    default: bx = 73;  by = 208; bw = 320; bh = 48; break;                  // Nike(5)/Solar(6)/Flux(10)/RoadWire(12): 正中大留白
+  }
+}
+
 static void wfDrawEditOverlay(unsigned long now) {
   WfSlotHit hits[WF_MAX_SLOTS]; int n = 0;
   wfGetSlots(wfGalleryIdx, hits, n);
-  for (int i = 0; i < n; i++) {
-    if (hits[i].kind == 0) wfDrawDashedCircle(hits[i].x, hits[i].y, hits[i].w + 4, 0x3DFD);
-    else wfDrawDashedRect(hits[i].x - 3, hits[i].y - 3, hits[i].w + 6, hits[i].h + 6, 0x3DFD);
+  const bool drawSlots = (wfGalleryIdx != 12) || ((wfState.faces[12].variant & 1) != 0);
+  if (drawSlots) {
+    for (int i = 0; i < n; i++) {
+      if (hits[i].kind == 0) wfDrawDashedCircle(hits[i].x, hits[i].y, hits[i].w + 4, 0x3DFD);
+      else wfDrawDashedRect(hits[i].x - 3, hits[i].y - 3, hits[i].w + 6, hits[i].h + 6, 0x3DFD);
+    }
   }
   if (wfGalleryIdx == 0) wfDrawDashedRect(96, 150, 274, 152, 0xFDE4);
 
-  bool showToast = (wfEditToast[0] && (long)(wfEditToastUntil - now) > 0);
-  wfFillGlassRect(92, 24, 282, 38, 19, 0x0842, 244, showToast ? 0xFDE4 : 0x3DFD);
-  wfTextC(WF_F18, showToast ? String(wfEditToast) : String("TAP SLOT TO EDIT"), CX, 43, showToast ? 0xFDE4 : 0x3DFD);
+  int bx, by, bw, bh; bool twoBtn;
+  wfGetEditBarRect(wfGalleryIdx, bx, by, bw, bh, twoBtn);
+  const int gap = 6;
+  const int nBtn = twoBtn ? 2 : 3;
+  const int btnW = (bw - gap * (nBtn - 1)) / nBtn;
+  const GlyphTier &bt = (btnW < 86) ? WF_F12 : WF_F18;
+  const int cy = by + bh / 2;
+  if (twoBtn) {
+    wfFillGlassRect(bx, by, btnW, bh, bh / 2, 0x18E4, 244, 0x8C71);
+    wfTextC(bt, "STYLE", bx + btnW / 2, cy, C_WHITE);
+    int x2 = bx + btnW + gap;
+    wfFillGlassRect(x2, by, btnW, bh, bh / 2, 0x14DF, 248, 0x3DFD);
+    wfTextC(bt, "DONE", x2 + btnW / 2, cy, C_WHITE);
+  } else {
+    static const char *LBL[3] = { "COLOR", "STYLE", "DONE" };
+    for (int i = 0; i < 3; i++) {
+      int x = bx + i * (btnW + gap);
+      wfFillGlassRect(x, by, btnW, bh, bh / 2, i == 2 ? 0x14DF : 0x18E4, i == 2 ? 248 : 244, i == 2 ? 0x3DFD : 0x8C71);
+      wfTextC(bt, LBL[i], x + btnW / 2, cy, C_WHITE);
+    }
+  }
 
-  wfFillGlassRect(58,  358, 110, 52, 24, 0x18E4, 244, 0x8C71);
-  wfTextC(WF_F18, "COLOR", 113, 384, C_WHITE);
-  wfFillGlassRect(178, 358, 110, 52, 24, 0x18E4, 244, 0x8C71);
-  wfTextC(WF_F18, "STYLE", 233, 384, C_WHITE);
-  wfFillGlassRect(298, 358, 110, 52, 24, 0x14DF, 248, 0x3DFD);
-  wfTextC(WF_F18, "DONE",  353, 384, C_WHITE);
+  // 仅在点击后短暂显示不拦截触控的轻提示条（贴紧操作条，不占表盘顶部/底部槽位）
+  if (wfEditToast[0] && (long)(wfEditToastUntil - now) > 0) {
+    int ty = (by >= 130) ? (by - 34) : (by + bh + 6);
+    if (wfGalleryIdx == 2) ty = 219; // Infograph 居中指针轴上方零遮挡提示
+    wfFillGlassRect(123, ty, 220, 28, 14, 0x0842, 236, 0xFDE4);
+    wfTextC(WF_F12, String(wfEditToast), CX, ty + 14, 0xFDE4);
+  }
 }
 
 // ================= 主渲染入口（30fps 局部 DMA / 双缓冲异步推屏）& 极速大触控交互 =================
@@ -2185,45 +2224,61 @@ bool wfHandleTap(int rawX, int rawY, unsigned long now) {
 
   if (wfUiMode == 2) {
     WfFaceCfg &c = wfState.faces[wfGalleryIdx];
-    if (y >= 344) {
-      if (x < 173) {
-        c.pal = (c.pal + 1) % 5;
-        char tb[24]; snprintf(tb, sizeof(tb), "COLOR: %s", WF_PAL_NAMES[c.pal]);
-        wfSetEditToast(tb, now);
-      } else if (x < 293) {
-        uint8_t mod = (wfGalleryIdx == 8) ? 3 : ((wfGalleryIdx == 6) ? 4 : 2);
-        c.variant = (c.variant + 1) % mod;
-        char tb[24]; snprintf(tb, sizeof(tb), "STYLE %d/%d", (int)c.variant + 1, (int)mod);
-        wfSetEditToast(tb, now);
+    int bx, by, bw, bh; bool twoBtn;
+    wfGetEditBarRect(wfGalleryIdx, bx, by, bw, bh, twoBtn);
+    if (x >= bx - 4 && x <= bx + bw + 4 && y >= by - 4 && y <= by + bh + 4) {
+      int rel = x - bx;
+      if (twoBtn) {
+        if (rel < bw / 2) {
+          c.variant = (c.variant + 1) % 2;
+          wfSetEditToast(c.variant ? "STYLE: MONO" : "STYLE: COLOR", now);
+        } else {
+          wfState.activeFace = wfGalleryIdx; wfSaveNvs(); wfNotifyPhone();
+          wfUiMode = 0; wfEditToast[0] = 0;
+        }
       } else {
-        wfState.activeFace = wfGalleryIdx; wfSaveNvs(); wfNotifyPhone();
-        wfUiMode = 0; wfEditToast[0] = 0;
+        int t1 = bw / 3, t2 = (bw * 2) / 3;
+        if (rel < t1) {
+          c.pal = (c.pal + 1) % 5;
+          char tb[24]; snprintf(tb, sizeof(tb), "COLOR: %s", WF_PAL_NAMES[c.pal]);
+          wfSetEditToast(tb, now);
+        } else if (rel < t2) {
+          uint8_t mod = (wfGalleryIdx == 8) ? 3 : ((wfGalleryIdx == 6) ? 4 : 2);
+          c.variant = (c.variant + 1) % mod;
+          char tb[24]; snprintf(tb, sizeof(tb), "STYLE %d/%d", (int)c.variant + 1, (int)mod);
+          wfSetEditToast(tb, now);
+        } else {
+          wfState.activeFace = wfGalleryIdx; wfSaveNvs(); wfNotifyPhone();
+          wfUiMode = 0; wfEditToast[0] = 0;
+        }
       }
       wfDirty = true; wfDrawStandby(true); return true;
     }
-    if (wfGalleryIdx == 0 && x >= 86 && x <= 380 && y >= 144 && y <= 310) {
+    if (wfGalleryIdx == 0 && x >= 92 && x <= 374 && y >= 146 && y <= 306) {
       wfState.stageHero = (wfState.stageHero + 1) % WFH_COUNT;
       char tb[24]; snprintf(tb, sizeof(tb), "HERO: %s", WF_HERO_NAMES[wfState.stageHero]);
       wfSetEditToast(tb, now);
       wfDirty = true; wfDrawStandby(true); return true;
     }
-    WfSlotHit hits[WF_MAX_SLOTS]; int n = 0;
-    wfGetSlots(wfGalleryIdx, hits, n);
-    for (int i = 0; i < n; i++) {
-      bool hit = (hits[i].kind == 0)
-        ? ((x - hits[i].x) * (x - hits[i].x) + (y - hits[i].y) * (y - hits[i].y) <= (hits[i].w + 14) * (hits[i].w + 14))
-        : (x >= hits[i].x - 10 && x <= hits[i].x + hits[i].w + 10 && y >= hits[i].y - 10 && y <= hits[i].y + hits[i].h + 10);
-      if (hit) {
-        if (hits[i].type == 1) {
-          c.slots[i] = (c.slots[i] + 1) % WFM_COUNT;
-          char tb[24]; snprintf(tb, sizeof(tb), "MID: %s", WF_MID_NAMES[c.slots[i]]);
-          wfSetEditToast(tb, now);
-        } else {
-          c.slots[i] = wfCycleComp(c.slots[i]);
-          char tb[24]; snprintf(tb, sizeof(tb), "SLOT: %s", WF_COMP_NAMES[min((int)c.slots[i], WF_COMP_COUNT - 1)]);
-          wfSetEditToast(tb, now);
+    if (wfGalleryIdx != 12 || (c.variant & 1)) {
+      WfSlotHit hits[WF_MAX_SLOTS]; int n = 0;
+      wfGetSlots(wfGalleryIdx, hits, n);
+      for (int i = 0; i < n; i++) {
+        bool hit = (hits[i].kind == 0)
+          ? ((x - hits[i].x) * (x - hits[i].x) + (y - hits[i].y) * (y - hits[i].y) <= (hits[i].w + 9) * (hits[i].w + 9))
+          : (x >= hits[i].x - 8 && x <= hits[i].x + hits[i].w + 8 && y >= hits[i].y - 8 && y <= hits[i].y + hits[i].h + 8);
+        if (hit) {
+          if (hits[i].type == 1) {
+            c.slots[i] = (c.slots[i] + 1) % WFM_COUNT;
+            char tb[24]; snprintf(tb, sizeof(tb), "MID: %s", WF_MID_NAMES[c.slots[i]]);
+            wfSetEditToast(tb, now);
+          } else {
+            c.slots[i] = wfCycleComp(c.slots[i]);
+            char tb[24]; snprintf(tb, sizeof(tb), "SLOT: %s", WF_COMP_NAMES[min((int)c.slots[i], WF_COMP_COUNT - 1)]);
+            wfSetEditToast(tb, now);
+          }
+          wfDirty = true; wfDrawStandby(true); return true;
         }
-        wfDirty = true; wfDrawStandby(true); return true;
       }
     }
     return true;
