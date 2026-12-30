@@ -1075,15 +1075,8 @@ enum OverseasMvtBuildings {
         let lngRight = Double(tx + 1) / nTiles * 360.0 - 180.0
         let latTop = tileYToLat(Double(ty), n: nTiles)
         let latBot = tileYToLat(Double(ty + 1), n: nTiles)
-        var dLatGcj = 0.0, dLngGcj = 0.0
-        if gcjShift {
-            let midLat = (latTop + latBot) * 0.5, midLng = (lngLeft + lngRight) * 0.5
-            let g = MapGeo.wgsToGcj(midLat, midLng)
-            dLatGcj = g.lat - midLat
-            dLngGcj = g.lng - midLng
-        }
-        let xLeftM = f.x(lngLeft + dLngGcj), xRightM = f.x(lngRight + dLngGcj)
-        let yTopM = f.y(latTop + dLatGcj), yBotM = f.y(latBot + dLatGcj)
+        let xLeftM = f.x(lngLeft), xRightM = f.x(lngRight)
+        let yTopM = f.y(latTop), yBotM = f.y(latBot)
         let sxM = (xRightM - xLeftM) / extent
         let syM = (yBotM - yTopM) / extent
         let bound = half + 40.0
