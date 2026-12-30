@@ -34,55 +34,38 @@ void __attribute__((optimize("O3"))) rasterRows(int y0, int y1, int step) {
   float cx = RM.cx, cy = RM.cy, sc = RM.sc, cs = RM.cs, sn = RM.sn;
   float inv = 1.0f / sc, kpx = inv / rasMpp;
   int32_t DU = (int32_t)(cs * kpx * 65536.0f), DV = (int32_t)(sn * kpx * 65536.0f);
-  // ui.4：卫星图也允许用上一块补边（旧块的索引由 rasBackPal 解码，见下）。
   const bool useBack=rasterBackValid && rasterBackHeader.frame==rasterFrame && !rasterViceValid;
   const int backU=useBack ? (int)lroundf((rasX0-rasterBackHeader.x0)/rasMpp) : 0;
   const int backV=useBack ? (int)lroundf((rasterBackHeader.y0-rasY0)/rasMpp) : 0;
   const float R = 212;
   for (int y = y0; y < y1; y += step) {
     float dyc = y + 0.5f - CX;
-    if (RM.pix2 && (y % PIXB) && y > y0 && fabsf(dyc) < R - 2) {  // v6.1 掌机像素：每 3 行只算第一行，其余照抄
-      int xa = mapCircleRows.left[y], xb = mapCircleRows.right[y];
-      memcpy(fb + y * LCD_WIDTH + xa, fb + (y - 1) * LCD_WIDTH + xa, (xb - xa + 1) * 2);
-      continue;
-    }
     if (fabsf(dyc) >= R) continue;
     int xa = mapCircleRows.left[y], xb = mapCircleRows.right[y];
-    if (RM.pix2) xa -= xa % PIXB;                       // 掌机像素：列也按 3 个一组对齐
     float rx = (xa + 0.5f - CX) * inv, ry = (MAP_PY - (y + 0.5f)) * inv;
     float dx = rx * cs + ry * sn, dy = -rx * sn + ry * cs;
     float u = (cx + dx - rasX0) / rasMpp, v = (rasY0 - (cy + dy)) / rasMpp;
     int32_t U = (int32_t)(u * 65536.0f), V = (int32_t)(v * 65536.0f);
     uint16_t *row = fb+y*LCD_WIDTH;
-    int xstep = RM.pix2 ? PIXB : 1;
-    if (RM.pix2) { DU *= PIXB; DV *= PIXB; }
-    for (int x = xa; x <= xb; x += xstep) {
+    for (int x = xa; x <= xb; x++) {
       int32_t ui = U >> 16, vi = V >> 16;
       uint16_t color;
       if ((uint32_t)ui < (uint32_t)rasW && (uint32_t)vi < (uint32_t)rasH) {
         uint32_t k = ((uint32_t)((vi >> 4) * rasBW + (ui >> 4)) << 8) | ((vi & 15) << 4) | (ui & 15);
-        uint8_t idx;
-        if (rasterViceValid) {
-          idx = (rasterVice[k] >> viceBaseShift) & 3;
-        } else {
-          uint8_t b = rasterBuf[k >> 1];
-          idx = (k & 1) ? (b >> 4) : (b & 15);
-        }
+        uint8_t idx = rasterViceValid ? ((rasterVice[k] >> viceBaseShift) & 3)
+                                      : ((k & 1) ? (rasterBuf[k >> 1] >> 4) : (rasterBuf[k >> 1] & 15));
         color = pal[idx];
       } else {
         uint8_t bidx = 0;
         if (useBack && rasterRead(rasterBackBuf,rasterBackHeader,ui+backU,vi+backV,bidx)) {
-          // 旧块是卫星图时用它自己的调色板（含夜间压暗），不能用新块的 16 色。
           color = rasBackHasPal ? rasBackColor(bidx) : pal[bidx];
         } else {
-          color = rasterEdgeColor(ui,vi);        // 新旧块都没盖到：边缘延伸 + 渐隐
+          color = rasterEdgeColor(ui,vi);
         }
       }
       row[x] = color;
-      for (int k = 1; k < xstep && x + k <= xb; k++) row[x + k] = color;
       U += DU; V += DV;
     }
-    if (RM.pix2) { DU /= PIXB; DV /= PIXB; }
   }
 }
 
@@ -543,16 +526,13 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
     RM.pal[8] = C_BLOCK; RM.pal[9] = C_ROADM; RM.pal[10] = C_BLOCK;
     RM.pal[11] = RM.pal[4]; RM.pal[12] = RM.pal[5];
   }
-  if (styleIdx() == ST_MINIMAL) {
-    for (int i=0;i<16;i++) RM.pal[i]=0x0000;
-    RM.pal[1]=0x8410; // independent monochrome road mask; no building/park/water layer
-  } else if (isBeelineStyle()) {
+  if (isBeelineStyle()) {
     for (int i = 0; i < 16; i++) RM.pal[i] = 0x0000;
     RM.pal[1] = 0x6B6F;  // 主次道路银灰线稿 (#6C7684)
     RM.pal[8] = 0x2945;  // 细微路缘抗锯齿灰
     RM.pal[9] = 0x94D3;  // 主干道/高架亮银线稿 (#96A2B0)
   }
-  RM.pix2 = styleIdx() == ST_PIXEL;
+  RM.pix2 = false;
   RM.cx = cx; RM.cy = cy; RM.sc = sc; RM.cs = cs; RM.sn = sn;
   if (isBeelineStyle()) {
     beeInitFadeLut();
@@ -568,15 +548,13 @@ void drawRasterMap(float cx, float cy, float sc, float cs, float sn, bool rasOK 
     parallelRowsSteal(mfcRows3DFused, 0, LCD_HEIGHT, 16);
   } else if (isMapfcStyle() && mfcDrawScreen(RM.fb, RM.cx, RM.cy, false)) {
     // 无 2D 底图时纯 M04 3D 透视渲染
-  } else if (p3dModeOn()) {
-    p3dDrawScreen(RM.fb);
   } else if (t3dActive && isPrismStyle()) {            // musicA.226：样式19「立体城市3D」双核 3D 地面兜底
     t3dPrepare(cx, cy, sc, cs, sn, rasterCarriesBuildings && !rasterViceValid);
     parallelRowsSteal(prismRows3D, 0, LCD_HEIGHT, 16);
   } else if (t3dActive) {                              // musicA.248：样式16 退后台或海外无矢量时 3D 鸟瞰 2D 瓦片
     t3dPrepare(cx, cy, sc, cs, sn, t3dAllowBldExt && rasterCarriesBuildings && !rasterViceValid);
     parallelRowsSteal(rasterRows3D, 0, LCD_HEIGHT, 16);
-  } else if (rasHasPal && themeIdx == ST_SAT && !RM.pix2) {
+  } else if (rasHasPal && themeIdx == ST_SAT) {
     // musicA.248：卫星图双核边缘锐化 2×2 双线性插值
     parallelRowsSteal(rasterSatBilinearRows, (int)(CX - 213), (int)(CX + 213), 16);
   } else if (isViceLikeStyle() && !rasHasPal && rasterViceValid) {

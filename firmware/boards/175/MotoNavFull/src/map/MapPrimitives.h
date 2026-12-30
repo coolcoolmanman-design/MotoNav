@@ -318,7 +318,7 @@ static void dnChamferHex(float x, float y, const float *EX, const float *EY, flo
 }
 
 // musicA.248：高速 2D 矢量道路折线（罪恶都市等背景路网专用：32 位对齐扫描线填充 + 端点微延闭合拐角 + 屏幕微段合并，比 viceAAQuad 快 ~40×；导航粉主线仍走 mapPolyline 高精 AA）
-void __attribute__((optimize("O3"))) mapFastPolyline(const float *xs, const float *ys, int n, float w, uint16_t c, int &segBudget) {
+void mapFastPolyline(const float *xs, const float *ys, int n, float w, uint16_t c, int &segBudget) {
   uint16_t *fb = gfx->getFramebuffer();
   if (!fb || n < 2 || segBudget <= 0) return;
   const float r = fmaxf(0.95f, w * 0.5f);
@@ -436,7 +436,7 @@ static void __attribute__((optimize("O3"))) beeVecSeg(float x0, float y0, float 
   }
 }
 
-void __attribute__((optimize("O3"))) beeVecPolyline(const float *xs, const float *ys, int n, float w, uint16_t color, int &segBudget) {
+void beeVecPolyline(const float *xs, const float *ys, int n, float w, uint16_t color, int &segBudget) {
   if (n < 2 || segBudget <= 0) return;
   const float halfW = fmaxf(0.8f, w * 0.5f);
   float x0 = xs[0], y0 = ys[0];
@@ -450,7 +450,7 @@ void __attribute__((optimize("O3"))) beeVecPolyline(const float *xs, const float
 }
 
 // musicA.248：3D 透视矢量多边形填充（近平面 ryNear 裁剪 + 循环外预计算边斜率零逐行 fdiv + 32 位扫描线 + 远景雾）
-void __attribute__((optimize("O3"))) vec3dDrawPoly(const uint8_t *pp, int np, float lx, float ly,
+void vec3dDrawPoly(const uint8_t *pp, int np, float lx, float ly,
                                                    float sc, float cs, float sn, uint16_t col, uint16_t haze,
                                                    float ryNear, float ryMax, int &polyBudget) {
   if (np < 3 || polyBudget <= 0) return;
@@ -554,7 +554,7 @@ void __attribute__((optimize("O3"))) vec3dDrawPoly(const uint8_t *pp, int np, fl
 }
 
 // musicA.248：单遍高速 3D 透视矢量道路（每顶点只做 1 次 t3dPt + 远近平面裁剪 + 屏幕微段合并 + 仅近景主干道加路缘 + 严格段数预算）
-void __attribute__((optimize("O3"))) vec3dDrawRoadPoly(const uint8_t *pp, int np, float lx, float ly,
+void vec3dDrawRoadPoly(const uint8_t *pp, int np, float lx, float ly,
                                                        float sc, float cs, float sn, float baseW,
                                                        uint16_t col, uint16_t casCol, bool allowCas,
                                                        uint16_t haze, float ryNear, float ryMax,

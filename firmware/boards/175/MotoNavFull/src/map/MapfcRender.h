@@ -176,108 +176,36 @@ static void mfcBuildPalFor(const mapfc_t *f, uint16_t out565[256], uint32_t *cac
   uint32_t cls[MAPFC_NCLS];
   uint32_t col[4];
   uint32_t route, edge, passed, roof, side;
-  if (themeIdx == ST_DAYNIGHT_GLASS) {
-    if (nightOn) {
-      // 样式16 昼夜通透·夜（musicA.219 提亮）：与 THEMES_NIGHT[16] 一致（深蓝底 / 钢蓝路 / 深林绿 / 午夜蓝水）
-      col[0] = 0x0A2438;
-      col[1] = 0x35506A;
-      col[2] = 0x0F2E22;
-      col[3] = 0x0A2A44;
-      roof   = overseas ? 0x3A5C7E : 0x2E4E6E;   // musicA.219 夜提亮：深蓝底+蓝建筑块可辨（海外略亮保留微差）
-      side   = overseas ? 0x22425E : 0x1E3C58;
-      route  = 0xFFDA6B;
-      edge   = 0x422031;
-      passed = 0x6B6E7B;
-    } else {
-      // 样式16 昼夜通透·昼（musicA.219 压暗）：国内冰蓝楼宇 / 海外同档冷色
-      col[0] = 0xA9BEC9;   // musicA.223 昼浅灰蓝通透底（参照图；原#6E8FA8实机饱和蓝）
-      col[1] = 0xF4F7F8;
-      col[2] = 0x9DB8A6;
-      col[3] = 0x8FB4C9;
-      roof   = 0xFFFFFF;   // musicA.223 纯白顶+深描边三阶，国内海外统一
-      side   = 0x6E8AA0;
-      route  = 0xFFDA6B;
-      edge   = 0xAD0031;
-      passed = 0x94969C;
-    }
-  } else if (themeIdx == ST_VICE_GLASS) {
-    if (nightOn) {
-      // 样式17 GTA通透·夜（musicA.196）：与 THEMES_NIGHT[17] 后台底色 100% 一致
-      col[0] = 0x291029;
-      col[1] = 0xCE92A5;
-      col[2] = 0x945939;
-      col[3] = 0x6B3C7B;
-      roof   = overseas ? 0x3E3A5C : 0x522B5C;   // 海外冷靛灰（国内为紫）
-      side   = overseas ? 0x191624 : 0x160818;
-      route  = 0xFF327B;
-      edge   = 0xCE1C5A;
-      passed = 0x522839;
-    } else {
-      // 样式17 GTA通透·昼（musicA.196）：与 THEMES[17] 后台底色 100% 一致
-      col[0] = 0xF7968C;
-      col[1] = 0xFFEACE;
-      col[2] = 0xFFBD6B;
-      col[3] = 0xE7A6CE;
-      roof   = overseas ? 0x9FD4E6 : 0xFFD9C7;   // musicA.215 海外粉彩青压深（防白）
-      side   = overseas ? 0x256B7A : 0xB85E58;   // 海外深青侧墙
-      route  = 0xEF1C63;
-      edge   = 0xB51442;
-      passed = 0x8C455A;
-    }
-  } else if (nightOn) {
-    // 样式18 S3-Gate M04 (moto_darkmap.c) 原版暗色 3D 配色
-    col[0] = 0x2A3542;   // C_MAP 地面
-    col[1] = 0x4E5B6C;   // C_ROAD 灰蓝路面
-    col[2] = 0x2B4739;   // C_GREEN 绿地
-    col[3] = 0x1C3552;   // C_WATER 水面
-    roof   = overseas ? 0x3D4E63 : 0x384556;   // 海外冷灰蓝（略亮/偏蓝于国内）
-    side   = overseas ? 0x1A2430 : 0x192028;
-    route  = 0x52C98E;
-    edge   = 0x2C6ECF;
-    passed = 0x5C636B;
+  // musicA.248：样式16「晨昏双景(原昼夜通透)」专属配色表（移除已合并的 17/18 死分支省 Flash）
+  if (nightOn) {
+    col[0] = 0x0A2438;
+    col[1] = 0x35506A;
+    col[2] = 0x0F2E22;
+    col[3] = 0x0A2A44;
+    roof   = overseas ? 0x3A5C7E : 0x2E4E6E;
+    side   = overseas ? 0x22425E : 0x1E3C58;
+    route  = 0xFFDA6B;
+    edge   = 0x422031;
+    passed = 0x6B6E7B;
   } else {
-    // 样式18 S3-Gate M05 (moto_lightmap.c) 原版浅色 3D 配色
-    col[0] = 0xDCDDDA;   // C_BLOCK 浅灰地面
-    col[1] = 0xFBFBFA;   // C_ROAD 白色路面
-    col[2] = 0xC5DDBF;   // C_GREEN 绿地
-    col[3] = 0xA8C6E6;   // C_WATER 水面
-    roof   = overseas ? 0x9CC4E2 : 0xF0F0F0;   // musicA.215 海外浅蓝屋顶压深（防白）
-    side   = overseas ? 0x4E708C : 0xA7A8A6;   // 海外深蓝灰侧墙
-    route  = 0x7CC596;
-    edge   = 0x2B5FD0;
-    passed = 0x646E74;
-  }
-  if (overseas) {
-    // musicA.221：海外覆盖表按 .219 重写。.217 的浅青灰表（昼地#A9BFC7/路#8FA8B2/水#6FB2C8）
-    // 一直盖掉 .219 的海外昼色，实机饱和蓝/白楼即源于此（iOS 海外 2D 块不带 pal，饱和蓝在固件侧）。
-    // 样式16 海外 = .219 国内同档：昼灰蓝地#6E8FA8/雾白路#E8EEF2/白顶#DCE6EE+灰蓝侧墙三阶，
-    // 夜深蓝地#0A2438+蓝建筑块；仅侧墙略深于国内，帮白顶与雾白路分形。17 保 GTA 身份只降水体饱和，
-    // 18 昼地面压到灰蓝、路/顶回到雾白系，夜并入 #0A2438 系。Google/Apple 同一语义帧共用本表。
-    if (themeIdx == ST_DAYNIGHT_GLASS) {
-      if (nightOn) { col[0]=0x0A2438; col[1]=0x35506A; col[2]=0x0F2E22; col[3]=0x0A2A44; roof=0x3A5C7E; side=0x22425E; }
-      else         { col[0]=0xA9BEC9; col[1]=0xF4F7F8; col[2]=0x9DB8A6; col[3]=0x8FB4C9; roof=0xFFFFFF; side=0x6E8AA0; }
-    } else if (themeIdx == ST_VICE_GLASS) {
-      if (nightOn) { col[0]=0x141A33; col[1]=0x2A3358; col[2]=0x14281F; col[3]=0x102E4A; roof=0x3A4E73; side=0x16233A; }
-      else         { col[0]=0xE3D5CE; col[1]=0xB9A8A2; col[2]=0xB5C4A8; col[3]=0x7FB0BE; roof=0xE6EEF2; side=0x6E7F8C; }
-    } else {
-      if (nightOn) { col[0]=0x0A2438; col[1]=0x2C4A66; col[2]=0x123026; col[3]=0x0E3352; roof=0x38587A; side=0x1A344F; }
-      else         { col[0]=0xB8C9CE; col[1]=0xE8EEF2; col[2]=0xA8C0A8; col[3]=0x7FAEC6; roof=0xDCE6EE; side=0x5E7A8A; }
-    }
+    col[0] = 0xA9BEC9;
+    col[1] = 0xF4F7F8;
+    col[2] = 0x9DB8A6;
+    col[3] = 0x8FB4C9;
+    roof   = 0xFFFFFF;
+    side   = 0x6E8AA0;
+    route  = 0xFFDA6B;
+    edge   = 0xAD0031;
+    passed = 0x94969C;
   }
   mapfc_cls_pal(col, route, edge, passed, roof, side, cls);
-  if (overseas || themeIdx == ST_DAYNIGHT_GLASS) {
-    // musicA.223 形态强化国内海外统一（样式16）：楼边深描边，白顶靠描边/侧墙三阶分形（仅海外）：道路三级分层（支路浅/主路深）、楼边描边加深（白楼靠描边分形，
-    // 昼楼边明度约129 vs 地面187/屋顶233）、特殊屋顶微青与普通屋顶区分。
-    cls[MAPFC_C_ROAD_MINOR] = mapfc_mix(col[1], col[0], 90);
-    cls[MAPFC_C_ROAD_MAIN]  = mapfc_mix(col[1], side, 70);
-    // musicA.223 续作轮廓加深：楼边描边再压一档（昼 mix190->235 近侧墙深色、夜 70->110 提亮边），
-    // 屋顶-侧墙三阶拉开（lit 更亮/mid 更深/dark 再压暗），颜色语言不变（昼白顶、夜深蓝三阶）。
-    cls[MAPFC_C_BLD_EDGE]   = nightOn ? mapfc_mix(col[0], roof, 110) : mapfc_mix(col[0], side, 235);
-    cls[MAPFC_C_SIDE_LIT]   = mapfc_mix(roof, side, 90);
-    cls[MAPFC_C_SIDE_MID]   = mapfc_mix(roof, side, 205);
-    cls[MAPFC_C_SIDE_DARK]  = nightOn ? mapfc_mix(side, 0x000000, 48) : mapfc_mix(side, 0x14242F, 64);
-    cls[MAPFC_C_ROOF_SP]    = mapfc_mix(roof, col[3], 60);
-  }
+  cls[MAPFC_C_ROAD_MINOR] = mapfc_mix(col[1], col[0], 90);
+  cls[MAPFC_C_ROAD_MAIN]  = mapfc_mix(col[1], side, 70);
+  cls[MAPFC_C_BLD_EDGE]   = nightOn ? mapfc_mix(col[0], roof, 110) : mapfc_mix(col[0], side, 235);
+  cls[MAPFC_C_SIDE_LIT]   = mapfc_mix(roof, side, 90);
+  cls[MAPFC_C_SIDE_MID]   = mapfc_mix(roof, side, 205);
+  cls[MAPFC_C_SIDE_DARK]  = nightOn ? mapfc_mix(side, 0x000000, 48) : mapfc_mix(side, 0x14242F, 64);
+  cls[MAPFC_C_ROOF_SP]    = mapfc_mix(roof, col[3], 60);
   if (f->h.fmt == MAPFC_FMT_MIX8_DEFLATE && f->h.ncol > 0) {
     uint32_t mix[256];
     int n = f->h.ncol > 256 ? 256 : f->h.ncol;
@@ -411,70 +339,21 @@ static void __attribute__((optimize("O3"))) mfcRows3D(int y0, int y1, int step) 
   }
 }
 
-static void __attribute__((optimize("O3"))) mfcRows(int y0, int y1, int step) {
-  const MfcRowCtx &C = mfcCtx;
-  const float R = 232.0f;
-  for (int y = y0; y < y1; y += step) {
-    float dyc = y + 0.5f - CX;
-    if (fabsf(dyc) >= R) continue;
-    int xa = dnCircleRows.left[y], xb = dnCircleRows.right[y];
-    float dx = xa + 0.5f - CX, dy = y + 0.5f - MAP_PY;
-    int32_t u = (int32_t)lroundf((C.xf.cu + dx * C.xf.cs - dy * C.xf.sn - 0.5f) * 65536.0f);
-    int32_t v = (int32_t)lroundf((C.xf.cv + dx * C.xf.sn + dy * C.xf.cs - 0.5f) * 65536.0f);
-    int32_t ou = C.hasOld ? (int32_t)lroundf((C.oxf.cu + dx * C.oxf.cs - dy * C.oxf.sn - 0.5f) * 65536.0f) : 0;
-    int32_t ov = C.hasOld ? (int32_t)lroundf((C.oxf.cv + dx * C.oxf.sn + dy * C.oxf.cs - 0.5f) * 65536.0f) : 0;
-    uint16_t *row = C.fb + y * LCD_WIDTH;
-    const int W1 = (int)C.W - 1, H1 = (int)C.H - 1;
-    const int OW1 = (int)C.OW - 1, OH1 = (int)C.OH - 1;
-    for (int x = xa; x <= xb; x++, u += C.fix, v += C.fiy, ou += C.ofix, ov += C.ofiy) {
-      int ui = u >> 16, vi = v >> 16;
-      if ((uint32_t)ui < C.W && (uint32_t)vi < C.H) {
-        uint16_t col = mfcPalCur[mfcSampleIdx(&mfcCur, ui, vi)];
-        // musicA.223 续作：平面路径同样帧缘 32px 羽化向雾色（部分覆盖不硬切）
-        int ex = ui < (W1 - ui) ? ui : (W1 - ui);
-        int ey = vi < (H1 - vi) ? vi : (H1 - vi);
-        int ed = ex < ey ? ex : ey;
-        row[x] = (ed < 12 && !C.hasBg2D) ? blendF(C.fogC, col, (uint32_t)(ed + 1) * 11) : col;
-      } else if (C.hasOld) {
-        int oui = ou >> 16, ovi = ov >> 16;
-        if ((uint32_t)oui < C.OW && (uint32_t)ovi < C.OH) {
-          uint16_t col = mfcPalOld[mfcSampleIdx(&mfcOld, oui, ovi)];
-          int ex = oui < (OW1 - oui) ? oui : (OW1 - oui);
-          int ey = ovi < (OH1 - ovi) ? ovi : (OH1 - ovi);
-          int ed = ex < ey ? ex : ey;
-          row[x] = (ed < 12 && !C.hasBg2D) ? blendF(C.fogC, col, (uint32_t)(ed + 1) * 11) : col;
-        } else if (!C.hasBg2D) {
-          row[x] = C.fogC;
-        }
-      } else if (!C.hasBg2D) {
-        row[x] = C.fogC;
-      }
-    }
-  }
-}
-
-// musicA.198：准备 M04 渲染上下文（供 Style 18 的 mfcDrawScreen 和 Style 16/17 的单遍融合 mfcRows3DFused 共用）
+// musicA.198/248：准备 M04 渲染上下文（样式16 专属 3D 鸟瞰透视与融合路径共用；已移除废弃平面 mfcRows 省 Flash）
 bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   if (!mfcUsableAt(cx, cy)) return false;
   mfcBuildPalFor(&mfcCur, mfcPalCur, &mfcPalKeyCur);
-  // 补边旧帧必须与当前帧同 tok/frame（同坐标系同样式），年龄从旧帧自身接收时间算；
-  // 不一致宁可露底色也不拿错位旧帧补边。
   const bool hasOld = mfcOld.have && mfcOld.px &&
                       mfcOld.h.tok == mfcCur.h.tok && mfcOld.h.frame == mfcCur.h.frame &&
                       mapfc_classy(mfcOld.h.fmt) &&
-                      (millis() - (unsigned long)mfcOld.t_ms < (mfcBg ? 600000UL : 25000UL));   // musicA.221：后台缓存期旧帧补边同步放宽
+                      (millis() - (unsigned long)mfcOld.t_ms < (mfcBg ? 600000UL : 25000UL));
   if (hasOld) mfcBuildPalFor(&mfcOld, mfcPalOld, &mfcPalKeyOld);
 
   const mapfc_head_t *h = &mfcCur.h;
   mfcCtx.fb = fb;
   mfcCtx.hasOld = hasOld;
   mfcCtx.hasBg2D = hasBg2D;
-  // musicA.221 海外帧远景雾色跟 .219 海外地面（16昼#6E8FA8/夜#0A2438，18昼#B8C9CE/夜#0A2438），不与新底图打架；国内不变
-  mfcCtx.fogC = (mfcCur.h.tok == 2)
-      ? mapfc_to565(themeIdx == ST_VICE_GLASS ? (nightOn ? 0x141A33 : 0xE3D5CE)
-                    : themeIdx == ST_DAYNIGHT_GLASS ? (nightOn ? 0x0A2438 : 0xA9BEC9)
-                    : (nightOn ? 0x0A2438 : 0xB8C9CE))
-      : (isGlassStyle() ? C_BLOCK : mapfc_to565(nightOn ? 0x2A3542 : 0xDCDDDA));
+  mfcCtx.fogC = C_BLOCK;
   mfcCtx.W = h->w; mfcCtx.H = h->h;
   mfcCtx.OW = hasOld ? mfcOld.h.w : 0; mfcCtx.OH = hasOld ? mfcOld.h.h : 0;
   mfcCtx.invX = 1000.0f / (float)h->mmx;
@@ -496,17 +375,13 @@ bool mfcPrepareCtx(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   return true;
 }
 
-// 仿射采样：双核动态抢活渲染（parallelRowsSteal），推屏期间核 1 持续推进无空等。
+// 仿射采样：双核动态抢活 3D 透视渲染（无 2D 底图时纯 M04 路径）
 bool mfcDrawScreen(uint16_t *fb, float cx, float cy, bool hasBg2D = false) {
   if (!mfcPrepareCtx(fb, cx, cy, hasBg2D)) return false;
-  if (isGlassStyle() && t3dActive) {
-    mfcCtx.sc = viewScale;
-    mfcCtx.span = t3dSpan();
-    mfcCtx.py = t3dPy();
-    mfcCtx.D = t3dD();
-    parallelRowsSteal(mfcRows3D, 0, LCD_HEIGHT, 16);
-  } else {
-    parallelRowsSteal(mfcRows, 0, LCD_HEIGHT, 16);
-  }
+  mfcCtx.sc = viewScale;
+  mfcCtx.span = t3dSpan();
+  mfcCtx.py = t3dPy();
+  mfcCtx.D = t3dD();
+  parallelRowsSteal(mfcRows3D, 0, LCD_HEIGHT, 16);
   return true;
 }

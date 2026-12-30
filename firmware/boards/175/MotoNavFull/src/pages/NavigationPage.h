@@ -71,24 +71,8 @@ static void dnGradPill(int x0, int y0, int w, int h, int rad, uint16_t colTop, u
   }
 }
 
-static void dnGlassPill(int x0, int y0, int w, int h, int r, uint16_t col, int a) {
-  uint16_t *fb = gfx->getFramebuffer();
-  if (!fb || w <= 0 || h <= 0) return;
-  if (r > h / 2) r = h / 2;
-  if (r > w / 2) r = w / 2;
-  for (int y = 0; y < h; y++) {
-    int ins = 0;
-    if (y < r)            { int dy = r - 1 - y; ins = r - (int)(sqrtf((float)(r * r - dy * dy)) + 0.5f); }
-    else if (y >= h - r)  { int dy = y - (h - r); ins = r - (int)(sqrtf((float)(r * r - dy * dy)) + 0.5f); }
-    if (ins < 0) ins = 0;
-    const int ry = y0 + y;
-    if (ry < 0 || ry >= LCD_HEIGHT) continue;
-    uint16_t *row = fb + (size_t)ry * LCD_WIDTH;
-    for (int x = x0 + ins; x < x0 + w - ins; x++) {
-      if (x < 0 || x >= LCD_WIDTH) continue;
-      row[x] = blend565(row[x], col, a);
-    }
-  }
+static inline void dnGlassPill(int x0, int y0, int w, int h, int r, uint16_t col, int a) {
+  dnGradPill(x0, y0, w, h, r, col, col, a);
 }
 
 static int dnGlassEtaMin() {
