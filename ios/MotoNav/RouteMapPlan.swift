@@ -139,8 +139,15 @@ final class RouteMapCache {
         self.evictTargetBytes = min(self.maxBytes, max(0, evictTargetBytes ?? (self.maxBytes * 420 / 512)))
     }
     private func file(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int) -> URL {
-        // 0.16.2.259：样式 0「原版」升级 generation=3（彻底清理旧版带糊字国内缓存与跨源污染的海外缓存）
-        let generation = (style == 16 || style == 17) ? 5 : (style == 19 ? 4 : ((style == 1 || style == 14 || style == 0) ? 3 : 1))
+        // 0.16.2.260：样式 1/19/20 同步升代清理旧版 z14.3 少路历史缓存；样式 0 保持 gen=3 无糊字
+        let generation: Int
+        switch style {
+        case 16, 17, 19: generation = 5
+        case 1:          generation = 4
+        case 0, 14:      generation = 3
+        case 20:         generation = 2
+        default:         generation = 1
+        }
         return root.appendingPathComponent("styles-v\(generation)-\(style)/\(buildings && source == 3 ? "v2" : "v1")-\(source)-\(buildings ? "buildings" : "base")/\(frame.refLat)_\(frame.refLng)/\(Int(node.x))_\(Int(node.y)).bin")
     }
     func read(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int = 1) -> Data? {
@@ -191,9 +198,9 @@ final class RouteMapCache {
         lock.lock(); defer { lock.unlock() }
         // Earlier classified maps include pale-land mesh artifacts. Reclaim them
         // before enforcing the quota, so a full old cache cannot block its replacement.
-        if style == 0 || style == 1 || style == 14 || style == 16 || style == 17 || style == 19 {
-            let oldGens: [Int] = (style == 16 || style == 17) ? [1, 2, 3, 4]
-                : (style == 19 ? [1, 2, 3] : [1, 2])
+        if style == 0 || style == 1 || style == 14 || style == 16 || style == 17 || style == 19 || style == 20 {
+            let oldGens: [Int] = (style == 16 || style == 17 || style == 19) ? [1, 2, 3, 4]
+                : (style == 1 ? [1, 2, 3] : (style == 20 ? [1] : [1, 2]))
             for generation in oldGens {
                 let obsolete=root.appendingPathComponent("styles-v\(generation)-\(style)",isDirectory:true)
                 if FileManager.default.fileExists(atPath:obsolete.path) {try FileManager.default.removeItem(at:obsolete)}

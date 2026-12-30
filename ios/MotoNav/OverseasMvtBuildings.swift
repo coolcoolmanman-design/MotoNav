@@ -202,8 +202,9 @@ enum OverseasMvtBuildings {
     static func fetchVectorGround(frame f: MapGeo.Frame, cx: Double, cy: Double, half: Double = 1100.0,
                                   includePolys: Bool, includeMinorRoads: Bool,
                                   maxBytes: Int = 34_000, maxFeat: Int = 680,
+                                  gcjShift: Bool = false,
                                   shouldCancel: @escaping () -> Bool) -> VectorGroundResult {
-        let modeTag = "\(includePolys ? 1 : 0)\(includeMinorRoads ? 1 : 0)"
+        let modeTag = "\(includePolys ? 1 : 0)\(includeMinorRoads ? 1 : 0)\(gcjShift ? 1 : 0)"
         let memKey = "\(f.id)_\(modeTag)_\(Int((cx / 250.0).rounded()))_\(Int((cy / 250.0).rounded()))"
         let hit: (data: Data, features: Int, source: String)? = {
             lock.lock(); defer { lock.unlock() }
@@ -213,8 +214,16 @@ enum OverseasMvtBuildings {
             return VectorGroundResult(data: hit.data, features: hit.features, source: hit.source, error: "")
         }
 
-        let latMin = f.lat(cy - half), latMax = f.lat(cy + half)
-        let lngMin = f.lng(cx - half), lngMax = f.lng(cx + half)
+        // 0.16.2.260：国内模式（gcjShift=true）先将 GCJ-02 中心转回 WGS-84 再定位 z14 瓦片，解析后再平移回 GCJ-02（误差 <0.3m）
+        var dLatWgs = 0.0, dLngWgs = 0.0
+        if gcjShift {
+            let cLat = f.lat(cy), cLng = f.lng(cx)
+            let wgs = MapGeo.gcjToWgs(cLat, cLng)
+            dLatWgs = wgs.lat - cLat
+            dLngWgs = wgs.lng - cLng
+        }
+        let latMin = f.lat(cy - half) + dLatWgs, latMax = f.lat(cy + half) + dLatWgs
+        let lngMin = f.lng(cx - half) + dLngWgs, lngMax = f.lng(cx + half) + dLngWgs
         let z = tileZoom
         let tx0 = tileX(lng: lngMin, z: z), tx1 = tileX(lng: lngMax, z: z)
         let ty0 = tileY(lat: latMax, z: z), ty1 = tileY(lat: latMin, z: z)
@@ -251,6 +260,7 @@ enum OverseasMvtBuildings {
                 parseGroundLayers(data: d, z: z, tx: coords[i].x, ty: coords[i].y,
                                   frame: f, cx: cx, cy: cy, half: half,
                                   includePolys: includePolys, includeMinorRoads: includeMinorRoads,
+                                  gcjShift: gcjShift,
                                   into: &feats)
             }
             if got == 0 {
@@ -330,6 +340,7 @@ enum OverseasMvtBuildings {
     private static func parseGroundLayers(data: Data, z: Int, tx: Int, ty: Int,
                                           frame f: MapGeo.Frame, cx: Double, cy: Double, half: Double,
                                           includePolys: Bool, includeMinorRoads: Bool,
+                                          gcjShift: Bool,
                                           into out: inout [MapGeo.Feature]) {
         data.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
@@ -344,7 +355,8 @@ enum OverseasMvtBuildings {
                     let e = s + Int(len)
                     guard e <= totalLen else { break }
                     parseGroundLayer(base, s, e, z: z, tx: tx, ty: ty, frame: f, cx: cx, cy: cy, half: half,
-                                     includePolys: includePolys, includeMinorRoads: includeMinorRoads, into: &out)
+                                     includePolys: includePolys, includeMinorRoads: includeMinorRoads,
+                                     gcjShift: gcjShift, into: &out)
                     i = e
                 } else {
                     guard let skipped = skipField(base, i, totalLen, wt: wt) else { break }
@@ -358,6 +370,7 @@ enum OverseasMvtBuildings {
                                          z: Int, tx: Int, ty: Int,
                                          frame f: MapGeo.Frame, cx: Double, cy: Double, half: Double,
                                          includePolys: Bool, includeMinorRoads: Bool,
+                                         gcjShift: Bool,
                                          into out: inout [MapGeo.Feature]) {
         var name = ""
         var extent = 4096.0
@@ -411,8 +424,15 @@ enum OverseasMvtBuildings {
         let lngRight = Double(tx + 1) / nTiles * 360.0 - 180.0
         let latTop = tileYToLat(Double(ty), n: nTiles)
         let latBot = tileYToLat(Double(ty + 1), n: nTiles)
-        let xLeftM = f.x(lngLeft), xRightM = f.x(lngRight)
-        let yTopM = f.y(latTop), yBotM = f.y(latBot)
+        var dLatGcj = 0.0, dLngGcj = 0.0
+        if gcjShift {
+            let midLat = (latTop + latBot) * 0.5, midLng = (lngLeft + lngRight) * 0.5
+            let g = MapGeo.wgsToGcj(midLat, midLng)
+            dLatGcj = g.lat - midLat
+            dLngGcj = g.lng - midLng
+        }
+        let xLeftM = f.x(lngLeft + dLngGcj), xRightM = f.x(lngRight + dLngGcj)
+        let yTopM = f.y(latTop + dLatGcj), yBotM = f.y(latBot + dLatGcj)
         let sxM = (xRightM - xLeftM) / extent
         let syM = (yBotM - yTopM) / extent
         let bound = half + 180.0
@@ -473,7 +493,7 @@ enum OverseasMvtBuildings {
                     featCls = 2
                 case "secondary", "tertiary", "secondary_link", "tertiary_link":
                     featCls = 3
-                case "minor", "residential", "unclassified", "living_street", "street", "street_limited":
+                case "minor", "residential", "unclassified", "living_street", "street", "street_limited", "service":
                     guard includeMinorRoads else { continue }
                     featCls = 4
                 default:
@@ -1055,8 +1075,15 @@ enum OverseasMvtBuildings {
         let lngRight = Double(tx + 1) / nTiles * 360.0 - 180.0
         let latTop = tileYToLat(Double(ty), n: nTiles)
         let latBot = tileYToLat(Double(ty + 1), n: nTiles)
-        let xLeftM = f.x(lngLeft), xRightM = f.x(lngRight)
-        let yTopM = f.y(latTop), yBotM = f.y(latBot)
+        var dLatGcj = 0.0, dLngGcj = 0.0
+        if gcjShift {
+            let midLat = (latTop + latBot) * 0.5, midLng = (lngLeft + lngRight) * 0.5
+            let g = MapGeo.wgsToGcj(midLat, midLng)
+            dLatGcj = g.lat - midLat
+            dLngGcj = g.lng - midLng
+        }
+        let xLeftM = f.x(lngLeft + dLngGcj), xRightM = f.x(lngRight + dLngGcj)
+        let yTopM = f.y(latTop + dLatGcj), yBotM = f.y(latBot + dLatGcj)
         let sxM = (xRightM - xLeftM) / extent
         let syM = (yBotM - yTopM) / extent
         let bound = half + 40.0

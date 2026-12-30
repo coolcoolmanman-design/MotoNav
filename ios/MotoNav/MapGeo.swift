@@ -379,15 +379,11 @@ enum MapGeo {
         if sat > 0.12 && hue >= 180 && hue <= 255 { return PX_WATER }
         // 0.16.2.199：收紧绿地色相下限 60°→82°、饱和度 0.10→0.14，避免高德底图里的浅黄/米灰建筑色块被误判成绿色公园
         if sat > 0.14 && hue >= 82 && hue <= 165 { return PX_PARK }
-        if sat > 0.18 && hue >= 10 && hue <= 60 { return PX_ROAD }        // 黄色、橙色的主干道
+        // 0.16.2.260：补全红色高架中线（hue≥340）+ 放宽纯白路门槛至 253（sat<0.06），避免白路与高架中线漏检
+        if sat > 0.18 && (hue <= 60 || hue >= 340) { return PX_ROAD }
         let l=lum(c)
-        // Pale land is a second background colour (typically luminance 248),
-        // not a road. A relative threshold alone crosses its resampling noise
-        // and turns nearly invisible 247/248 variations into a dark mesh.
-        // Match Android AmapRasterColors: reference 248 + contrast 6 = 254.
-        let whiteRoadLum = 254
-        if l >= whiteRoadLum { return PX_ROAD }
-        return PX_BLOCK                                                    // 深色细线（楼块轮廓、图标、描边）不当道路
+        if l >= 253 && sat < 0.06 { return PX_ROAD }
+        return PX_BLOCK
     }
 
     /// AMap highway pavement may be gray; use the measured land colour.
@@ -452,7 +448,7 @@ enum MapGeo {
     /// 清理杂点，让画面干净：
     /// 1. 去掉孤立的小块（小于 minSize 像素的道路 / 绿地 / 水面碎块，多半是图标、楼块、文字残留）；
     /// 2. 3×3 多数投票平滑一遍，去掉锯齿边上的零星像素。
-    static func cleanRaster(_ idx: [UInt8], w: Int, h: Int, minRoad: Int = 60, minArea: Int = 40) -> [UInt8] {
+    static func cleanRaster(_ idx: [UInt8], w: Int, h: Int, minRoad: Int = 24, minArea: Int = 40) -> [UInt8] {
         var out = idx
         var seen = [Bool](repeating: false, count: w * h)
         var stack = [Int](repeating: 0, count: w * h)
@@ -490,8 +486,11 @@ enum MapGeo {
                 for x in 1..<max(1, w - 1) {
                     cnt[0] = 0; cnt[1] = 0; cnt[2] = 0; cnt[3] = 0
                     for dy in -1...1 { let r = (y + dy) * w + x; for dx in -1...1 { cnt[Int(o[r + dx] & 3)] += 1 } }
-                    var best = Int(o[y * w + x] & 3)
+                    let cur = Int(o[y * w + x] & 3)
+                    var best = cur
                     for c in 0..<4 where cnt[c] > cnt[best] { best = c }
+                    // 0.16.2.260：禁止 3×3 多数投票抹除 1~2px 细白道路（凡邻域有 ≥2 道路像素即视为连续路，仅去孤点）
+                    if cur == Int(PX_ROAD) && cnt[Int(PX_ROAD)] >= 2 { continue }
                     if cnt[best] >= 5 { s[y * w + x] = UInt8(best) }
                 }
             }

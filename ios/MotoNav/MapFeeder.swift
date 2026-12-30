@@ -225,7 +225,7 @@ final class MapFeeder: ObservableObject {
         if Settings.shared.overseasNav {
             return usesOverseasMvtGround || Settings.shared.overseasProvider == .google
         }
-        return satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback || Self.THEME_M04.contains(Settings.shared.theme)
+        return isVectorGroundStyle || satMode || Settings.shared.mapSource == Self.SRC_TDT || lockscreenHttpFallback || Self.THEME_M04.contains(Settings.shared.theme)
     }
     /// 0.16.2.177/236：国内样式 16/17/18/19 后台缓存未命中时改走免 Key 高德 HTTP 2D 矢量瓦片兜底（19 优先用已预缓存的 3D 建筑栅格包）。
     private var lockscreenHttpFallback: Bool {
@@ -706,7 +706,7 @@ final class MapFeeder: ObservableObject {
         haveChunk = true; chunkSat = false; chunkCx = cx; chunkCy = cy
         chunkStyle = style; chunkType = Self.TYPE_CHUNK
         chunkBytes = data; chunkRoadBytes = data.count
-        chunkBuildingsComplete = true
+        chunkBuildingsComplete = (Settings.shared.overseasNav || !(style == 1 || style == 19))
         chunkAcked = false; chunkResendN = 0
         netBytes = data; netKey = "mvt-\(frame?.id ?? 0)-\(Int(cx.rounded()))-\(Int(cy.rounded()))-\(style)"
         netId = 1 + (netId % 127)
@@ -806,6 +806,8 @@ final class MapFeeder: ObservableObject {
     }
     private func useCachedMap(_ f:MapGeo.Frame,node:RouteMapPlan.Node)->Bool {
         guard !satMode,!Self.THEME_NO_BASEMAP.contains(Settings.shared.theme) else {return false}
+        // 0.16.2.260：全矢量地面样式（Beeline/罪恶都市/立体3D/海外晨昏）在线时优先直取原生 MVT 矢量路网，不被旧栅格缓存截胡
+        if isVectorGroundStyle && canCapture { return false }
         // 0.16.2.136：未确认的旧包不能挡住缓存刷新（固件丢 K 后靠这里补发）
         if haveChunk,chunkAcked,chunkStyle==Settings.shared.theme,chunkBuildingsComplete,abs(chunkCx-node.x)<1,abs(chunkCy-node.y)<1 {return true}
         let src=Settings.shared.overseasNav ? (100 + Settings.shared.overseasProviderRaw) : Settings.shared.mapSource,style=Settings.shared.theme
@@ -849,6 +851,7 @@ final class MapFeeder: ObservableObject {
         let isVecBldStyle = (style == 19 || style == 1)
         let buildings = (overseas || isVecBldStyle || node == nil) && canCaptureBuildings && (overseas || isVecBldStyle || MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0))
         let wantOverseasMvtGround = overseas && (style == 20 || style == 1 || style == 16 || style == 19)
+        let wantDomesticMvtGround = !overseas && (style == 20 || style == 1 || style == 19)
         let half = HALF, satHalf = SAT_HALF
         let tdtKey = Settings.shared.tdtKeyInUse        // 主线程取值，后台只做网络/编码
         let canUseSdkSat = appActive
@@ -857,10 +860,9 @@ final class MapFeeder: ObservableObject {
         let tdtFallback = lockscreenHttpFallback && !amapHttpFallback
         let baseSrc = tdtFallback ? Self.SRC_TDT : src
         // Cached packets can be read and sent even when iOS has suspended graphics rendering.
-        let cached=buildingMode ? readMapCache(f,source:src,buildings:true,node:cacheNode,style:style)
-            ?? readMapCache(f,source:src,buildings:false,node:cacheNode,style:style)
-            : readMapCache(f,source:src,buildings:false,node:cacheNode,style:style)
-        if let cached = cached,!sat {
+        let cachedBld = buildingMode ? readMapCache(f,source:src,buildings:true,node:cacheNode,style:style) : nil
+        let cached = cachedBld ?? readMapCache(f,source:src,buildings:false,node:cacheNode,style:style)
+        if let cached = cached, !sat, !wantDomesticMvtGround, !wantOverseasMvtGround {
             acceptChunk(cached, cx: cx, cy: cy, sat: false, type: Self.TYPE_RASTER, info: "沿线离线包", src: src)
             fetchingBaseReady = true
             if !buildings || RasterPacket.isBuilding(cached) || !canCaptureBuildings { fetching = false; return }
@@ -890,13 +892,14 @@ final class MapFeeder: ObservableObject {
             do {
                 if token.isCancelled { throw MapProcessingError.cancelled }
                 if overseas {
-                    // 0.16.2.259：海外全矢量样式（20 Beeline / 1 罪恶都市 / 16 晨昏双景 / 19 立体城市3D）放宽至 48KB / 1200 要素（配合保近保主干截断零缺失）
+                    // 0.16.2.260：海外全矢量样式（20 Beeline / 1 罪恶都市 / 16 晨昏双景 / 19 立体城市3D）全量保留支路/街巷（includeMinorRoads: true），告别 Beeline 街网空荡
                     if wantOverseasMvtGround {
                         let mvt = OverseasMvtBuildings.fetchVectorGround(
                             frame: f, cx: cx, cy: cy, half: 1100.0,
                             includePolys: style != 20,
-                            includeMinorRoads: style != 20,
+                            includeMinorRoads: true,
                             maxBytes: 48_000, maxFeat: 1_200,
+                            gcjShift: false,
                             shouldCancel: { token.isCancelled })
                         if let vecData = mvt.data {
                             bytes = vecData
@@ -949,6 +952,93 @@ final class MapFeeder: ObservableObject {
                     }
                     bytes = finalSat
                     gotSat = true
+                } else if wantDomesticMvtGround {
+                    // 0.16.2.260：国内全矢量样式（20 Beeline / 1 罪恶都市 / 19 立体城市3D）三级无缝管线：
+                    // Tier 1：直取 OpenFreeMap/VersaTiles 原生 MVT 矢量路网+绿地+水系（自动 GCJ-02 零偏移，0.7s 极速出全城笔直道路，锁屏可用）；
+                    //         罪恶都市/立体3D 同步并行/紧接补发高德 z17 锐利建筑 B3D1（不拍慢速 1200² 2D 底图）；
+                    // Tier 2：若 MVT 离线/受限，瞬切免 Key 高德 wprd0x 无字高清瓦片（style=7&scl=2&ltype=3 z15 仅 9 瓦片）+ 矢量化；
+                    // Tier 3：最终兜底高德 SDK 1024pt 截图。
+                    let mvt = OverseasMvtBuildings.fetchVectorGround(
+                        frame: f, cx: cx, cy: cy, half: 1100.0,
+                        includePolys: style != 20,
+                        includeMinorRoads: true,
+                        maxBytes: 48_000, maxFeat: 1_200,
+                        gcjShift: true,
+                        shouldCancel: { token.isCancelled })
+                    if let vecData = mvt.data {
+                        let vecInfo = "国内原生矢量(\(mvt.source))·\(mvt.features)要素"
+                        DispatchQueue.main.async {
+                            guard serial == self.requestSerial, !token.isCancelled else { return }
+                            self.fetchingBaseReady = true
+                            self.acceptVectorChunk(vecData, cx: cx, cy: cy, info: vecInfo)
+                            if let cb = cachedBld, (style == 1 || style == 19) {
+                                self.chunkBuildingsComplete = true
+                                self.bld3dSourcePacket = cb
+                                self.sendBld3D(cb)
+                            }
+                        }
+                        if (style == 1 || style == 19), buildings, cachedBld == nil, canUseSdkSat, !token.isCancelled {
+                            if let bldPkt = try? AmapSdkRaster.captureBuildingsOnly(f, cx: cx, cy: cy, style: style, shouldCancel: { token.isCancelled }, onBuildingStatus: { message in
+                                DispatchQueue.main.async {
+                                    if serial == self.requestSerial && !token.isCancelled { self.buildingInfo = message }
+                                }
+                            }) {
+                                try? RouteMapCache.shared.store(bldPkt, frame: f, source: src, node: cacheNode, style: style)
+                                DispatchQueue.main.async {
+                                    guard serial == self.requestSerial, !token.isCancelled, self.enabled else { return }
+                                    self.chunkBuildingsComplete = true
+                                    self.bld3dSourcePacket = bldPkt
+                                    self.sendBld3D(bldPkt)
+                                }
+                            }
+                        }
+                        DispatchQueue.main.async {
+                            guard serial == self.requestSerial, !token.isCancelled else { return }
+                            self.fetching = false
+                        }
+                        return
+                    }
+                    // Tier 2：免 Key 高德 wprd0x 无字高清瓦片（9 张 512² 瓦片，国内 CDN 0.4s 必达）
+                    if let r = try? TdtRaster.buildAmapHttp(f, cx: cx, cy: cy, half: half) {
+                        let basePacket = MapStyleTransfer.adapt(r.bytes, style: style)
+                        try? RouteMapCache.shared.store(basePacket, frame: f, source: src, node: cacheNode, style: style)
+                        info = "高德无字高清路网（\(r.tiles) 瓦片，缓存 \(r.fromCache)）"
+                        DispatchQueue.main.async {
+                            if serial == self.requestSerial && !token.isCancelled {
+                                self.fetchingBaseReady = true
+                                self.acceptChunk(basePacket, cx: cx, cy: cy, sat: false, type: Self.TYPE_RASTER, info: info, src: src)
+                            }
+                        }
+                        if buildings, canUseSdkSat, (style == 1 || style == 19) {
+                            let hybrid = try AmapSdkRaster.overlayBuildings(onto: basePacket, frame: f, style: style, shouldCancel: { token.isCancelled }, onBuildingStatus: { message in
+                                DispatchQueue.main.async {
+                                    if serial == self.requestSerial && !token.isCancelled { self.buildingInfo = message }
+                                }
+                            })
+                            bytes = hybrid.bytes
+                            if RasterPacket.isBuilding(hybrid.bytes) { info = "高德无字高清路网 + z17 建筑轮廓" }
+                        } else {
+                            bytes = basePacket
+                        }
+                    } else if let cached {
+                        bytes = cached
+                        info = "沿线离线包"
+                    } else {
+                        bytes = try AmapSdkRaster.build(f, cx: cx, cy: cy, includeBuildings: buildings, shouldCancel: { token.isCancelled }, onBaseReady: { base in
+                            try? RouteMapCache.shared.store(base, frame: f, source: src, node: cacheNode, style: style)
+                            DispatchQueue.main.async {
+                                if serial == self.requestSerial && !token.isCancelled {
+                                    self.fetchingBaseReady = true
+                                    self.acceptChunk(base, cx: cx, cy: cy, sat: false, type: Self.TYPE_RASTER, info: "高德无字底图，2 米/像素", src: src)
+                                }
+                            }
+                        }, onBuildingStatus: { message in
+                            DispatchQueue.main.async {
+                                if serial == self.requestSerial && !token.isCancelled { self.buildingInfo = message }
+                            }
+                        }, style: style, preparedBase: cached).bytes
+                        info = "高德无字底图，2 米/像素"
+                    }
                 } else if amapHttpFallback {
                     let r = try TdtRaster.buildAmapHttp(f, cx: cx, cy: cy, half: half)
                     let basePacket = MapStyleTransfer.adapt(r.bytes, style: style)
@@ -1219,7 +1309,7 @@ final class MapFeeder: ObservableObject {
         let serial = netSerial
         let cx = chunkCx, cy = chunkCy
         let includePolys = (style != 20)
-        let includeMinor = (style != 20)
+        let includeMinor = true
         worker.async { [weak self] in
             guard let self else { return }
             var out: RoadNetVectorizer.Output?

@@ -64,7 +64,7 @@ enum RoadNetVectorizer {
                 }
             }
         }
-        guard roadPixels > bw * bh / 200 else { return nil }
+        guard roadPixels > bw * bh / 800 else { return nil }
 
         // 2. 距离变换（道路宽度 → 主干/次干/支路分级）
         let dist = chamfer(mask, bw, bh)
@@ -80,8 +80,8 @@ enum RoadNetVectorizer {
         // 4. Zhang-Suen 细化成 1 px 骨架
         let skel = thin(small, sw, sh)
 
-        // 5. 骨架追踪成折线
-        let raw = trace(skel, sw, sh, minPts: 3)
+        // 5. 骨架追踪成折线（0.16.2.260：minPts=2 保留交叉口桥接段，消除路口 4~8m 断洞）
+        let raw = trace(skel, sw, sh, minPts: 2)
         guard !raw.isEmpty else { return nil }
 
         // 6. 转平面米坐标 + 精简 DP（0.16.2.259：下限 20m→8m 保留高密城区交叉口短支路与匝道，不打洞）
@@ -402,7 +402,7 @@ enum RoadNetVectorizer {
     }
 
     private static func edgeKey(_ a: Int, _ b: Int) -> Int {
-        a < b ? a * 131_072 + b : b * 131_072 + a
+        a < b ? (a << 20) | b : (b << 20) | a
     }
 
     private static func trace(_ skel: [UInt8], _ w: Int, _ h: Int, minPts: Int) -> [[Int]] {

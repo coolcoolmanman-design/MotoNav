@@ -138,10 +138,8 @@ enum MapStyleTransfer {
 
 
 enum AmapCapturePolicy {
-    // SDK zoom is based on logical view bounds, not on Retina screenshot pixel count.
-    // Keep the 3x drawable below 4096 pixels; 1200 points still exceeds zoom 17
-    // for a 1.2km building tile. Android pixel dimensions are not iOS points.
-    static func renderSize(for tileSize: Int) -> Int { tileSize == 600 ? 1200 : 720 }
+    // 0.16.2.260：1200² 底图改用 1024pt（3×=3072px < 4096 纹理上限），将高德 SDK 截图层级由 z14.3 拉升至 z15.0 完整保留次干与支路。
+    static func renderSize(for tileSize: Int) -> Int { tileSize == 600 ? 1200 : 1024 }
     static func aligned(_ reference: [Double], _ current: [Double]) -> Bool {
         guard reference.count == 4, current.count == 4 else { return false }
         return zip(reference, current).allSatisfy { a, b in a.isFinite && b.isFinite && abs(a - b) <= 0.5 }
