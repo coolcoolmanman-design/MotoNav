@@ -21,9 +21,9 @@ final class MapFeeder: ObservableObject {
     private let HALF = 1200.0            // 地图块半边长（米）
     private let REFRESH = 650.0          // 离地图块中心超过这个距离就准备下一块
     private let AHEAD = 750.0            // 0.16.2.91：新块中心前移 450→750 m（加长前台预取）
-    private let SAT_HALF = 1000.0       // 0.16.2.256：2000m×2000m 覆盖（高速 120km/h 视口完全兜底）+ 720²/600² 自适应 ≤135KB 快传
-    private let SAT_REFRESH = 360.0      // 低速换块阈值；高速由 satRefresh(kmh:) 提前到 260~330m
-    private let SAT_AHEAD = 180.0        // 新块中心前移量，严格 < 最小 refresh(260m)，杜绝换完即触发死循环
+    private let SAT_HALF = 650.0        // 0.16.2.258：1300m×1300m 近景高清覆盖（Z=17 1.02m/px 源 → 800² 1.625m/px 原采，清晰度提升 2.37×）
+    private let SAT_REFRESH = 240.0      // 低速换块阈值；高速由 satRefresh(kmh:) 提前到 165~210m
+    private let SAT_AHEAD = 140.0        // 新块中心前移量，严格 < 最小 refresh(165m)，杜绝换完即触发死循环
     private let satWarmQueue = DispatchQueue(label: "motonav.map.satwarm", qos: .utility)
     private var lastSatWarmAt = Date.distantPast
     static let MAX_BYTES = 190_000       // 圆屏线条地图缓冲 200KB，留余量
@@ -177,26 +177,26 @@ final class MapFeeder: ObservableObject {
     private func mfcSrcLabel(_ baseKind: MapfcEncoder.BaseKind) -> String {
         baseKind == .apple ? "Apple源" : (baseKind == .googleSemantic ? "Google源" : "高德源")
     }
-    static let THEME_M04: Set<Int> = [18]  // 国内晨昏双景(18) 前台走 M04 3D 语义楼宇 + 后台 2D 兜底；海外 18 走自研全矢量 3D
-    /// 0.16.2.257：全矢量地面样式（Beeline 20 / 罪恶都市 1 / 立体城市3D 19 / 海外晨昏双景 18）
+    static let THEME_M04: Set<Int> = [16]  // 0.16.2.258：国内晨昏双景(#16 完整昼夜通透) 前台走 M04 3D 融合鸟瞰 + 后台 2D 兜底；海外 #16 走自研全矢量 3D
+    /// 0.16.2.258：全矢量地面样式（Beeline 20 / 罪恶都市 1 / 立体城市3D 19 / 海外晨昏双景 16）
     private var isVectorGroundStyle: Bool {
         let t = Settings.shared.theme
-        return t == 20 || t == 1 || t == 19 || (Settings.shared.overseasNav && t == 18)
+        return t == 20 || t == 1 || t == 19 || (Settings.shared.overseasNav && t == 16)
     }
-    /// 需要矢量建筑包（'B3D1'，bulk type 1）的样式：罪恶都市(1，2D轮廓) + 立体城市3D(19) + 海外晨昏双景(18)
+    /// 需要矢量建筑包（'B3D1'，bulk type 1）的样式：罪恶都市(1，2D轮廓) + 立体城市3D(19) + 海外晨昏双景(16)
     private var usesVecBld3D: Bool {
         let t = Settings.shared.theme
-        return t == 1 || t == 19 || (Settings.shared.overseasNav && t == 18)
+        return t == 1 || t == 19 || (Settings.shared.overseasNav && t == 16)
     }
-    /// 海外样式 1「罪恶都市」/ 18「晨昏双景」/ 19「立体城市3D」均走 OpenFreeMap/VersaTiles/Overpass/Google 四级矢量建筑（"B3D1"）。
+    /// 海外样式 1「罪恶都市」/ 16「晨昏双景」/ 19「立体城市3D」均走 OpenFreeMap/VersaTiles/Overpass/Google 四级矢量建筑（"B3D1"）。
     private var usesOverseasBld3D: Bool {
-        Settings.shared.overseasNav && (Settings.shared.theme == 1 || Settings.shared.theme == 18 || Settings.shared.theme == 19)
+        Settings.shared.overseasNav && (Settings.shared.theme == 1 || Settings.shared.theme == 16 || Settings.shared.theme == 19)
     }
     /// 海外全矢量样式优先直取 OpenFreeMap / VersaTiles 原生 MVT 矢量道路/水系/公园，无需走截图栅格。
     private var usesOverseasMvtGround: Bool {
         Settings.shared.overseasNav && isVectorGroundStyle
     }
-    /// 实际启用 M04 3D 帧流（type 14）：仅国内样式 18（海外 18 改走自研全矢量 3D 棱柱）。
+    /// 实际启用 M04 3D 帧流（type 14）：仅国内样式 16（海外 16 走自研全矢量地面 + B3D1 3D 棱柱）。
     private var usesMapfc: Bool {
         !Settings.shared.overseasNav && Self.THEME_M04.contains(Settings.shared.theme)
     }
@@ -264,11 +264,11 @@ final class MapFeeder: ObservableObject {
     }
 
     /// 车速越快越早换块，给瓦片下载 + BLE 传输留提前量。
-    /// 下限 260m 严格大于 SAT_AHEAD(180m)，否则刚换完的新块会立刻被判为过期。
+    /// 下限 165m 严格大于 SAT_AHEAD(140m)，否则刚换完的新块会立刻被判为过期。
     private func satRefresh(kmh:Int)->Double {
-        if kmh >= 100 { return 260 }
-        if kmh >= 80  { return 300 }
-        if kmh >= 50  { return 330 }
+        if kmh >= 100 { return 165 }
+        if kmh >= 80  { return 185 }
+        if kmh >= 50  { return 210 }
         return SAT_REFRESH
     }
     /// 按固件 rasterCoversView 的几何估算：视口前方剩余覆盖是否不足。
@@ -277,9 +277,9 @@ final class MapFeeder: ObservableObject {
         guard satMode,haveChunk,chunkSat else {return false}
         let a=bearing * .pi / 180
         let fwd=(x-chunkCx)*sin(a)+(y-chunkCy)*cos(a)
-        let sc=max(0.38,0.6-Double(kmh)*0.0028)
-        let viewR=(233.0+29.0+40.0)/sc        // CX + |MAP_PY-CX| + 40，与固件一致
-        return (SAT_HALF-fwd) < (viewR+100.0) // 额外预留 100m 给下载/传输
+        let sc=max(0.56,1.02-Double(kmh)*0.0055)
+        let viewR=(233.0+29.0+30.0)/sc        // 与固件新近景卫星缩放曲线对齐
+        return (SAT_HALF-fwd) < (viewR+80.0)  // 额外预留 80m 给 Z=17 瓦片下载/传输
     }
     /// 沿导航方向预取下一块卫星瓦片到磁盘缓存（低优先级、限频，不阻塞主线程）。
     private func warmSatelliteAhead(_ f:MapGeo.Frame,x:Double,y:Double,bearing:Double) {
@@ -287,8 +287,8 @@ final class MapFeeder: ObservableObject {
               Settings.shared.tdtKeyInUse.isEmpty == false else {return}
         lastSatWarmAt=Date()
         let a=bearing * .pi / 180
-        let cx=x+sin(a)*700
-        let cy=y+cos(a)*700
+        let cx=x+sin(a)*480
+        let cy=y+cos(a)*480
         let half=SAT_HALF
         let key=Settings.shared.tdtKeyInUse
         satWarmQueue.async { TdtRaster.warmTiles(around:f,cx:cx,cy:cy,half:half,key:key) }
@@ -851,7 +851,7 @@ final class MapFeeder: ObservableObject {
         // 0.16.2.257：国内样式 1「罪恶都市」与样式 19「立体城市3D」均即时提取当前视口矢量建筑（不再因导航有路线 node != nil 而跳过建筑提取！）
         let isVecBldStyle = (style == 19 || style == 1)
         let buildings = (overseas || isVecBldStyle || node == nil) && canCaptureBuildings && (overseas || isVecBldStyle || MapCoveragePolicy.mayCaptureBuildings(kmh: pose?.kmh ?? 0))
-        let wantOverseasMvtGround = overseas && (style == 20 || style == 1 || style == 18 || style == 19)
+        let wantOverseasMvtGround = overseas && (style == 20 || style == 1 || style == 16 || style == 19)
         let half = HALF, satHalf = SAT_HALF
         let tdtKey = Settings.shared.tdtKeyInUse        // 主线程取值，后台只做网络/编码
         let canUseSdkSat = appActive
@@ -893,13 +893,14 @@ final class MapFeeder: ObservableObject {
             do {
                 if token.isCancelled { throw MapProcessingError.cancelled }
                 if overseas {
-                    // 0.16.2.257：海外全矢量样式（20 Beeline / 1 罪恶都市 / 18 晨昏双景 / 19 立体城市3D）优先直取 OpenFreeMap/VersaTiles 原生 MVT 矢量地面，
-                    // 零截图延迟、锁屏可用、包体仅 15~45KB；仅在 MVT 不可用时无缝回落 Apple/Google 栅格。
+                    // 0.16.2.258：海外全矢量样式（20 Beeline / 1 罪恶都市 / 16 晨昏双景 / 19 立体城市3D）直取精简原生 MVT 矢量地面，
+                    // 零截图延迟、锁屏可用、包体精简至 15~32KB（≤680要素）保圆屏满帧丝滑；仅在 MVT 不可用时无缝回落 Apple/Google 栅格。
                     if wantOverseasMvtGround {
                         let mvt = OverseasMvtBuildings.fetchVectorGround(
-                            frame: f, cx: cx, cy: cy, half: 1150.0,
+                            frame: f, cx: cx, cy: cy, half: 1100.0,
                             includePolys: style != 20,
                             includeMinorRoads: style != 20,
+                            maxBytes: 34_000, maxFeat: 680,
                             shouldCancel: { token.isCancelled })
                         if let vecData = mvt.data {
                             bytes = vecData
@@ -1234,7 +1235,7 @@ final class MapFeeder: ObservableObject {
                     frameId: f.id, idx: idx, w: w, h: h,
                     originX: x0, originY: y0, mpp: 2.0,
                     includePolys: includePolys, includeMinorRoads: includeMinor,
-                    maxBytes: includePolys ? 56_000 : 36_000, maxFeat: 1_800)
+                    maxBytes: includePolys ? 32_000 : 24_000, maxFeat: 600)
             }
             DispatchQueue.main.async {
                 self.netBusy = false

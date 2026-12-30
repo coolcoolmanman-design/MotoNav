@@ -198,10 +198,10 @@ enum OverseasMvtBuildings {
     }
 
     /// 直接从 OpenFreeMap / VersaTiles z14 MVT 瓦片解析道路（transportation/streets）、水系（water）与公园绿地（park/landcover/landuse），
-    /// 打包为标准固件矢量块（bulk type 1），15–45 KB 极速秒传且缩放无损。
-    static func fetchVectorGround(frame f: MapGeo.Frame, cx: Double, cy: Double, half: Double = 1150.0,
+    /// 经 DP 精简并打包为标准固件矢量块（bulk type 1），15–32 KB 极速秒传、圆屏满帧丝滑且缩放无损。
+    static func fetchVectorGround(frame f: MapGeo.Frame, cx: Double, cy: Double, half: Double = 1100.0,
                                   includePolys: Bool, includeMinorRoads: Bool,
-                                  maxBytes: Int = 56_000, maxFeat: Int = 1_800,
+                                  maxBytes: Int = 34_000, maxFeat: Int = 680,
                                   shouldCancel: @escaping () -> Bool) -> VectorGroundResult {
         let modeTag = "\(includePolys ? 1 : 0)\(includeMinorRoads ? 1 : 0)"
         let memKey = "\(f.id)_\(modeTag)_\(Int((cx / 250.0).rounded()))_\(Int((cy / 250.0).rounded()))"
@@ -525,8 +525,17 @@ enum OverseasMvtBuildings {
                     pts.append(wx); pts.append(wy)
                 }
                 if maxX < cx - bound || minX > cx + bound || maxY < cy - bound || minY > cy + bound { return }
-                if isPoly && (maxX - minX) < 12.0 && (maxY - minY) < 12.0 { return }
-                out.append(MapGeo.Feature(cls: featCls, poly: isPoly, pts: pts))
+                if isPoly {
+                    if (maxX - minX) < 18.0 && (maxY - minY) < 18.0 { return }
+                    let simp = simplifyGroundPts(pts, tol: 6.5)
+                    guard simp.count >= 6 else { return }
+                    out.append(MapGeo.Feature(cls: featCls, poly: true, pts: simp))
+                } else {
+                    if featCls >= 3 && (maxX - minX) < 16.0 && (maxY - minY) < 16.0 { return }
+                    let simp = simplifyGroundPts(pts, tol: featCls <= 2 ? 3.0 : 4.0)
+                    guard simp.count >= 4 else { return }
+                    out.append(MapGeo.Feature(cls: featCls, poly: false, pts: simp))
+                }
             }
 
             while gp < gRange.1 {
@@ -559,6 +568,39 @@ enum OverseasMvtBuildings {
             }
             if !ringTile.isEmpty { flushGeom() }
         }
+    }
+
+    /// 0.16.2.258：MVT 地面折线/多边形轻量 DP 精简，消除过密顶点确保圆屏矢量满帧
+    private static func simplifyGroundPts(_ pts: [Double], tol: Double) -> [Double] {
+        let n = pts.count / 2
+        guard n > 2 else { return pts }
+        var keep = [Bool](repeating: false, count: n)
+        keep[0] = true; keep[n - 1] = true
+        var stack: [(Int, Int)] = [(0, n - 1)]
+        while let (a, b) = stack.popLast() {
+            if b - a < 2 { continue }
+            let ax = pts[2 * a], ay = pts[2 * a + 1]
+            let bx = pts[2 * b], by = pts[2 * b + 1]
+            let dx = bx - ax, dy = by - ay
+            let len = (dx * dx + dy * dy).squareRoot()
+            var bestD = -1.0, bestI = -1
+            for i in (a + 1)..<b {
+                let px = pts[2 * i], py = pts[2 * i + 1]
+                let d = len < 1e-9 ? hypot(px - ax, py - ay) : abs(dy * (px - ax) - dx * (py - ay)) / len
+                if d > bestD { bestD = d; bestI = i }
+            }
+            if bestD > tol, bestI > 0 {
+                keep[bestI] = true
+                stack.append((a, bestI))
+                stack.append((bestI, b))
+            }
+        }
+        var res: [Double] = []
+        res.reserveCapacity(n * 2)
+        for i in 0..<n where keep[i] {
+            res.append(pts[2 * i]); res.append(pts[2 * i + 1])
+        }
+        return res
     }
 
     // MARK: - Tier 1：OpenFreeMap z14 MVT

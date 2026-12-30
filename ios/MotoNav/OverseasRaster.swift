@@ -63,21 +63,21 @@ enum OverseasRaster {
         let x0 = Int((cx - half).rounded()), y0 = Int((cy + half).rounded())
         if shouldCancel() { throw MapProcessingError.cancelled }
 
-        // 1) 卫星图（样式 10）：0.16.2.256 恢复 2000m 覆盖（satHalf=1000m）+ 纯色空图拦截 + Apple 空帧自动重试 1 次 + 目标 ≤135KB 快传
+        // 1) 卫星图（样式 10）：0.16.2.258 升级近景 1300m 高清覆盖（satHalf=650m，Apple 2x 超采 1600² 降采 800² / Google z17 scale=2）+ 固件边缘锐化插值
         if style == 10 {
-            let satHalf = 1000.0
+            let satHalf = 650.0
             let sx0 = Int((cx - satHalf).rounded()), sy0 = Int((cy + satHalf).rounded())
             var raw: (pixels: [UInt32], w: Int, h: Int)
             switch provider {
             case .apple:
                 raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: satHalf * 2,
                                         satellite: true, showsBuildings: false, forceLight: false,
-                                        sizePx: 800, scale: 1.0, shouldCancel: shouldCancel)
+                                        sizePx: 800, scale: 2.0, shouldCancel: shouldCancel)
                 if SatelliteRaster.isBlankOrUniform(raw.pixels), !shouldCancel() {
                     Thread.sleep(forTimeInterval: 1.0)
                     raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: satHalf * 2,
                                             satellite: true, showsBuildings: false, forceLight: false,
-                                            sizePx: 800, scale: 1.0, shouldCancel: shouldCancel)
+                                            sizePx: 800, scale: 2.0, shouldCancel: shouldCancel)
                 }
             case .google:
                 raw = try googleStatic(lat: centerLat, lng: centerLng, meters: satHalf * 2,

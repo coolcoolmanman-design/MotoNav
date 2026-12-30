@@ -4,7 +4,7 @@ struct RasterResult { let bytes: Data; let tiles: Int; let fromCache: Int }
 
 /// 0.16.2.256：高清卫星图编码器（K-Means 16 色聚类 + 自适应众数滤波 + 严格空图拦截 + 目标 ≤140KB 极速 BLE 传输）。
 enum SatelliteRaster {
-    static let SAT_MPP = 2.0
+    static let SAT_MPP = 1.625
 
     /// 检测纯色/未加载占位图（如全黑、全白、纯灰/纯米色空瓦片）：采样 ~1500 点，若 >96% 像素与首点色差 ≤4 则判为空白图。
     static func isBlankOrUniform(_ px: [UInt32]) -> Bool {
@@ -29,14 +29,14 @@ enum SatelliteRaster {
     static func encode(_ f: MapGeo.Frame, cx: Double, cy: Double, half: Double, raw: [UInt32],
                        shouldCancel: () -> Bool) throws -> RasterResult {
         if shouldCancel() { throw MapProcessingError.cancelled }
-        let n = Int((2 * half / SAT_MPP).rounded())
+        let n = Int(Double(raw.count).squareRoot().rounded())
         guard n >= 16, raw.count == n * n else { throw MapProcessingError.invalid("高德卫星图尺寸不正确") }
         let x0 = Int((cx - half).rounded()), y0 = Int((cy + half).rounded())
         let bytes = try encodeAdaptive(raw: raw, srcW: n, srcH: n, frameId: f.id, x0: x0, y0: y0, half: half, shouldCancel: shouldCancel)
         return RasterResult(bytes: bytes, tiles: 1, fromCache: 0)
     }
 
-    /// 0.16.2.257：高清卫星图自适应编码（放宽上限至 225~240KB 锁定 800²/720² 高分辨率，去掉 5×5 糊块滤波，配合固件 2×2 双线性插值彻底消除马赛克）。
+    /// 0.16.2.258：近景 Z=17 高清卫星图自适应编码（half=650m → 800²=1.625m/px / 720²=1.81m/px 原锐度直出，配合固件对称边缘锐化插值）
     static func encodeAdaptive(raw: [UInt32], srcW: Int, srcH: Int, frameId: Int, x0: Int, y0: Int, half: Double,
                                shouldCancel: () -> Bool) throws -> Data {
         guard !isBlankOrUniform(raw) else {
@@ -44,10 +44,10 @@ enum SatelliteRaster {
         }
         let maxDim = max(srcW, srcH)
         let tiers: [(n: Int, radius: Int, maxBytes: Int)] = [
-            (800, 0, 225_000),   // 2.50 m/px（half=1000m），无滤波原锐度 + 固件双线性插值
-            (720, 1, 225_000),   // 2.78 m/px + 轻度 3×3 去孤点
-            (600, 1, 235_000),   // 3.33 m/px
-            (500, 1, 260_000),   // 4.00 m/px 极限纹理兜底（不再用 5×5 粗暴糊块）
+            (800, 0, 230_000),   // 1.625 m/px（half=650m），无滤波原锐度 + 固件边缘锐化插值
+            (720, 0, 230_000),   // 1.81 m/px，无滤波原锐度
+            (640, 1, 240_000),   // 2.03 m/px + 轻度去孤点
+            (540, 1, 260_000),   // 2.41 m/px 极限纹理兜底
         ]
         var tryList = tiers.filter { $0.n <= maxDim }
         if tryList.isEmpty { tryList = [(min(srcW, srcH), 1, 225_000)] }

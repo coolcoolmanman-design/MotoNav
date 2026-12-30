@@ -84,10 +84,11 @@ enum RoadNetVectorizer {
         let raw = trace(skel, sw, sh, minPts: 3)
         guard !raw.isEmpty else { return nil }
 
-        // 6. 转平面米坐标 + Chaikin 拐角柔化 + 量宽度
+        // 6. 转平面米坐标 + 精简 DP（0.16.2.258：去除顶点数翻倍的 Chaikin 细分 + 剔除 <20m 碎段，大幅减轻圆屏渲染负担）
         let px = Double(step) * mpp
         let x0 = originX + Double(bx) * mpp
         let y0 = originY - Double(by) * mpp
+        let simpTol = includeMinorRoads ? 3.2 : 4.0
         var lines: [RoadLine] = []
         lines.reserveCapacity(raw.count)
         for path in raw {
@@ -107,10 +108,16 @@ enum RoadNetVectorizer {
                 }
             }
             guard pts.count >= 4 else { continue }
+            let simp = simplify(pts, tol: simpTol)
+            var totalLen = 0.0
+            var pi = 0
+            while pi + 3 < simp.count {
+                totalLen += hypot(simp[pi + 2] - simp[pi], simp[pi + 3] - simp[pi + 1])
+                pi += 2
+            }
+            guard totalLen >= 20.0 else { continue }
             let width = wn > 0 ? (wsum / Double(wn)) * 2.0 * mpp : 0
-            let simp = simplify(pts, tol: 3.0)
-            let smooth = simp.count >= 6 ? chaikinSmooth(simp) : simp
-            lines.append(RoadLine(pts: simplify(smooth, tol: 1.4), width: width))
+            lines.append(RoadLine(pts: simp, width: width))
         }
         guard lines.count >= 3 else { return nil }
 
@@ -276,7 +283,7 @@ enum RoadNetVectorizer {
                 pts.append(y0 - Double(v / strideV) * cellM)
             }
             pts.append(pts[0]); pts.append(pts[1])
-            let simp = simplify(pts, tol: 5.5)
+            let simp = simplify(pts, tol: 7.5)
             if simp.count >= 8 {
                 // 去掉末尾重复闭合点，固件 mapFillPoly/vec3dDrawPoly 自动首尾闭合
                 let trimmed = Array(simp.dropLast(2))
@@ -284,7 +291,7 @@ enum RoadNetVectorizer {
                     out.append(MapGeo.Feature(cls: targetCls, poly: true, pts: trimmed))
                 }
             }
-            if out.count >= 48 { break }
+            if out.count >= 28 { break }
         }
         return out
     }

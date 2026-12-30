@@ -7,17 +7,18 @@ final class Settings: ObservableObject {
     static let shared = Settings()
     private let ud = UserDefaults.standard
 
-    /// 0.16.2.257：7 款高辨识度核心样式国内海外全面统一开放（海外样式 18 晨昏双景走自研矢量 3D 棱柱 + 全矢量地面）
-    static let themeOrder = [20, 19, 18, 1, 10, 11, 0]
-    static let overseasThemeOrder = [20, 19, 18, 1, 10, 11, 0]
+    /// 0.16.2.258：7 款高辨识度核心样式国内海外统一开放，正式恢复 #16 作为国内外「晨昏双景(完整昼夜通透 HUD + 3D 俯视)」
+    static let themeOrder = [20, 19, 16, 1, 10, 11, 0]
+    static let overseasThemeOrder = [20, 19, 16, 1, 10, 11, 0]
     /// 这些样式下固件不叠路口放大图，App 直接跳过编码/传输，省 BLE 带宽。
     static let crossHiddenThemes: Set<Int> = [20]
-    /// 旧版下线样式平滑迁移到对应合并样式：5/12/13→20 Beeline，15/16→19 立体城市3D，14/17/其余→1 罪恶都市。
+    /// 旧版下线/合并样式平滑迁移：5/12/13→20 Beeline，15→19 立体城市3D，16/17/18→16 晨昏双景，14/其余→1 罪恶都市。
     static func migrateTheme(_ raw: Int) -> Int {
         switch raw {
-        case 0, 1, 10, 11, 18, 19, 20: return raw
+        case 0, 1, 10, 11, 16, 19, 20: return raw
         case 5, 12, 13: return 20
-        case 15, 16: return 19
+        case 15: return 19
+        case 17, 18: return 16
         default: return 1
         }
     }
@@ -29,7 +30,7 @@ final class Settings: ObservableObject {
         case 13: return "矢量简图"
         case 14: return "GTA6"
         case 15: return "矢量3D鸟瞰"
-        case 16: return "昼夜通透"
+        case 16: return "晨昏双景"
         case 17: return "VICE 通透"
         case 18: return "晨昏双景"
         case 19: return "立体城市3D"
@@ -41,16 +42,16 @@ final class Settings: ObservableObject {
     /// iOS v0.6 风格的一句话说明（和安卓版一样）
     static func themeDesc(_ t: Int) -> String {
         switch t {
-        case 20: return "纯黑 OLED 全矢量极简黑白线稿导航：径向渐隐抗锯齿银灰路网 + 11px 纯白高亮主路线 + 单指无损缩放 + 两档极简/轻增强切换；需 musicA.247+ 固件"
+        case 20: return "纯黑 OLED 全矢量极简黑白线稿导航：O(L) 极速径向渐隐抗锯齿路网 + 11px 纯白高亮主路线 + 单指无损缩放 + 两档极简/轻增强切换；需 musicA.248+ 固件"
         case 11: return "绿色雷达、路线与目标；不下载底图"
         case 12: return "无底图大字排版：超大转向与距离，晴空蓝日间 / 深蓝琥珀夜间；路口图与车道自动隐藏，不下载底图"
         case 13: return "倾斜矢量简图 + GTA HUD：粉虚线路线、白三角、粉目的地青准星；不下载栅格底图"
         case 14: return "Leonida 色板（青水/深绿园/白路/粉虚线），采集与轮廓同罪恶都市"
         case 15: return "Tilt3D 栅格透视鸟瞰 + 楼块拉伸；浅灰白地 / 导航蓝路线；路口放大图已恢复（musicA.136+ 固定均衡密楼）"
-        case 16: return "Tilt3D 透视鸟瞰 + 青蓝通透地图：国内前台真 3D 语义楼宇，海外统一走 OpenFreeMap/Overpass/Google 三级矢量 3D 棱柱（锁屏亦出楼），日夜自动随光而变；需配套 musicA.230+ 固件"
-        case 17: return "GTA6 VICE 配色 + 昼夜通透布局：粉红导航线、霓虹/夕阳三面光影 3D 建筑（海外同走三级矢量 3D 棱柱）；需配套 musicA.230+ 固件"
-        case 18: return "晨昏双景：国内前台高德斜俯视真 3D 语义沙盘（后台 2D 兜底），海外自动切换自研全矢量地面 + 3D 棱柱建筑（晨曦暖白 / 午夜极光，支持单指缩放）；需 musicA.247+ 固件"
-        case 19: return "全矢量立体城市3D：矢量透视地面路网/水系/公园 + 三面光影 3D 棱柱建筑（国内高德矢量化 / 海外 OpenFreeMap 原生 MVT 矢量），单指上下无损缩放（250m–1100m）；需 musicA.247+ 固件"
+        case 16: return "晨昏双景（原昼夜通透完整回归）：专属 Bahnschrift 巨字/圆角箭头/渐变毛玻璃胶囊/280°倒计光柱 + Tilt3D 斜俯视；国内前台高德 M04 3D 融合鸟瞰，海外自动切自研矢量地面 + 3D 玻璃棱柱；需 musicA.248+ 固件"
+        case 17: return "GTA6 VICE 配色 + 昼夜通透布局：粉红导航线、霓虹/夕阳三面光影 3D 建筑；需配套 musicA.248+ 固件"
+        case 18: return "晨昏双景（已合并升级至 #16 完整昼夜通透版）"
+        case 19: return "全矢量立体城市3D：单遍极速矢量透视路网/水系/公园 + 三面光影 3D 棱柱建筑（国内高德矢量化 / 海外原生 MVT 矢量），单指上下无损缩放（250m–1100m）；需 musicA.248+ 固件"
         case 2: return "深色地面、浅色道路、紫色路线"
         case 3: return "黑底青色道路、品红路线，夜里最酷"
         case 4: return "米黄纸色，白天太阳下最清楚；夜间配色时自动换成霓虹"
@@ -59,9 +60,9 @@ final class Settings: ObservableObject {
         case 7: return "老掌机的 4 色绿屏，大像素，帧率更高"
         case 8: return "墨绿单色 + 转动的扫描线和距离圈"
         case 9: return "六边形网格、罗盘刻度、目的地菱形脉冲"
-        case 10: return "高清卫星实景照片（800²/720² 提档 + 固件双核 2×2 双线性去马赛克，国内外双源兜底）"
+        case 10: return "Z=17 近景高清卫星实景（1300m 覆盖、1.625m/px 原采 + 固件边缘锐化插值 + 单指上下缩放 250m–900m，国内外双源兜底）"
         case 0: return "高德/海外纯净无字高清原版底图（1200²/800² 自适应压缩，干净锐利）"
-        default: return "全矢量暖沙色街区 + 锐利 2D 建筑轮廓 + 抗锯齿路网 + 粉紫路线（支持单指无损缩放）"
+        default: return "全矢量暖沙色街区 + 极速锐利 2D 建筑轮廓 + 抗锯齿粉紫路线（支持单指无损缩放）；需 musicA.248+ 固件"
         }
     }
 
@@ -446,7 +447,7 @@ final class Settings: ObservableObject {
             ud.set(theme, forKey: "map_theme")
             BleLink.shared.send(MapStyleTransfer.command(theme))
             if theme == 20 { syncBeelineMode() }
-            let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19 || (overseasNav && theme == 18))
+            let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19)
             BleLink.shared.send(want3D ? "#3D,1" : "#3D,0")
             syncBuildingContinuity()
             // 卫星图和普通地图的数据不一样：切换时重新下载
@@ -470,7 +471,7 @@ final class Settings: ObservableObject {
         }
         BleLink.shared.send(MapStyleTransfer.command(theme))
         if theme == 20 { syncBeelineMode() }
-        let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19 || (overseasNav && theme == 18))
+        let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19)
         BleLink.shared.send(want3D ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         MapFeeder.shared.resetChunk()
@@ -903,7 +904,7 @@ final class Settings: ObservableObject {
         applyDayNight(force: true)                      // 亮度、夜间配色
         b.send(MapStyleTransfer.command(theme))
         if theme == 20 { syncBeelineMode() }
-        let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19 || (overseasNav && theme == 18))
+        let want3D = (theme == 15 || theme == 16 || theme == 17 || theme == 19)
         b.send(want3D ? "#3D,1" : "#3D,0")
         syncBuildingContinuity()
         b.send(rotationMsg)

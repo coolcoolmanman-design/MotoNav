@@ -12,9 +12,10 @@ import UIKit
 /// 卫星图风格：改下天地图卫星照片（img_w），压成 16 色连同调色板发给圆屏。
 /// 这里的函数都是同步的（会等网络），只在 MapFeeder 的后台队列里调用。
 enum TdtRaster {
-    static let Z = 16                       // 瓦片级别：16 级约 2 米/像素
-    static let MPP = 2.0                    // 输出每像素多少米
-    static let SAT_MPP = 2.5                // 0.16.2.256：2000m 覆盖（half=1000m → 800² 原采再自适应 720²/600² 控 ≤135KB），兼顾高速覆盖与清晰度
+    static let Z = 16                       // 普通矢量瓦片级别：16 级约 2 米/像素
+    static let SAT_Z = 17                   // 0.16.2.258：卫星图升级 17 级高清航拍源（~1.02 米/像素，较 16 级清晰度翻倍）
+    static let MPP = 2.0                    // 普通底图输出每像素多少米
+    static let SAT_MPP = 1.625              // 0.16.2.258：1300m 覆盖（half=650m → 800² 原生 1.625m/px），配合固件近景锐化插值清晰锐利
 
     struct Result { let bytes: Data; let tiles: Int; let fromCache: Int }
 
@@ -31,10 +32,10 @@ enum TdtRaster {
         return URLSession(configuration: c)
     }()
 
-    private static func cacheFile(_ x: Int, _ y: Int, _ layer: String) -> URL {
+    private static func cacheFile(_ x: Int, _ y: Int, _ layer: String, z: Int = Z) -> URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent(layer == "vec_w" ? "tdt" : "tdt_\(layer)")
-            .appendingPathComponent("\(Z)/\(x)/\(y).png")
+            .appendingPathComponent("\(z)/\(x)/\(y).png")
     }
 
     /// 图片 → 256×256 像素（0xRRGGBB）
@@ -57,7 +58,7 @@ enum TdtRaster {
     /// 下载一批瓦片（先查缓存，没有的同时下载），返回每张的像素。
     /// 卫星瓦片偶发单张 403/超时；单张失败时用已成功瓦片的平均色补成连续地面色，
     /// 不再让整块地图被丢弃（否则旧图很快驶出边界、屏幕上方露白）。只有整批失败才抛错。
-    private static func fetchTiles(_ list: [(x: Int, y: Int)], layer: String, key: String) throws -> (px: [[UInt32]], fromCache: Int) {
+    private static func fetchTiles(_ list: [(x: Int, y: Int)], layer: String, key: String, z: Int = Z) throws -> (px: [[UInt32]], fromCache: Int) {
         if key.isEmpty { throw Fail("没填天地图 key（在 App 的「Key 设置」里填）") }
         var out = [[UInt32]?](repeating: nil, count: list.count)
         var hits = 0
@@ -65,10 +66,10 @@ enum TdtRaster {
         let lock = NSLock()
         let group = DispatchGroup()
         for (i, t) in list.enumerated() {
-            let file = cacheFile(t.x, t.y, layer)
+            let file = cacheFile(t.x, t.y, layer, z: z)
             if let d = try? Data(contentsOf: file), d.count > 100, let px = decode(d),
                (layer != "img_w" || !SatelliteRaster.isBlankOrUniform(px)) { out[i] = px; hits += 1; continue }
-            let url = URL(string: "https://t\((t.x + t.y) & 7).tianditu.gov.cn/DataServer?T=\(layer)&x=\(t.x)&y=\(t.y)&l=\(Z)&tk=\(key)")!
+            let url = URL(string: "https://t\((t.x + t.y) & 7).tianditu.gov.cn/DataServer?T=\(layer)&x=\(t.x)&y=\(t.y)&l=\(z)&tk=\(key)")!
             var req = URLRequest(url: url)
             // 不能带浏览器标识（Mozilla），否则天地图把它当成网页访问，服务端 key 会被拒绝（错误 301013）
             req.setValue("MotoNav/iOS", forHTTPHeaderField: "User-Agent")
@@ -116,27 +117,27 @@ enum TdtRaster {
         return (out.map { $0 ?? blank }, hits)
     }
 
-    /// 沿导航方向预取一块卫星瓦片到磁盘缓存（不生成位图、不发 BLE）。
+    /// 沿导航方向预取一块 Z=17 高清卫星瓦片到磁盘缓存（不生成位图、不发 BLE）。
     /// 换块时命中缓存可省掉整批网络请求，高速/锁屏时地图衔接明显更跟手。
     static func warmTiles(around f: MapGeo.Frame, cx: Double, cy: Double, half: Double, key: String) {
         if key.isEmpty { return }
-        let g = grid(f, cx, cy, half, SAT_MPP)
+        let g = grid(f, cx, cy, half, SAT_MPP, z: SAT_Z)
         if g.tw * g.th > 64 { return }
-        _ = try? fetchTiles(tileList(g), layer: "img_w", key: key)
+        _ = try? fetchTiles(tileList(g), layer: "img_w", key: key, z: SAT_Z)
     }
 
-    // 经纬度（WGS-84）→ 16 级全球像素坐标（Web 墨卡托）
-    private static let WORLD = 256.0 * Double(1 << Z)
-    private static func mx(_ lng: Double) -> Double { (lng + 180.0) / 360.0 * WORLD }
-    private static func my(_ lat: Double) -> Double {
+    // 经纬度（WGS-84）→ 指定缩放级全球像素坐标（Web 墨卡托）
+    private static func worldPx(_ z: Int) -> Double { 256.0 * Double(1 << z) }
+    private static func mx(_ lng: Double, z: Int = Z) -> Double { (lng + 180.0) / 360.0 * worldPx(z) }
+    private static func my(_ lat: Double, z: Int = Z) -> Double {
         let r = lat * .pi / 180
-        return (1.0 - log(tan(r) + 1.0 / cos(r)) / .pi) / 2.0 * WORLD
+        return (1.0 - log(tan(r) + 1.0 / cos(r)) / .pi) / 2.0 * worldPx(z)
     }
 
     /// 准备取样：每一列、每一行对应的全球像素坐标，以及要哪些瓦片
     private struct Grid { let n: Int; let x0: Int; let y0: Int; let col: [Double]; let row: [Double]; let tx0: Int; let ty0: Int; let tw: Int; let th: Int }
 
-    private static func grid(_ f: MapGeo.Frame, _ cx: Double, _ cy: Double, _ half: Double, _ mpp: Double) -> Grid {
+    private static func grid(_ f: MapGeo.Frame, _ cx: Double, _ cy: Double, _ half: Double, _ mpp: Double, z: Int = Z) -> Grid {
         let n = Int((2 * half / mpp).rounded())
         let x0 = Int((cx - half).rounded())              // 左上角（米）
         let y0 = Int((cy + half).rounded())
@@ -144,8 +145,8 @@ enum TdtRaster {
         let gLat = f.lat(cy), gLng = f.lng(cx)
         let w = MapGeo.gcjToWgs(gLat, gLng)
         let dLat = gLat - w.lat, dLng = gLng - w.lng
-        let col = (0..<n).map { i in mx(f.lng(Double(x0) + (Double(i) + 0.5) * mpp) - dLng) }
-        let row = (0..<n).map { j in my(f.lat(Double(y0) - (Double(j) + 0.5) * mpp) - dLat) }
+        let col = (0..<n).map { i in mx(f.lng(Double(x0) + (Double(i) + 0.5) * mpp) - dLng, z: z) }
+        let row = (0..<n).map { j in my(f.lat(Double(y0) - (Double(j) + 0.5) * mpp) - dLat, z: z) }
         let tx0 = Int(floor(col[0] / 256)), tx1 = Int(floor(col[n - 1] / 256))
         let ty0 = Int(floor(row[0] / 256)), ty1 = Int(floor(row[n - 1] / 256))
         return Grid(n: n, x0: x0, y0: y0, col: col, row: row, tx0: tx0, ty0: ty0, tw: tx1 - tx0 + 1, th: ty1 - ty0 + 1)
@@ -264,10 +265,10 @@ enum TdtRaster {
     /// 卫星图：下载天地图卫星照片（img_w），按我们的坐标重新取样，稍微模糊一下（去掉噪点，压缩得更小），
     /// 再挑出最有代表性的 16 种颜色（k 均值），每个像素换成最接近的那种，连同调色板一起发给圆屏。
     static func buildSat(_ f: MapGeo.Frame, cx: Double, cy: Double, half: Double, key: String) throws -> Result {
-        let g = grid(f, cx, cy, half, SAT_MPP)
+        let g = grid(f, cx, cy, half, SAT_MPP, z: SAT_Z)
         let n = g.n
         if g.tw * g.th > 64 { throw Fail("需要的卫星瓦片太多（\(g.tw * g.th)）") }
-        let (tiles, hits) = try fetchTiles(tileList(g), layer: "img_w", key: key)
+        let (tiles, hits) = try fetchTiles(tileList(g), layer: "img_w", key: key, z: SAT_Z)
         func px(_ gx: Double, _ gy: Double) -> UInt32 {
             let tx = Int(floor(gx / 256)) - g.tx0, ty = Int(floor(gy / 256)) - g.ty0
             let ix = min(255, max(0, Int(gx - Double(tx + g.tx0) * 256.0)))
@@ -291,11 +292,12 @@ enum TdtRaster {
     static func buildAmapHttpSat(_ f: MapGeo.Frame, cx: Double, cy: Double, half: Double,
                                  shouldCancel: @escaping () -> Bool = { false }) throws -> Result {
         let mpp = SAT_MPP
+        let sz = SAT_Z
         let n = Int((2 * half / mpp).rounded())
         let x0 = Int((cx - half).rounded())
         let y0 = Int((cy + half).rounded())
-        let col = (0..<n).map { i in mx(f.lng(Double(x0) + (Double(i) + 0.5) * mpp)) }
-        let row = (0..<n).map { j in my(f.lat(Double(y0) - (Double(j) + 0.5) * mpp)) }
+        let col = (0..<n).map { i in mx(f.lng(Double(x0) + (Double(i) + 0.5) * mpp), z: sz) }
+        let row = (0..<n).map { j in my(f.lat(Double(y0) - (Double(j) + 0.5) * mpp), z: sz) }
         let tx0 = Int(floor(col[0] / 256)), tx1 = Int(floor(col[n - 1] / 256))
         let ty0 = Int(floor(row[0] / 256)), ty1 = Int(floor(row[n - 1] / 256))
         let g = Grid(n: n, x0: x0, y0: y0, col: col, row: row, tx0: tx0, ty0: ty0, tw: tx1 - tx0 + 1, th: ty1 - ty0 + 1)
@@ -307,14 +309,14 @@ enum TdtRaster {
         let lock = NSLock()
         let group = DispatchGroup()
         let cacheRoot = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("amap_sat/\(Z)")
+            .appendingPathComponent("amap_sat/\(sz)")
         for (i, t) in list.enumerated() {
             if shouldCancel() { throw MapProcessingError.cancelled }
             let file = cacheRoot.appendingPathComponent("\(t.x)/\(t.y).jpg")
             if let d = try? Data(contentsOf: file), d.count > 200, let px = decode(d),
                !SatelliteRaster.isBlankOrUniform(px) { out[i] = px; hits += 1; continue }
             let host = ((t.x + t.y) & 3) + 1
-            let url = URL(string: "https://webst0\(host).is.autonavi.com/appmaptile?style=6&x=\(t.x)&y=\(t.y)&z=\(Z)")!
+            let url = URL(string: "https://webst0\(host).is.autonavi.com/appmaptile?style=6&x=\(t.x)&y=\(t.y)&z=\(sz)")!
             var req = URLRequest(url: url)
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
             group.enter()
