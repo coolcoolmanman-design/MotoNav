@@ -439,12 +439,17 @@ static void __attribute__((optimize("O3"))) beeVecSeg(float x0, float y0, float 
 void beeVecPolyline(const float *xs, const float *ys, int n, float w, uint16_t color, int &segBudget) {
   if (n < 2 || segBudget <= 0) return;
   const float halfW = fmaxf(0.8f, w * 0.5f);
+  const float pad = halfW + 4.0f;
   float x0 = xs[0], y0 = ys[0];
   for (int i = 1; i < n && segBudget > 0; i++) {
     const float x1 = xs[i], y1 = ys[i];
     if (i + 1 < n && fabsf(x1 - x0) + fabsf(y1 - y0) < 2.5f) continue;
-    beeVecSeg(x0, y0, x1, y1, halfW, color);
-    segBudget--;
+    // musicA.250：屏外线段不消耗 segBudget，杜绝长直路屏外部分耗尽可见区路网预算
+    if (!((x0 < 8.0f - pad && x1 < 8.0f - pad) || (x0 > LCD_WIDTH - 8.0f + pad && x1 > LCD_WIDTH - 8.0f + pad) ||
+          (y0 < 8.0f - pad && y1 < 8.0f - pad) || (y0 > LCD_HEIGHT - 8.0f + pad && y1 > LCD_HEIGHT - 8.0f + pad))) {
+      beeVecSeg(x0, y0, x1, y1, halfW, color);
+      segBudget--;
+    }
     x0 = x1; y0 = y1;
   }
 }

@@ -1,4 +1,4 @@
-name: Build OptionB Dual-Mode Firmware (musicA.249-VectorRoadFix-WatchfaceEditNoOverlap)
+name: Build OptionB Dual-Mode Firmware (musicA.250-DomesticNativeMVT-BeelineRoadFix)
 
 on:
   push:
@@ -107,7 +107,7 @@ jobs:
             -o /tmp/verify_wf_jpegs
           /tmp/verify_wf_jpegs
 
-      - name: Compile MotoNavFull OptionB (musicA.249)
+      - name: Compile MotoNavFull OptionB (musicA.250)
         shell: bash
         run: |
           set -euo pipefail
@@ -124,40 +124,34 @@ jobs:
           BIN_SZ=$(stat -c%s /tmp/optb_out/MotoNavFull.ino.bin)
           echo "Compiled MotoNavFull.ino.bin size: ${BIN_SZ} bytes (limit 4194304)"
           test "$BIN_SZ" -lt 4194304
-          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-esp32s3-0x10000-musicA.249.bin
-          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-firmware-source-musicA.249.tar.gz MotoNavFull)
+          cp /tmp/optb_out/MotoNavFull.ino.bin /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-esp32s3-0x10000-musicA.250.bin
+          (cd "$PWD/firmware/boards/175" && tar -czf /tmp/optb_dist/MotoNavFull-DualMode-VectorFast-firmware-source-musicA.250.tar.gz MotoNavFull)
           ls -lh /tmp/optb_dist
           sha256sum /tmp/optb_dist/*
 
       - name: Upload OptionB firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: optionb-firmware-musicA249
+          name: optionb-firmware-musicA250
           path: /tmp/optb_dist/*
           retention-days: 14
 
-      - name: Publish Draft Release (musicA.249)
+      - name: Publish Draft Release (musicA.250)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fw-dualmode-musicA.249"
-          TITLE="MotoNav 双模圆屏固件 musicA.249 (Draft — 根治罪恶都市/3D矢量路网缺失 + 修复13款表盘编辑按钮遮挡插件 + 卫星图稳定防断)"
+          TAG="fw-dualmode-musicA.250"
+          TITLE="MotoNav 双模圆屏固件 musicA.250 (Draft — 配合国内原生MVT矢量路网：优化Beeline四级银灰线稿与屏外预算剔除 + 罪恶都市双车道精调)"
           cat > /tmp/fw_notes.md <<'EOF'
-          ## MotoNav 双模圆屏固件 musicA.249 (Draft · 矢量路网完整修复 + 表盘编辑零遮挡重构)
+          ## MotoNav 双模圆屏固件 musicA.250 (Draft · 配合国内原生 MVT 矢量路网升级)
 
-          ### 1. 彻底修复罪恶都市 (`#1`) / 立体城市3D (`#19`) / Beeline (`#20`) 矢量路网缺失
-          - **修复绘制预算饥饿主干道的根因**：旧版按数组顺序（`cls=5→1` 支路在前、主干道在后）消耗每帧段数预算，高密城区支路很快耗尽 `380` 段预算导致主干道被整片截断；
-          - **罪恶都市 (`#1`)**：改为按数组逆序优先绘 `cls=1→4` 主干道，并将快速 32 位扫描线预算提升至 `760` 段（转向 `480` 段），同步放宽细路隐藏阈值至 `sc < 0.36`，路网密集完整且保持高帧流畅；
-          - **立体城市3D (`#19`) / 海外晨昏双景 (`#16`) / Beeline (`#20`)**：拆分**支路与主干道双独立预算**（先画支路、再以独立预算压顶绘主干道），确保主干道与次干道永不被支路抢占丢失。
+          ### 1. Beeline (`#20`) 极简线稿路网完整补齐与屏外预算修复
+          - 修复 `beeVecPolyline` 屏外线段空耗 `segBudget` 的漏洞（长直路落在屏外的段不再抢占屏幕内可见路网的预算）；
+          - 升级 Beeline 为四级清晰银灰阶梯（主干 `0x94D3` / 次干 `0x73AE` / 支路 `0x52AA` / 街巷 `0x39E7`），并提升可见预算（支路 `480` 段 + 主干 `360` 段），配合 iOS `v0.16.2.260` 全量下发国内原生 MVT 矢量支路，画面简洁清晰且街道完整；
 
-          ### 2. 修复圆屏 13 款表盘编辑页面按钮遮挡插件无法操作的问题
-          - **移除旧版固定底栏 (`y=358..410`) 与整段 `y>=344` 盲区拦截**及固定顶栏 (`y=24..62`)（原布局直接覆盖 Stage / Mod Ultra / Infograph / Wayfinder / Nike / Flux / Activity / Road Wire 等 8 款表盘底部或顶部插件）；
-          - 新增**13 款表盘逐款无槽位留白区智能停靠操作条 (`wfGetEditBarRect`)** + 精确按钮命中矩形：
-            - Stage / Activity / GMT 停靠上方留白；Mod Ultra 停靠顶三圆与中槽之间；Infograph 精简为顶中 `[STYLE | DONE]` 避开全部 8 槽；Wayfinder 停靠底圆下方留白；Hermès 停靠底部留白；Nike / Solar / Flux / California / Metro / Road Wire 停靠正中留白；
-          - 提示文案仅在点击后短暂浮现且**永不拦截触控**，13 款表盘每个复杂功能槽位均 100% 可自由点选切换。
-
-          ### 3. 卫星图 (`#10`) 视野曲线同步与稳定传输配合
-          - 配合 iOS `v0.16.2.259` 卫星图稳定防空白升级（`800m` 覆盖 + `<=138 KB` BLE 极速包体），同步调整卫星图默认视野曲线（`0.54~0.88 px/m`）及单指缩放上限 `950m`。
+          ### 2. 罪恶都市 (`#1`) 适配原生 MVT 双向车道线宽与高预算渲染
+          - 精调 2D 矢量道路分级宽度（`11.5 / 8.8 / 6.5 / 4.4 / 3.2`），消除双向高架/主干道原生矢量线重叠糊成黑块，同时单帧预算提升至 `840` 段、低缩放阈值放宽至 `sc < 0.30`，完整保留全城街网与 2D 锐利建筑轮廓；
+          - 完整保留 `musicA.249` 全部 13 款表盘编辑零遮挡布局与卫星图清晰稳定优化。
           EOF
           sed -i 's/^          //' /tmp/fw_notes.md
           gh release delete "$TAG" --yes 2>/dev/null || true

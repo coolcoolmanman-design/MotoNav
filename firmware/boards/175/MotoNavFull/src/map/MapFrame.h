@@ -341,7 +341,8 @@ void drawMapFrame() {
 
   // 地图矢量要素（水面、绿地、分级道路 + 罪恶都市 2D 矢量建筑脚印；带单帧预算确保 ≥15fps 零卡顿）
   float lx = cx - mapOx, ly = cy - mapOy;
-  const float roadW[6] = {0, 15, 12, 10, 7, 5};
+  // musicA.250：适配国内/海外原生 MVT 双向车道线宽（告别过粗重叠，街道层级利落清晰）
+  const float roadW[6] = {0, 11.5f, 8.8f, 6.5f, 4.4f, 3.2f};
   const bool drawVectors = !dragon && !p3dOn && !mfcOn && (useVecGround || !useRaster) && vecOK;
 
   if (drawVectors && vec3dGround) {
@@ -384,10 +385,10 @@ void drawMapFrame() {
       }
     }
   } else if (drawVectors && beeline) {
-    // 极简线稿 Beeline O(L) 高速纯矢量路网（分级独立预算：主干道恒在顶层永不丢失）
-    int minorBudget = bld3dTurning ? 240 : 380;
-    int majorBudget = bld3dTurning ? 200 : 320;
-    const bool skipSmall = (sc < 0.42f);
+    // 极简线稿 Beeline O(L) 高速纯矢量路网（分级独立预算 + 4 级清晰银灰阶梯：主干/次干/支路/街巷全保留）
+    int minorBudget = bld3dTurning ? 280 : 480;
+    int majorBudget = bld3dTurning ? 220 : 360;
+    const bool skipSmall = (sc < 0.30f);
     for (int pass = 0; pass < 2; pass++) {
       int &budget = (pass == 0) ? minorBudget : majorBudget;
       for (int i = 0; i < mapFeatN && budget > 0; i++) {
@@ -406,14 +407,14 @@ void drawMapFrame() {
           tmpX[k] = CX + sc * (dx * cs - dy * sn);
           tmpY[k] = MAP_PY - sc * (dx * sn + dy * cs);
         }
-        uint16_t rc = (c == 1) ? (uint16_t)0x94D3 : ((c <= 2) ? (uint16_t)0x6B6F : (uint16_t)0x4228);
-        float rw = (c == 1) ? fmaxf(2.4f, 4.2f * wk) : ((c <= 2) ? fmaxf(1.8f, 3.0f * wk) : fmaxf(1.3f, 2.0f * wk));
+        uint16_t rc = (c == 1) ? (uint16_t)0x94D3 : ((c == 2) ? (uint16_t)0x73AE : ((c == 3) ? (uint16_t)0x52AA : (uint16_t)0x39E7));
+        float rw = (c == 1) ? fmaxf(2.4f, 4.0f * wk) : ((c == 2) ? fmaxf(1.8f, 2.8f * wk) : ((c == 3) ? fmaxf(1.4f, 2.0f * wk) : fmaxf(1.1f, 1.4f * wk)));
         beeVecPolyline(tmpX, tmpY, np, rw, rc, budget);
       }
     }
   } else if (drawVectors) {
     // 罪恶都市等 2D 全矢量：先画水系/绿地 → 叠高速 2D 矢量建筑脚印与轮廓 → 逆序优先绘主干道+高预算高速 32 位扫描线背景路网
-    int polyBudget = 44;
+    int polyBudget = 48;
     for (int i = 0; i < mapFeatN && polyBudget > 0; i++) {
       uint8_t cls = featCls[i];
       if (!(cls & 0x80)) continue;
@@ -431,8 +432,8 @@ void drawMapFrame() {
       polyBudget--;
     }
     if (themeIdx == 1) bld2dDrawFootprints(cx, cy, sc, cs, sn);
-    int segBudget = bld3dTurning ? 480 : 760;
-    const bool skipSmall = (sc < 0.36f);
+    int segBudget = bld3dTurning ? 500 : 840;
+    const bool skipSmall = (sc < 0.30f);
     // musicA.249：按数组逆序绘制（cls=1 主干道在数组尾部，优先获得预算绝不丢失；背景道路同为 C_ROADM 无遮挡差异）
     for (int i = mapFeatN - 1; i >= 0 && segBudget > 0; i--) {
       uint8_t cls = featCls[i];
