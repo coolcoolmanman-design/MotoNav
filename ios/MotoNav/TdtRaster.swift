@@ -13,9 +13,9 @@ import UIKit
 /// 这里的函数都是同步的（会等网络），只在 MapFeeder 的后台队列里调用。
 enum TdtRaster {
     static let Z = 16                       // 普通矢量瓦片级别：16 级约 2 米/像素
-    static let SAT_Z = 17                   // 0.16.2.258：卫星图升级 17 级高清航拍源（~1.02 米/像素，较 16 级清晰度翻倍）
+    static let SAT_Z = 16                   // 0.16.2.259：卫星图回正 Z=16（1600m 仅 16~25 张瓦片，秒下绝不超限/限流）
     static let MPP = 2.0                    // 普通底图输出每像素多少米
-    static let SAT_MPP = 1.625              // 0.16.2.258：1300m 覆盖（half=650m → 800² 原生 1.625m/px），配合固件近景锐化插值清晰锐利
+    static let SAT_MPP = 2.0                // 0.16.2.259：1600m 覆盖（half=800m → 800² 原生 2.0m/px，与 AmapCaptureHost 1:1 对齐）
 
     struct Result { let bytes: Data; let tiles: Int; let fromCache: Int }
 

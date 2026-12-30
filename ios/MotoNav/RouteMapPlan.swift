@@ -139,9 +139,8 @@ final class RouteMapCache {
         self.evictTargetBytes = min(self.maxBytes, max(0, evictTargetBytes ?? (self.maxBytes * 420 / 512)))
     }
     private func file(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int) -> URL {
-        // 0.16.2.200：样式 16/17 升级 generation=4；0.16.2.239：样式 19 升级 generation=4；
-        // 0.16.2.240：样式 16/17 升级 generation=5（清理旧 Apple 海外街区反转缓存）
-        let generation = (style == 16 || style == 17) ? 5 : (style == 19 ? 4 : ((style == 1 || style == 14) ? 3 : (style == 0 ? 2 : 1)))
+        // 0.16.2.259：样式 0「原版」升级 generation=3（彻底清理旧版带糊字国内缓存与跨源污染的海外缓存）
+        let generation = (style == 16 || style == 17) ? 5 : (style == 19 ? 4 : ((style == 1 || style == 14 || style == 0) ? 3 : 1))
         return root.appendingPathComponent("styles-v\(generation)-\(style)/\(buildings && source == 3 ? "v2" : "v1")-\(source)-\(buildings ? "buildings" : "base")/\(frame.refLat)_\(frame.refLng)/\(Int(node.x))_\(Int(node.y)).bin")
     }
     func read(frame: MapGeo.Frame, source: Int, buildings: Bool, node: RouteMapPlan.Node, style: Int = 1) -> Data? {
@@ -194,7 +193,7 @@ final class RouteMapCache {
         // before enforcing the quota, so a full old cache cannot block its replacement.
         if style == 0 || style == 1 || style == 14 || style == 16 || style == 17 || style == 19 {
             let oldGens: [Int] = (style == 16 || style == 17) ? [1, 2, 3, 4]
-                : (style == 19 ? [1, 2, 3] : ((style == 1 || style == 14) ? [1, 2] : [1]))
+                : (style == 19 ? [1, 2, 3] : [1, 2])
             for generation in oldGens {
                 let obsolete=root.appendingPathComponent("styles-v\(generation)-\(style)",isDirectory:true)
                 if FileManager.default.fileExists(atPath:obsolete.path) {try FileManager.default.removeItem(at:obsolete)}

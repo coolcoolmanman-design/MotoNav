@@ -4,7 +4,7 @@ struct RasterResult { let bytes: Data; let tiles: Int; let fromCache: Int }
 
 /// 0.16.2.256：高清卫星图编码器（K-Means 16 色聚类 + 自适应众数滤波 + 严格空图拦截 + 目标 ≤140KB 极速 BLE 传输）。
 enum SatelliteRaster {
-    static let SAT_MPP = 1.625
+    static let SAT_MPP = 2.0
 
     /// 检测纯色/未加载占位图（如全黑、全白、纯灰/纯米色空瓦片）：采样 ~1500 点，若 >96% 像素与首点色差 ≤4 则判为空白图。
     static func isBlankOrUniform(_ px: [UInt32]) -> Bool {
@@ -36,7 +36,7 @@ enum SatelliteRaster {
         return RasterResult(bytes: bytes, tiles: 1, fromCache: 0)
     }
 
-    /// 0.16.2.258：近景 Z=17 高清卫星图自适应编码（half=650m → 800²=1.625m/px / 720²=1.81m/px 原锐度直出，配合固件对称边缘锐化插值）
+    /// 0.16.2.259：稳健高清卫星图自适应编码（half=800m → 800²=2.0m/px + 轻度去孤点滤波 + 严控 ≤138KB 极速 BLE 传输杜绝空白断图）
     static func encodeAdaptive(raw: [UInt32], srcW: Int, srcH: Int, frameId: Int, x0: Int, y0: Int, half: Double,
                                shouldCancel: () -> Bool) throws -> Data {
         guard !isBlankOrUniform(raw) else {
@@ -44,10 +44,10 @@ enum SatelliteRaster {
         }
         let maxDim = max(srcW, srcH)
         let tiers: [(n: Int, radius: Int, maxBytes: Int)] = [
-            (800, 0, 230_000),   // 1.625 m/px（half=650m），无滤波原锐度 + 固件边缘锐化插值
-            (720, 0, 230_000),   // 1.81 m/px，无滤波原锐度
-            (640, 1, 240_000),   // 2.03 m/px + 轻度去孤点
-            (540, 1, 260_000),   // 2.41 m/px 极限纹理兜底
+            (800, 1, 138_000),   // 2.00 m/px（half=800m），轻度去孤点保锐度 + BLE ~18s 必达
+            (680, 1, 138_000),   // 2.35 m/px
+            (580, 1, 145_000),   // 2.76 m/px
+            (480, 1, 160_000),   // 3.33 m/px 极限复杂纹理兜底
         ]
         var tryList = tiers.filter { $0.n <= maxDim }
         if tryList.isEmpty { tryList = [(min(srcW, srcH), 1, 225_000)] }

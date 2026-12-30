@@ -195,7 +195,7 @@ enum MapGeo {
         let m = 150.0
         let bx0 = cx - half - m, bx1 = cx + half + m
         let by0 = cy - half - m, by1 = cy + half + m
-        struct Q { let cls: Int; let poly: Bool; let q: [Int] }
+        struct Q { let cls: Int; let poly: Bool; let q: [Int]; let dist2: Int }
         var all: [Q] = []
         for f in feats {
             var pieces: [[Double]] = []
@@ -222,29 +222,51 @@ enum MapGeo {
                 }
                 let np = q.count / 2
                 if np < (f.poly ? 3 : 2) { continue }
-                // 单个要素点数上限（超长的切成几段）
+                // 单个要素点数上限（超长的切成几段），同时计算离中心(ox,oy)的最近点距离用于保近弃远
                 var st = 0
                 while st < np - 1 {
                     let en = min(np, st + 4000)
-                    all.append(Q(cls: f.cls, poly: f.poly, q: Array(q[(2 * st)..<(2 * en)])))
+                    let seg = Array(q[(2 * st)..<(2 * en)])
+                    var bestD2 = Int.max
+                    var k = 0
+                    while k + 1 < seg.count {
+                        let dx = seg[k], dy = seg[k + 1]
+                        let d2 = dx * dx + dy * dy
+                        if d2 < bestD2 { bestD2 = d2 }
+                        k += 2
+                    }
+                    all.append(Q(cls: f.cls, poly: f.poly, q: seg, dist2: bestD2))
                     if f.poly { break }
                     st = en - 1
                 }
             }
         }
-        // 面先画（在底下），然后道路从细到粗
+        // 0.16.2.259：先按「保留优先级」截断（面优先 → 主干道 cls=1..5 升序 → 离车最近优先），
+        // 彻底根治旧版按绘制序 cls 降序后 popLast() 把主干道优先删掉导致的罪恶都市路网缺失！
         all.sort { a, b in
             let pa = a.poly ? 0 : 1, pb = b.poly ? 0 : 1
-            return pa != pb ? pa < pb : a.cls > b.cls
+            if pa != pb { return pa < pb }
+            if a.cls != b.cls { return a.cls < b.cls }
+            return a.dist2 < b.dist2
         }
-        func size(_ list: [Q]) -> Int { 12 + list.reduce(0) { $0 + 3 + $1.q.count * 2 } }
-        var list = all
-        for drop in [5, 4, 3] {
-            if size(list) <= maxBytes && list.count <= maxFeat { break }
-            list = list.filter { $0.poly || $0.cls < drop }
+        var list: [Q] = []
+        list.reserveCapacity(min(all.count, maxFeat))
+        var total = 12
+        for item in all {
+            if list.count >= maxFeat { break }
+            let need = 3 + item.q.count * 2
+            if total + need <= maxBytes {
+                list.append(item)
+                total += need
+            }
         }
-        var total = size(list)
-        while (total > maxBytes || list.count > maxFeat), let last = list.popLast() { total -= 3 + last.q.count * 2 }
+        // 选定保留集合后再按「绘制顺序」排布：面在最底，道路从细到粗（cls=5→1，主干道在数组末尾压顶）
+        list.sort { a, b in
+            let pa = a.poly ? 0 : 1, pb = b.poly ? 0 : 1
+            if pa != pb { return pa < pb }
+            if a.cls != b.cls { return a.cls > b.cls }
+            return a.dist2 > b.dist2
+        }
         var b = Buf()
         b.u16(frameId); b.i32(ox); b.i32(oy); b.u16(list.count)
         for f in list {

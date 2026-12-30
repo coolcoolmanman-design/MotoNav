@@ -21,9 +21,9 @@ final class MapFeeder: ObservableObject {
     private let HALF = 1200.0            // 地图块半边长（米）
     private let REFRESH = 650.0          // 离地图块中心超过这个距离就准备下一块
     private let AHEAD = 750.0            // 0.16.2.91：新块中心前移 450→750 m（加长前台预取）
-    private let SAT_HALF = 650.0        // 0.16.2.258：1300m×1300m 近景高清覆盖（Z=17 1.02m/px 源 → 800² 1.625m/px 原采，清晰度提升 2.37×）
-    private let SAT_REFRESH = 240.0      // 低速换块阈值；高速由 satRefresh(kmh:) 提前到 165~210m
-    private let SAT_AHEAD = 140.0        // 新块中心前移量，严格 < 最小 refresh(165m)，杜绝换完即触发死循环
+    private let SAT_HALF = 800.0        // 0.16.2.259：1600m×1600m 黄金平衡覆盖（Z=16 仅 16~25 瓦片秒下 + ≤138KB BLE 极速必达杜绝空白断图）
+    private let SAT_REFRESH = 280.0      // 低速换块阈值；高速由 satRefresh(kmh:) 提前到 210~260m
+    private let SAT_AHEAD = 160.0        // 新块中心前移量，严格 < 最小 refresh(210m)，杜绝换完即触发死循环
     private let satWarmQueue = DispatchQueue(label: "motonav.map.satwarm", qos: .utility)
     private var lastSatWarmAt = Date.distantPast
     static let MAX_BYTES = 190_000       // 圆屏线条地图缓冲 200KB，留余量
@@ -264,11 +264,11 @@ final class MapFeeder: ObservableObject {
     }
 
     /// 车速越快越早换块，给瓦片下载 + BLE 传输留提前量。
-    /// 下限 165m 严格大于 SAT_AHEAD(140m)，否则刚换完的新块会立刻被判为过期。
+    /// 下限 210m 严格大于 SAT_AHEAD(160m)，否则刚换完的新块会立刻被判为过期。
     private func satRefresh(kmh:Int)->Double {
-        if kmh >= 100 { return 165 }
-        if kmh >= 80  { return 185 }
-        if kmh >= 50  { return 210 }
+        if kmh >= 100 { return 210 }
+        if kmh >= 80  { return 240 }
+        if kmh >= 50  { return 260 }
         return SAT_REFRESH
     }
     /// 按固件 rasterCoversView 的几何估算：视口前方剩余覆盖是否不足。
@@ -277,9 +277,9 @@ final class MapFeeder: ObservableObject {
         guard satMode,haveChunk,chunkSat else {return false}
         let a=bearing * .pi / 180
         let fwd=(x-chunkCx)*sin(a)+(y-chunkCy)*cos(a)
-        let sc=max(0.56,1.02-Double(kmh)*0.0055)
-        let viewR=(233.0+29.0+30.0)/sc        // 与固件新近景卫星缩放曲线对齐
-        return (SAT_HALF-fwd) < (viewR+80.0)  // 额外预留 80m 给 Z=17 瓦片下载/传输
+        let sc=max(0.54,0.96-Double(kmh)*0.0050)
+        let viewR=(233.0+29.0+30.0)/sc        // 与固件卫星缩放曲线对齐
+        return (SAT_HALF-fwd) < (viewR+100.0) // 额外预留 100m 给瓦片下载/BLE 传输
     }
     /// 沿导航方向预取下一块卫星瓦片到磁盘缓存（低优先级、限频，不阻塞主线程）。
     private func warmSatelliteAhead(_ f:MapGeo.Frame,x:Double,y:Double,bearing:Double) {
@@ -628,8 +628,9 @@ final class MapFeeder: ObservableObject {
                 servedCache=true
             }
         }
+        let satInFlight = satMode && haveChunk && !chunkAcked && BleLink.shared.bulkPending(type: Self.TYPE_RASTER, id: chunkId) && distance < 550
         let backoff = httpBasemap ? 6.0 : 15.0   // HTTP 瓦片失败重试更快
-        if canCapture,!servedCache,!fetching && handoff.pending == nil && !alreadyPrepared && needsMap && Date().timeIntervalSince(lastFetchFail) > backoff {
+        if canCapture,!servedCache,!fetching && !satInFlight && handoff.pending == nil && !alreadyPrepared && needsMap && Date().timeIntervalSince(lastFetchFail) > backoff {
             fetchChunk(f,targetX,targetY,node:wanted)
         }
         if !canCapture,needsMap,!servedCache,!confirmedCovered {
@@ -818,14 +819,10 @@ final class MapFeeder: ObservableObject {
         MapPipelineTrace.event("cache-map-selected",["buildings":RasterPacket.isBuilding(bytes),"bytes":bytes.count])
         return true
     }
-    /// 0.16.2.216：海外底图可能由另一家源兜底生成（缓存按实际出图源写入），读取时两家都查一遍。
+    /// 0.16.2.259：海外严格按当前所选源读缓存（禁止 Google 101 跨读 Apple 100 缓存导致选 Google 仍出 Apple 原版图）。
     private func readMapCache(_ f: MapGeo.Frame, source: Int, buildings: Bool,
                               node: RouteMapPlan.Node, style: Int) -> Data? {
-        let cache = RouteMapCache.shared
-        if let b = cache.read(frame: f, source: source, buildings: buildings, node: node, style: style) { return b }
-        guard source >= 100 else { return nil }
-        let alt = source == 100 ? 101 : 100
-        return cache.read(frame: f, source: alt, buildings: buildings, node: node, style: style)
+        RouteMapCache.shared.read(frame: f, source: source, buildings: buildings, node: node, style: style)
     }
     private func fetchChunk(_ f: MapGeo.Frame, _ requestedX: Double, _ requestedY: Double, node: RouteMapPlan.Node? = nil) {
         let cacheNode=node ?? RouteMapPlan.Node(x:(requestedX/2).rounded(.toNearestOrEven)*2,y:(requestedY/2).rounded(.toNearestOrEven)*2,distance:0)
@@ -893,14 +890,13 @@ final class MapFeeder: ObservableObject {
             do {
                 if token.isCancelled { throw MapProcessingError.cancelled }
                 if overseas {
-                    // 0.16.2.258：海外全矢量样式（20 Beeline / 1 罪恶都市 / 16 晨昏双景 / 19 立体城市3D）直取精简原生 MVT 矢量地面，
-                    // 零截图延迟、锁屏可用、包体精简至 15~32KB（≤680要素）保圆屏满帧丝滑；仅在 MVT 不可用时无缝回落 Apple/Google 栅格。
+                    // 0.16.2.259：海外全矢量样式（20 Beeline / 1 罪恶都市 / 16 晨昏双景 / 19 立体城市3D）放宽至 48KB / 1200 要素（配合保近保主干截断零缺失）
                     if wantOverseasMvtGround {
                         let mvt = OverseasMvtBuildings.fetchVectorGround(
                             frame: f, cx: cx, cy: cy, half: 1100.0,
                             includePolys: style != 20,
                             includeMinorRoads: style != 20,
-                            maxBytes: 34_000, maxFeat: 680,
+                            maxBytes: 48_000, maxFeat: 1_200,
                             shouldCancel: { token.isCancelled })
                         if let vecData = mvt.data {
                             bytes = vecData
@@ -918,7 +914,8 @@ final class MapFeeder: ObservableObject {
                         bytes = r.packet
                         gotSat = sat
                         storeSrc = 100 + r.used.rawValue
-                        info = "\(r.used.label)·\(Settings.themeName(style))\(RasterPacket.isBuilding(r.packet) ? "·3D建筑" : "")"
+                        let noteSeg = r.fallbackNote.map { "（\($0)）" } ?? ""
+                        info = "\(r.used.label)·\(Settings.themeName(style))\(RasterPacket.isBuilding(r.packet) ? "·3D建筑" : "")\(noteSeg)"
                     }
                 } else if sat {
                     // 0.16.2.256：国内卫星图三级零盲区兜底：天地图 img_w（已填 Key）→ 免 Key 高德 HTTP 卫星（锁屏可用）→ 高德 SDK 卫星（前台）
@@ -1235,7 +1232,7 @@ final class MapFeeder: ObservableObject {
                     frameId: f.id, idx: idx, w: w, h: h,
                     originX: x0, originY: y0, mpp: 2.0,
                     includePolys: includePolys, includeMinorRoads: includeMinor,
-                    maxBytes: includePolys ? 32_000 : 24_000, maxFeat: 600)
+                    maxBytes: includePolys ? 48_000 : 32_000, maxFeat: 1_400)
             }
             DispatchQueue.main.async {
                 self.netBusy = false

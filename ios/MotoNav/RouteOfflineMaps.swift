@@ -102,13 +102,16 @@ final class RouteOfflineMaps {
             let result = Result { () throws -> Data in
                 if self.token.isCancelled { throw MapProcessingError.cancelled }
                 let packet: Data
+                var storeSource = self.source
                 if Settings.shared.overseasNav {
-                    // 0.16.2.195：国外多样式底图 + 15/16/17 自动 3D 建筑，写同一缓存管线。
-                    packet = try OverseasRaster.build(self.frame, cx: node.x, cy: node.y,
+                    // 0.16.2.259：按实际出图源写缓存（禁止把 Apple 兜底图写进 Google 的 101 目录导致选 Google 仍出 Apple 图）
+                    let built = try OverseasRaster.build(self.frame, cx: node.x, cy: node.y,
                         provider: Settings.shared.overseasProvider,
                         style: self.style,
                         includeBuildings: includeBuildings,
-                        shouldCancel: { self.token.isCancelled || job.isCancelled }).packet
+                        shouldCancel: { self.token.isCancelled || job.isCancelled })
+                    packet = built.packet
+                    storeSource = 100 + built.used.rawValue
                     DispatchQueue.main.async { if !self.token.isCancelled { self.baseReady[i] = true; self.onReady(node) } }
                 } else if self.source == MapFeeder.SRC_AMAP {
                     packet = try AmapSdkRaster.build(self.frame, cx: node.x, cy: node.y, includeBuildings: includeBuildings,
@@ -146,7 +149,7 @@ final class RouteOfflineMaps {
                     throw MapProcessingError.invalid("沿线预下载仅支持高德或天地图底图")
                 }
                 if self.token.isCancelled { throw MapProcessingError.cancelled }
-                try RouteMapCache.shared.store(packet, frame: self.frame, source: self.source, node: node, style: self.style)
+                try RouteMapCache.shared.store(packet, frame: self.frame, source: storeSource, node: node, style: self.style)
                 return packet
             }
             DispatchQueue.main.async {

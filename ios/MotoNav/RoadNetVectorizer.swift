@@ -84,11 +84,11 @@ enum RoadNetVectorizer {
         let raw = trace(skel, sw, sh, minPts: 3)
         guard !raw.isEmpty else { return nil }
 
-        // 6. 转平面米坐标 + 精简 DP（0.16.2.258：去除顶点数翻倍的 Chaikin 细分 + 剔除 <20m 碎段，大幅减轻圆屏渲染负担）
+        // 6. 转平面米坐标 + 精简 DP（0.16.2.259：下限 20m→8m 保留高密城区交叉口短支路与匝道，不打洞）
         let px = Double(step) * mpp
         let x0 = originX + Double(bx) * mpp
         let y0 = originY - Double(by) * mpp
-        let simpTol = includeMinorRoads ? 3.2 : 4.0
+        let simpTol = includeMinorRoads ? 2.4 : 3.2
         var lines: [RoadLine] = []
         lines.reserveCapacity(raw.count)
         for path in raw {
@@ -115,7 +115,7 @@ enum RoadNetVectorizer {
                 totalLen += hypot(simp[pi + 2] - simp[pi], simp[pi + 3] - simp[pi + 1])
                 pi += 2
             }
-            guard totalLen >= 20.0 else { continue }
+            guard totalLen >= 8.0 else { continue }
             let width = wn > 0 ? (wsum / Double(wn)) * 2.0 * mpp : 0
             lines.append(RoadLine(pts: simp, width: width))
         }

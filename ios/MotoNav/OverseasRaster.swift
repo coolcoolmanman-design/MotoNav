@@ -21,38 +21,34 @@ enum OverseasRaster {
     static let halfMeters = 1200.0
     private static let lease = NSLock()     // 快照串行，避免资源争用
 
-    /// 生成一块国外底图包：先用户所选源，失败自动换另一家（0.16.2.216 恢复 .184 的双源兜底）。
-    /// 某一块成功后本次运行固定用这个源，避免同一条路线上半 Google 半 Apple。
+    /// 生成一块国外底图包：0.16.2.259 始终优先请求用户选定的源（移除会永久把 Google 劫持为 Apple 的 session 锁），
+    /// 仅单块失败时才临时回退另一家并显式透传主源失败原因，绝不静默偷换源。
     static func build(_ f: MapGeo.Frame, cx: Double, cy: Double, provider: OverseasProvider,
                       style: Int = 0, includeBuildings: Bool = false,
-                      shouldCancel: @escaping () -> Bool) throws -> (packet: Data, used: OverseasProvider) {
+                      shouldCancel: @escaping () -> Bool) throws -> (packet: Data, used: OverseasProvider, fallbackNote: String?) {
         precondition(!Thread.isMainThread)
         while !lease.try() { if shouldCancel() { throw MapProcessingError.cancelled }; Thread.sleep(forTimeInterval: 0.05) }
         defer { lease.unlock() }
 
-        // 首选源失败时换另一家：Google Static 可能没启用/被墙，Apple 快照也可能超时。
-        var order: [OverseasProvider] = [provider, provider == .apple ? .google : .apple]
-        if let cached = resolvedProvider[provider.rawValue] {
-            order = [cached, cached == .apple ? .google : .apple]
-        }
+        let order: [OverseasProvider] = [provider, provider == .apple ? .google : .apple]
         var failures: [String] = []
-        for candidate in order {
+        var primaryErr: String?
+        for (idx, candidate) in order.enumerated() {
             if shouldCancel() { throw MapProcessingError.cancelled }
             do {
                 let packet = try buildOnce(f, cx: cx, cy: cy, provider: candidate, style: style,
                                            includeBuildings: includeBuildings, shouldCancel: shouldCancel)
-                resolvedProvider[provider.rawValue] = candidate
-                return (packet, candidate)
+                let note: String? = (idx > 0 && primaryErr != nil)
+                    ? "\(provider.label)失败(\(primaryErr!))，临时兜底\(candidate.label)" : nil
+                return (packet, candidate, note)
             } catch {
                 if let e = error as? MapProcessingError, case .cancelled = e { throw error }
+                if idx == 0 { primaryErr = error.localizedDescription }
                 failures.append("\(candidate.label)：\(error.localizedDescription)")
             }
         }
         throw Fail("国外底图失败（" + failures.joined(separator: "；") + "）")
     }
-
-    /// 本次运行里已经确认可用的底图源；key = 用户选择的源，value = 实际出图的源。
-    private static var resolvedProvider: [Int: OverseasProvider] = [:]
 
     private static func buildOnce(_ f: MapGeo.Frame, cx: Double, cy: Double, provider: OverseasProvider,
                                   style: Int, includeBuildings: Bool,
@@ -63,21 +59,21 @@ enum OverseasRaster {
         let x0 = Int((cx - half).rounded()), y0 = Int((cy + half).rounded())
         if shouldCancel() { throw MapProcessingError.cancelled }
 
-        // 1) 卫星图（样式 10）：0.16.2.258 升级近景 1300m 高清覆盖（satHalf=650m，Apple 2x 超采 1600² 降采 800² / Google z17 scale=2）+ 固件边缘锐化插值
+        // 1) 卫星图（样式 10）：0.16.2.259 黄金平衡 1600m 覆盖（satHalf=800m，800²=2.0m/px，≤138KB 极速 BLE 传输零空白）
         if style == 10 {
-            let satHalf = 650.0
+            let satHalf = 800.0
             let sx0 = Int((cx - satHalf).rounded()), sy0 = Int((cy + satHalf).rounded())
             var raw: (pixels: [UInt32], w: Int, h: Int)
             switch provider {
             case .apple:
                 raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: satHalf * 2,
                                         satellite: true, showsBuildings: false, forceLight: false,
-                                        sizePx: 800, scale: 2.0, shouldCancel: shouldCancel)
+                                        sizePx: 800, scale: 1.5, shouldCancel: shouldCancel)
                 if SatelliteRaster.isBlankOrUniform(raw.pixels), !shouldCancel() {
                     Thread.sleep(forTimeInterval: 1.0)
                     raw = try appleSnapshot(lat: centerLat, lng: centerLng, meters: satHalf * 2,
                                             satellite: true, showsBuildings: false, forceLight: false,
-                                            sizePx: 800, scale: 2.0, shouldCancel: shouldCancel)
+                                            sizePx: 800, scale: 1.5, shouldCancel: shouldCancel)
                 }
             case .google:
                 raw = try googleStatic(lat: centerLat, lng: centerLng, meters: satHalf * 2,

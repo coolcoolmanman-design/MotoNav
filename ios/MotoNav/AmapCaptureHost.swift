@@ -85,8 +85,10 @@ final class AmapCaptureHost: NSObject {
             let m = try ensureMap(size: CGFloat(AmapCapturePolicy.renderSize(for: n)))
             satelliteCapture=satellite
             m.mapType = satellite ? .satellite : .standard
-            // 0.16.2.257：国内原版(#0)同样关闭底图糊字（圆屏底部已有矢量路名），省出 60%+ RLE 体积稳跑 1200²/800² 高清底图
+            // 0.16.2.259：国内原版(#0)强制关闭底图糊字/室内图/路况（配 RouteMapCache gen=3 彻底清除历史带字缓存）
             m.isShowsLabels = false
+            m.isShowsIndoorMap = false
+            m.isShowTraffic = false
             pending = completion; reference = nil; referenceProjection = nil; emptyBuildingChecks = 0; started = Date(); serial += 1
             let id = serial
             m.isShowsBuildings = false; m.rotationDegree = 0; m.cameraDegree = n == 600 ? 0.05 : 0
@@ -100,6 +102,8 @@ final class AmapCaptureHost: NSObject {
             // Fitting immediately uses the old 720-point viewport and drops building zoom below 17.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 guard self.serial == id, self.pending != nil else { return }
+                m.isShowsLabels = false
+                m.isShowsIndoorMap = false
                 m.setVisibleMapRect(rect, animated: false)
                 m.cameraDegree = n == 600 ? 0.05 : 0
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.snapshot(id, frame: frame, x: x, y: y, n: n) }
