@@ -153,10 +153,9 @@ jobs:
           NOTES="firmware/releases/notes-${VERSION}.md"
           test -f firmware/dist/175/panel0/*_manifest.json
           if [ -f "$NOTES" ]; then
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "MotoNav universal firmware ${VERSION}" --notes-file "$NOTES" --draft
+            gh release create "$TAG" firmware/dist/175/panel0/* --target "$GITHUB_SHA" --title "MotoNav universal firmware ${VERSION}" --notes-file "$NOTES" --draft
           else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "MotoNav universal firmware ${VERSION}" --notes "Universal 1.75 round-panel firmware built from source in CI. App image at 0x10000, full image at 0x0. Verify SHA256SUMS before flashing." --draft
+            gh release create "$TAG" firmware/dist/175/panel0/* --target "$GITHUB_SHA" --title "MotoNav universal firmware ${VERSION}" --notes "Universal 1.75 round-panel firmware built from source in CI. App image at 0x10000, full image at 0x0. Verify SHA256SUMS before flashing." --draft
           fi
-          gh release upload "$TAG" firmware/dist/175/panel0/*
           # Stay draft — night-flash / self-test only (prefs). # retrigger: musicA.21 auto-home-on-arrival+wallpaper-in-settings+live-g
           gh release edit "$TAG" --draft=true

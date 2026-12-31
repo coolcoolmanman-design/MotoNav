@@ -70,6 +70,10 @@ void handleText(const String &m) {
     Serial.println("TL LAYOUT PREVIEW placeholders-only duration=5000");
     return;
   }
+  if (m.startsWith("#TLD,")) {
+    trafficLightLab.receiveDistance(m.c_str(), millis());
+    return;
+  }
   if (m.startsWith("#TL,") || m.startsWith("#TLS,")) {
 #if FPS_SERIAL_DIAGNOSTICS
     Serial.printf("TL WIRE at=%lu %s\n",millis(),m.c_str());

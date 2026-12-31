@@ -115,7 +115,8 @@ static uint32_t tlSignature(uint32_t now) {
   uint32_t sig = preview ? 0x9E3779B9u : (tlTakeoverActive() ? 0x51EDu : 0x1234u);
   for (int i = 0; i < 4; ++i) {
     const TrafficLightPhase &p = trafficLightLab.phases[i];
-    sig = sig * 31 + (p.valid(now) ? (uint32_t)((p.status + 2) * 1000 + p.seconds(now)) : 0);
+    sig = sig * 31 + (p.valid(now) ? (uint32_t)((p.status + 2) * 1000 + p.seconds(now)) : 0)
+        + (p.distance(now) >= 0 ? (uint32_t)(p.distance(now) + 1) : 0);
   }
   return sig;
 }
@@ -263,6 +264,9 @@ void drawTrafficLightLab(uint32_t now) {
     String numStr = sec > 0 ? String(sec) : String("--");
     const int sz = sec >= 100 ? 2 : 3;
     printCentered(numStr, sx + 51, cy - 4 * sz, sz, col);
+    // #TLD 到灯距离:胶囊版式不变,距离小字贴在该方向槽位正下方(无距离不画)
+    const int distM = preview ? -1 : p.distance(now);
+    if (distM >= 0) printOutlined(String(distM) + "m", sx + 37, y + cardH + 3, 1, C_GREY);
 
     signature = signature * 31 + (uint32_t)((s + 1) * 10000 + (effSt + 2) * 1000 + sec);
   }
