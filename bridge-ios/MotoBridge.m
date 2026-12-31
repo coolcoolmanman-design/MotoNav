@@ -1,4 +1,4 @@
-// MotoBridge.m — 自研高德桥接库（干净重写，v7：探针串行队列 + 当前相位 + 线程安全诊断）
+// MotoBridge.m — 自研高德桥接库（干净重写，v8：Horus 导航事件读秒提取与自省诊断 + 探针串行队列）
 //
 // 注入高德进程后：
 //   1. 注册高德内部 HorusNaviManager 事件代理，接收导航/巡航事件；
@@ -130,6 +130,16 @@ static NSString *gLastEvtType = @"-";
 static NSString *gRegDiag = @"pending-init"; // Horus 代理注册状态（诊断）
 static BOOL gRegDone = NO;
 static double gInitUptime = 0; // constructor 时刻（探针 warmup 门闸）
+// v8: Horus 导航事件读秒提取与结构自省（巡航探针 0x100f6f00c 在导航态可能返回 vec-empty，
+// 导航态读秒走 Horus 事件流；以下变量受 MotoBridgeDiagLock / MotoBridgeQ 保护）
+static NSString *gHorusClsDiag = nil;
+static NSString *gHorusLightDiag = nil;
+static NSMutableOrderedSet<NSString *> *gHorusSeenETs = nil;
+static NSArray<NSDictionary *> *gHorusNodes = nil;
+static double gHorusNodesAt = 0;
+
+static int MotoBridgeMapDir(int32_t type);
+static int MotoBridgeMapStatus(int32_t raw);
 
 // v7: 探针/组包/发送全部串行化到同一队列，禁止高德 getter 被多线程并发调用；
 // 跨线程写的诊断字符串（ARC 全局指针）用锁保护。
@@ -159,6 +169,32 @@ static void MotoBridgeSetLastEvt(NSString *v) {
 static NSString *MotoBridgeGetLastEvt(void) {
     @synchronized (MotoBridgeDiagLock()) { return gLastEvtType; }
 }
+static NSString *MotoBridgeHorusSummary(void) {
+    @synchronized (MotoBridgeDiagLock()) {
+        NSMutableArray *parts = [NSMutableArray array];
+        if (gHorusClsDiag.length) [parts addObject:gHorusClsDiag];
+        if (gHorusSeenETs.count) {
+            NSArray *arr = gHorusSeenETs.array;
+            if (arr.count > 12) arr = [arr subarrayWithRange:NSMakeRange(0, 12)];
+            [parts addObject:[NSString stringWithFormat:@"et=[%@]", [arr componentsJoinedByString:@","]]];
+        }
+        if (gHorusLightDiag.length) [parts addObject:gHorusLightDiag];
+        return parts.count ? [parts componentsJoinedByString:@" "] : @"";
+    }
+}
+static void MotoBridgeStoreHorusNodes(NSArray<NSDictionary *> *nodes) {
+    @synchronized (MotoBridgeDiagLock()) {
+        gHorusNodes = [nodes copy];
+        gHorusNodesAt = NSProcessInfo.processInfo.systemUptime;
+    }
+}
+static NSArray<NSDictionary *> *MotoBridgeFreshHorusNodes(void) {
+    @synchronized (MotoBridgeDiagLock()) {
+        if (!gHorusNodes.count) return nil;
+        if (NSProcessInfo.processInfo.systemUptime - gHorusNodesAt > 5.0) return nil;
+        return gHorusNodes;
+    }
+}
 @implementation MotoBridgeState
 @end
 
@@ -180,22 +216,30 @@ static void MotoBridgeEmit(NSString *type, NSArray<NSDictionary *> *nodes) {
     payload[@"source"] = @"motonav-bridge";
     payload[@"type"] = type ?: @"cruise_navi_event";
     payload[@"cruise"] = @(st.cruise);
-    payload[@"probe"] = gProbeDiag ?: @"not-run"; // v5: 探针常读，不再被 cruise 门闸挡
+    // v8: 巡航探针为空时回退 Horus 导航事件解析出的读秒节点；有灯时把 keepalive 升级为事件包
+    NSArray<NSDictionary *> *effNodes = nodes.count ? nodes : MotoBridgeFreshHorusNodes();
+    if (effNodes.count && [payload[@"type"] isEqualToString:@"keepalive"]) {
+        payload[@"type"] = @"cruise_navi_event";
+    }
+    NSString *pDiag = gProbeDiag ?: @"not-run";
+    NSString *hSum = MotoBridgeHorusSummary();
+    if (hSum.length) pDiag = [NSString stringWithFormat:@"%@ | %@", pDiag, hSum];
+    payload[@"probe"] = pDiag;
     payload[@"cruiseSrc"] = st.cruiseSrc ?: @"none";
     payload[@"evt"] = [NSString stringWithFormat:@"h%ld c%ld last=%@",
                        gEvtHorus, gEvtCruiseHook, MotoBridgeGetLastEvt() ?: @"-"];
     payload[@"reg"] = MotoBridgeGetReg() ?: @"pending-init";
     if (st.speedKmh >= 0) payload[@"speedKmh"] = @(st.speedKmh);
 
-    if (nodes.count) {
-        payload[@"lightNodes"] = nodes;
+    if (effNodes.count) {
+        payload[@"lightNodes"] = effNodes;
         NSDictionary *nearest = nil;
         NSInteger best = NSIntegerMax;
-        for (NSDictionary *n in nodes) {
+        for (NSDictionary *n in effNodes) {
             NSInteger d = [n[@"distance"] integerValue];
             if (d >= 0 && d < best) { best = d; nearest = n; }
         }
-        NSDictionary *cur = nearest ?: nodes.firstObject;
+        NSDictionary *cur = nearest ?: effNodes.firstObject;
         NSMutableDictionary *light = [NSMutableDictionary dictionary];
         light[@"status"] = cur[@"status"] ?: @0;
         light[@"countdown"] = cur[@"countdown"] ?: @0;
@@ -236,33 +280,244 @@ static void MotoBridgeEmitAuto(NSString *type) {
     });
 }
 
+// MARK: - v8 Horus 导航事件自省与读秒提取
+
+static BOOL MotoBridgeStrHasLightHint(NSString *s) {
+    if (!s || s.length < 8) return NO;
+    return [s rangeOfString:@"light" options:NSCaseInsensitiveSearch].location != NSNotFound
+        || [s rangeOfString:@"signal" options:NSCaseInsensitiveSearch].location != NSNotFound
+        || [s rangeOfString:@"countdown" options:NSCaseInsensitiveSearch].location != NSNotFound
+        || [s rangeOfString:@"etime" options:NSCaseInsensitiveSearch].location != NSNotFound
+        || [s rangeOfString:@"waitRound" options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+static int MotoBridgeMapAnyStatus(int32_t raw) {
+    int s = MotoBridgeMapStatus(raw);
+    if (s >= 0) return s;
+    // 兼容 0红/1绿/2黄 或 1红/2绿/3黄/4绿
+    if (raw == 0) return 0;
+    if (raw == 2 || raw == 4) return 1;
+    if (raw == 3) return 2;
+    return -1;
+}
+
+static NSInteger MotoBridgeIntObj(id v, NSInteger fallback) {
+    if ([v respondsToSelector:@selector(integerValue)]) return [v integerValue];
+    return fallback;
+}
+
+static double MotoBridgeDblObj(id v, double fallback) {
+    if ([v respondsToSelector:@selector(doubleValue)]) return [v doubleValue];
+    return fallback;
+}
+
+static void MotoBridgeExtractLightsFromObj(id obj, int depth,
+                                           NSMutableArray<NSDictionary *> *out,
+                                           int64_t nowSec,
+                                           double parentLat, double parentLng,
+                                           int64_t parentLink, NSInteger parentDist,
+                                           int parentDir) {
+    if (!obj || depth > 6 || out.count >= 32) return;
+    if ([obj isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)obj) {
+            MotoBridgeExtractLightsFromObj(item, depth + 1, out, nowSec,
+                                           parentLat, parentLng, parentLink, parentDist, parentDir);
+            if (out.count >= 32) break;
+        }
+        return;
+    }
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *d = (NSDictionary *)obj;
+
+    double lat = MotoBridgeDblObj(d[@"lat"] ?: d[@"latitude"], parentLat);
+    double lng = MotoBridgeDblObj(d[@"lng"] ?: d[@"lon"] ?: d[@"longitude"], parentLng);
+    int64_t linkID = (int64_t)MotoBridgeIntObj(d[@"linkID"] ?: d[@"linkId"], (NSInteger)parentLink);
+    NSInteger dist = MotoBridgeIntObj(d[@"distance"] ?: d[@"dist"] ?: d[@"remainDistance"] ?: d[@"distanceM"], parentDist);
+    id dirObj = d[@"dir"] ?: d[@"direction"] ?: d[@"lightDir"] ?: d[@"type"];
+    int dir = dirObj ? MotoBridgeMapDir((int32_t)MotoBridgeIntObj(dirObj, 0)) : parentDir;
+
+    // 形式 1：含 stime/etime
+    id etimeObj = d[@"etime"] ?: d[@"endTime"];
+    id stimeObj = d[@"stime"] ?: d[@"startTime"];
+    id stObj = d[@"status"] ?: d[@"lightStatus"] ?: d[@"trafficLightStatus"] ?: d[@"state"] ?: d[@"color"];
+    if (etimeObj && stObj) {
+        int64_t etime = [etimeObj longLongValue];
+        int64_t stime = stimeObj ? [stimeObj longLongValue] : 0;
+        int64_t cd = etime - nowSec;
+        int32_t rawSt = (int32_t)[stObj integerValue];
+        int st = MotoBridgeMapAnyStatus(rawSt);
+        if (st >= 0 && cd > 0 && cd <= 999 && (stime == 0 || stime <= nowSec)) {
+            [out addObject:@{
+                @"linkID": @(linkID), @"status": @(st), @"statusRaw": @(rawSt),
+                @"countdown": @(cd), @"dir": @(dir), @"distance": @(dist),
+                @"stime": @(stime), @"etime": @(etime), @"lat": @(lat), @"lng": @(lng),
+            }];
+        }
+    } else {
+        // 形式 2：直接含 countdown / redLightCountDownSeconds / remainTime / second / sec
+        id cdObj = d[@"countdown"] ?: d[@"countDown"] ?: d[@"redLightCountDownSeconds"]
+            ?: d[@"lightCountDown"] ?: d[@"remainSecond"] ?: d[@"second"] ?: d[@"sec"];
+        if (cdObj && stObj) {
+            NSInteger cd = [cdObj integerValue];
+            int32_t rawSt = (int32_t)[stObj integerValue];
+            int st = MotoBridgeMapAnyStatus(rawSt);
+            if (st >= 0 && cd > 0 && cd <= 999) {
+                [out addObject:@{
+                    @"linkID": @(linkID), @"status": @(st), @"statusRaw": @(rawSt),
+                    @"countdown": @(cd), @"dir": @(dir), @"distance": @(dist),
+                    @"lat": @(lat), @"lng": @(lng),
+                }];
+            }
+        }
+    }
+
+    for (id k in d) {
+        id v = d[k];
+        if ([v isKindOfClass:[NSDictionary class]] || [v isKindOfClass:[NSArray class]]) {
+            MotoBridgeExtractLightsFromObj(v, depth + 1, out, nowSec, lat, lng, linkID, dist, dir);
+        }
+    }
+}
+
+static void MotoBridgeInspectJSONText(NSString *text, NSString *etTag) {
+    if (!text.length || !MotoBridgeStrHasLightHint(text)) return;
+    NSData *d = [text dataUsingEncoding:NSUTF8StringEncoding];
+    id obj = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
+    if (obj) {
+        int64_t nowSec = (int64_t)[[NSDate date] timeIntervalSince1970];
+        MotoBridgeExtractLightsFromObj(obj, 0, found, nowSec, 0, 0, 0, -1, 0);
+    }
+    if (found.count) {
+        MotoBridgeStoreHorusNodes(found);
+    }
+    // 截一小段包含 light/signal/countdown 的上下文透传到诊断行，便于真机直接核对字段名
+    NSRange r = [text rangeOfString:@"light" options:NSCaseInsensitiveSearch];
+    if (r.location == NSNotFound) r = [text rangeOfString:@"countdown" options:NSCaseInsensitiveSearch];
+    if (r.location == NSNotFound) r = [text rangeOfString:@"signal" options:NSCaseInsensitiveSearch];
+    if (r.location == NSNotFound) r = [text rangeOfString:@"etime" options:NSCaseInsensitiveSearch];
+    NSUInteger start = (r.location != NSNotFound && r.location > 8) ? (r.location - 8) : 0;
+    NSUInteger len = MIN((NSUInteger)88, text.length - start);
+    NSString *snip = [[text substringWithRange:NSMakeRange(start, len)]
+                      stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    @synchronized (MotoBridgeDiagLock()) {
+        gHorusLightDiag = [NSString stringWithFormat:@"tl(%@ n=%lu):%@",
+                           etTag ?: @"?", (unsigned long)found.count, snip];
+    }
+}
+
+// 缓存每个事件类的安全可读属性名（仅对象与整型标量，绝不碰 C++ 结构体/裸指针）
+static NSArray<NSString *> *MotoBridgeSafePropsForClass(Class cls) {
+    static NSMutableDictionary<NSString *, NSArray<NSString *> *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    NSString *name = NSStringFromClass(cls);
+    if (!name) return @[];
+    @synchronized (cache) {
+        NSArray *hit = cache[name];
+        if (hit) return hit;
+        NSMutableArray<NSString *> *props = [NSMutableArray array];
+        unsigned int cnt = 0;
+        objc_property_t *list = class_copyPropertyList(cls, &cnt);
+        for (unsigned int i = 0; i < cnt && i < 32; i++) {
+            const char *pname = property_getName(list[i]);
+            const char *attrs = property_getAttributes(list[i]);
+            if (!pname || !attrs || attrs[0] != 'T') continue;
+            char t = attrs[1];
+            if (t == '@' || t == 'i' || t == 'q' || t == 'I' || t == 'Q' ||
+                t == 'l' || t == 'L' || t == 's' || t == 'c' || t == 'B') {
+                [props addObject:@(pname)];
+            }
+        }
+        if (list) free(list);
+        cache[name] = props;
+        @synchronized (MotoBridgeDiagLock()) {
+            if (!gHorusClsDiag) {
+                NSArray *head = props.count > 8 ? [props subarrayWithRange:NSMakeRange(0, 8)] : props;
+                gHorusClsDiag = [NSString stringWithFormat:@"cls=%@(%@)",
+                                 name, [head componentsJoinedByString:@","]];
+            }
+        }
+        return props;
+    }
+}
+
 // MARK: - 事件字段提取（容错：事件可能是 JSON 串 / 字典 / 带属性的对象）
 
 static NSDictionary *MotoBridgeDictFromEvent(id event) {
+    if (!event) return nil;
     if ([event isKindOfClass:[NSDictionary class]]) return event;
     if ([event isKindOfClass:[NSString class]] || [event isKindOfClass:[NSData class]]) {
         NSData *d = [event isKindOfClass:[NSData class]]
             ? event : [(NSString *)event dataUsingEncoding:NSUTF8StringEncoding];
+        if ([event isKindOfClass:[NSString class]]) MotoBridgeInspectJSONText((NSString *)event, @"str");
         id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
         return [obj isKindOfClass:[NSDictionary class]] ? obj : nil;
     }
-    // 对象型事件：按规格字段名 KVC 提取，取不到的跳过。
+    // 对象型事件：先自省安全属性列表，再提取并检查字符串/JSON 里的红绿灯字段
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-    for (NSString *key in @[@"eventType", @"type", @"sceneCode", @"sceneId",
-                            @"data", @"speed", @"naviState", @"isOnline",
-                            @"routeRemainDist", @"laneCount", @"backLane"]) {
+    NSArray<NSString *> *props = MotoBridgeSafePropsForClass([event class]);
+    NSArray<NSString *> *keys = props.count ? props : @[
+        @"eventType", @"type", @"sceneCode", @"sceneId",
+        @"data", @"json", @"jsonString", @"speed", @"naviState",
+        @"isOnline", @"routeRemainDist", @"laneCount", @"backLane"
+    ];
+    for (NSString *key in keys) {
         @try {
             id v = [event valueForKey:key];
             if (v && v != [NSNull null]) dict[key] = v;
         } @catch (NSException *e) {}
+    }
+    // 记录 eventType（无论整数还是字符串）
+    id etVal = dict[@"eventType"] ?: dict[@"type"];
+    NSString *etTag = nil;
+    if ([etVal isKindOfClass:[NSString class]]) {
+        etTag = (NSString *)etVal;
+    } else if ([etVal respondsToSelector:@selector(longLongValue)]) {
+        etTag = [NSString stringWithFormat:@"%lld", [etVal longLongValue]];
+    }
+    if (etTag.length) {
+        MotoBridgeSetLastEvt(etTag);
+        @synchronized (MotoBridgeDiagLock()) {
+            if (!gHorusSeenETs) gHorusSeenETs = [NSMutableOrderedSet orderedSet];
+            if (gHorusSeenETs.count < 24) [gHorusSeenETs addObject:etTag];
+        }
+    }
+    // 扫描所有字符串/Data/字典/数组属性里的红绿灯数据
+    for (NSString *k in dict) {
+        id v = dict[k];
+        if ([v isKindOfClass:[NSString class]]) {
+            MotoBridgeInspectJSONText((NSString *)v, etTag);
+        } else if ([v isKindOfClass:[NSData class]]) {
+            NSString *s = [[NSString alloc] initWithData:(NSData *)v encoding:NSUTF8StringEncoding];
+            if (s.length) MotoBridgeInspectJSONText(s, etTag);
+        } else if ([v isKindOfClass:[NSDictionary class]] || [v isKindOfClass:[NSArray class]]) {
+            NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
+            int64_t nowSec = (int64_t)[[NSDate date] timeIntervalSince1970];
+            MotoBridgeExtractLightsFromObj(v, 0, found, nowSec, 0, 0, 0, -1, 0);
+            if (found.count) {
+                MotoBridgeStoreHorusNodes(found);
+                @synchronized (MotoBridgeDiagLock()) {
+                    gHorusLightDiag = [NSString stringWithFormat:@"tl(%@.%@ n=%lu)",
+                                       etTag ?: @"?", k, (unsigned long)found.count];
+                }
+            }
+        }
     }
     return dict.count ? dict : nil;
 }
 
 static void MotoBridgeHandleEventDict(NSDictionary *dict) {
     if (!dict) return;
-    NSDictionary *data = [dict[@"data"] isKindOfClass:[NSDictionary class]]
-        ? dict[@"data"] : dict;
+    id rawData = dict[@"data"];
+    NSDictionary *data = [rawData isKindOfClass:[NSDictionary class]] ? rawData : nil;
+    if (!data && ([rawData isKindOfClass:[NSString class]] || [rawData isKindOfClass:[NSData class]])) {
+        NSData *d = [rawData isKindOfClass:[NSData class]]
+            ? rawData : [(NSString *)rawData dataUsingEncoding:NSUTF8StringEncoding];
+        id parsed = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        if ([parsed isKindOfClass:[NSDictionary class]]) data = parsed;
+    }
+    if (!data) data = dict;
     MotoBridgeState *st = MotoBridgeSharedState();
 
     id active = data[@"active"] ?: data[@"isInCruise"] ?: dict[@"active"];
@@ -276,8 +531,11 @@ static void MotoBridgeHandleEventDict(NSDictionary *dict) {
     if ([speed respondsToSelector:@selector(doubleValue)])
         st.speedKmh = [speed doubleValue];
 
-    NSString *type = dict[@"type"] ?: dict[@"eventType"];
-    if ([type isKindOfClass:[NSString class]] && type.length) MotoBridgeSetLastEvt(type);
+    id rawType = dict[@"type"] ?: dict[@"eventType"];
+    NSString *type = [rawType isKindOfClass:[NSString class]]
+        ? (NSString *)rawType
+        : ([rawType respondsToSelector:@selector(stringValue)] ? [rawType stringValue] : nil);
+    if (type.length) MotoBridgeSetLastEvt(type);
     if ([type isEqualToString:@"cruise_state"]) {
         MotoBridgeEmitAuto(@"cruise_state");
     } else {
