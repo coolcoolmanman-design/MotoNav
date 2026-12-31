@@ -79,8 +79,14 @@
 - 数据字段：`lightStates`，元素含 `stime`、`etime`、`linkID`【实锤】；
   `stime/etime` 为灯态起止时刻、据此推算倒计时【推断】
 - 发送日志：`cruise_sig_tx pts=%lu` / `pts=0 (cleared)`，pts 为灯点数【实锤】
-- **探针的内存偏移不在字符串里**，没有高德主可执行文件无法定位；自研版只做
-  UUID+指令校验框架，默认关闭，不编造偏移（见 `bridge-ios/MotoBridgeProbe.h`）。
+- **探针已定位**（2026-12-31，David 提供整包提取主程序 AMapiPhone 17.00.2，
+  UUID `eacc4237-382f-3f0e-a904-017b4de2055a`）：4 个锚点
+  `0x10132e284 / 0x10132f7f8 / 0x100f6f00c / 0x100637aa4` 指令逐一核对一致【实锤】；
+  读取链 全局对象 `0x100a249528` → +0x2c0 → +0xc0（+0x58 标志）→
+  getter `0x100f6f00c` 返回 80B 元素向量（+0x10 lat、+0x18 lng、+0x28 linkID、
+  +0x38 内层 48B 向量：+0 type、+0x18 状态 32B 向量：+0 statusRaw∈{1,11,30}、
+  +8 stime、+0x10 etime）→ 析构 `0x100637aa4`【实锤字段访问】。
+  状态码 1/11/30→红/绿/黄、方向码映射为【推断】待实测，statusRaw 透传。
 
 ## 7. 第三方传输层（仅记录，自研不采用）【实锤】
 
@@ -108,7 +114,7 @@ SHA-256/512，ECDSA P-256 校验租约令牌（`MNLEASE1`/`MNAPP1`/`MNI1`）。
 
 - `status`：0 红 / 1 绿 / 2 黄（与现有接收端一致）；`dir`：1 左 / 2 直 / 3 右 / 0 未知
 - `distance`：到该灯沿路线距离（米），未知填 -1 或省略
-- `lightNodes`：全路线灯表（探针启用后才有）；`lightsData` 为当前最近灯（60073 兼容）
+- `lightNodes`：全路线灯表（探针定位后已启用，含 statusRaw/lat/lng）；`lightsData` 为当前最近灯（60073 兼容）
 - `type=cruise_state` + `cruise=false` 表示退出巡航，接收端清灯
 - `type=keepalive`：1Hz 心跳，仅更新连接状态诊断
 

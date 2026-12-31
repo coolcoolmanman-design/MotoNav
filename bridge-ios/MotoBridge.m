@@ -199,10 +199,47 @@ static void MotoBridgeCruiseJSON(id self, SEL _cmd, id json) {
         ((void (*)(id, SEL, id))gOrigCruiseJSON)(self, _cmd, json);
 }
 
-// MARK: - 探针框架（默认关闭，见 MotoBridgeProbe.h）
+// MARK: - 巡航读秒探针（高德 17.00.2 已定位，见 MotoBridgeProbe.h）
+//
+// 定位方法（只读分析）：桥接库的 UUID+指令校验逻辑给出锚点偏移，
+// 在高德 17.00.2 主程序（UUID eacc4237-382f-3f0e-a904-017b4de2055a）
+// 上逐一核对指令一致；读取链与结构布局由其读取函数的字段访问反推。
+// 本实现为自有代码，带完整指针/边界校验，校验不过即关闭。
+// 状态码 1/11/30 与方向码映射为推断，待实测校准（statusRaw 原样透传）。
+
+typedef struct {
+    uint64_t preferredVA;   // 锚点首选虚拟地址（slide 叠加后为运行时地址）
+    uint32_t insns[4];      // 期望机器码
+} MotoBridgeAnchor;
+
+static const MotoBridgeAnchor kMotoBridgeAnchors[] = {
+    { 0x10132e284ULL, { 0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xf00478d4 } },
+    { 0x10132f7f8ULL, { 0xf9416000, 0xd65f03c0, 0xf9416400, 0xd65f03c0 } },
+    { 0x100f6f00cULL, { 0xa9be4ff4, 0xa9017bfd, 0x910043fd, 0xaa0003f3 } },
+    { 0x100637aa4ULL, { 0xd100c3ff, 0xa9014ff4, 0xa9027bfd, 0x910083fd } },
+};
+static const char *kMotoBridgeAMapUUID = "eacc4237-382f-3f0e-a904-017b4de2055a";
+// 全局对象指针 / 灯表 getter / 向量析构（首选 VA）
+static const uint64_t kGlobalObjVA = 0x100a249528ULL;
+static const uint64_t kLightGetterVA = 0x100f6f00cULL;
+static const uint64_t kVectorDtorVA = 0x100637aa4ULL;
+
+static intptr_t MotoBridgeSlide(void) {
+    return _dyld_get_image_vmaddr_slide(0);
+}
+
+static BOOL MotoBridgePtrOK(const void *p) {
+    uintptr_t v = (uintptr_t)p;
+    return v && (v & 7) == 0 && v > 0x100000000ULL && v < 0x800100000000ULL;
+}
 
 const MotoBridgeProbeEntry *MotoBridgeProbeValidate(void) {
-    // 主镜像（高德主程序）UUID
+    static const MotoBridgeProbeEntry entry = {
+        "17.00.2", "eacc4237-382f-3f0e-a904-017b4de2055a", 0, 0, 0, YES
+    };
+    static int validated = -1;
+    if (validated >= 0) return validated ? &entry : NULL;
+    validated = 0;
     const struct mach_header_64 *header =
         (const struct mach_header_64 *)_dyld_get_image_header(0);
     if (!header || header->magic != MH_MAGIC_64) return NULL;
@@ -211,32 +248,118 @@ const MotoBridgeProbeEntry *MotoBridgeProbeValidate(void) {
     for (uint32_t i = 0; i < header->ncmds; i++) {
         const struct load_command *lc = (const struct load_command *)cmds;
         if (lc->cmd == LC_UUID) {
-            const uint8_t *u = cmds + sizeof(struct load_command);
-            uuid = [[NSUUID alloc] initWithUUIDBytes:u].UUIDString.lowercaseString;
+            uuid = [[NSUUID alloc] initWithUUIDBytes:cmds + sizeof(struct load_command)]
+                       .UUIDString.lowercaseString;
             break;
         }
         cmds += lc->cmdsize;
     }
-    if (!uuid) return NULL;
-    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-    for (NSUInteger i = 0; kMotoBridgeProbes[i].imageUUID; i++) {
-        const MotoBridgeProbeEntry *e = &kMotoBridgeProbes[i];
-        if (!e->enabled) continue;
-        if (![uuid isEqualToString:@(e->imageUUID)]) continue;
-        const uint32_t *anchor =
-            (const uint32_t *)((uintptr_t)header + e->anchorOffset);
-        (void)slide; // header 已是加载后地址，偏移相对基址
-        if (*anchor != e->anchorInsn) continue; // 指令不匹配：保持关闭
-        return e;
+    if (![uuid isEqualToString:@(kMotoBridgeAMapUUID)]) return NULL;
+    intptr_t slide = MotoBridgeSlide();
+    for (NSUInteger i = 0; i < sizeof(kMotoBridgeAnchors) / sizeof(kMotoBridgeAnchors[0]); i++) {
+        const uint32_t *p = (const uint32_t *)(uintptr_t)(slide + kMotoBridgeAnchors[i].preferredVA);
+        if (memcmp(p, kMotoBridgeAnchors[i].insns, sizeof(kMotoBridgeAnchors[i].insns)) != 0)
+            return NULL; // 指令不匹配：保持关闭
     }
-    return NULL;
+    validated = 1;
+    return &entry;
+}
+
+// 方向码（内层 type 1..6,8）→ 协议 dir（1左/2直/3右/0未知），推断待实测
+static int MotoBridgeMapDir(int32_t type) {
+    switch (type) {
+        case 1: case 7: return 1;
+        case 2: return 3;
+        case 3: case 4: case 5: case 6: case 8: return 2;
+        default: return 0;
+    }
+}
+// 状态码（1/11/30）→ 协议 status（0红/1绿/2黄），推断待实测
+static int MotoBridgeMapStatus(int32_t raw) {
+    switch (raw) {
+        case 1: return 0;
+        case 11: return 1;
+        case 30: return 2;
+        default: return -1;
+    }
 }
 
 NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
-    // 尚无已定位版本：恒返回 nil。定位 lightStates 布局后在此读取容器，
-    // 按规格组 [{linkID,status,countdown,dir,distance,stime,etime}]。
     if (!MotoBridgeProbeValidate()) return nil;
-    return nil;
+    intptr_t slide = MotoBridgeSlide();
+    // 读取链：全局对象 → +0x2c0 子对象 → +0xc0 参数对象（+0x58 标志须非零）
+    void *obj = *(void **)(uintptr_t)(slide + kGlobalObjVA);
+    if (!MotoBridgePtrOK(obj)) return nil;
+    void *sub = *(void **)((uint8_t *)obj + 0x2c0);
+    if (!MotoBridgePtrOK(sub)) return nil;
+    void *arg = *(void **)((uint8_t *)sub + 0xc0);
+    if (!MotoBridgePtrOK(arg)) return nil;
+    if (*(uint8_t *)((uint8_t *)arg + 0x58) == 0) return nil;
+
+    // getter 以 sret 返回向量 {begin,end,cap}，元素 80 字节
+    struct { void *begin; void *end; void *cap; } vec = {0};
+    typedef void (*GetterFn)(void *sret, void *arg);
+    ((GetterFn)(uintptr_t)(slide + kLightGetterVA))(&vec, arg);
+    NSMutableArray *nodes = [NSMutableArray array];
+    int64_t nowSec = (int64_t)[[NSDate date] timeIntervalSince1970];
+    if (MotoBridgePtrOK(vec.begin) && (uint8_t *)vec.end > (uint8_t *)vec.begin) {
+        size_t bytes = (size_t)((uint8_t *)vec.end - (uint8_t *)vec.begin);
+        if (bytes % 80 == 0 && bytes / 80 <= 64) {
+            for (size_t i = 0; i < bytes / 80 && nodes.count < 32; i++) {
+                const uint8_t *el = (const uint8_t *)vec.begin + i * 80;
+                double lat, lng;
+                memcpy(&lat, el + 0x10, 8);
+                memcpy(&lng, el + 0x18, 8);
+                int64_t linkID;
+                memcpy(&linkID, el + 0x28, 8);
+                const uint8_t *innerBegin, *innerEnd;
+                memcpy(&innerBegin, el + 0x38, 8);
+                memcpy(&innerEnd, el + 0x40, 8);
+                if (!MotoBridgePtrOK(innerBegin) || innerEnd <= innerBegin) continue;
+                size_t innerBytes = (size_t)(innerEnd - innerBegin);
+                if (innerBytes % 48 != 0 || innerBytes / 48 > 16) continue;
+                for (size_t j = 0; j < innerBytes / 48; j++) {
+                    const uint8_t *in = innerBegin + j * 48;
+                    int32_t type;
+                    memcpy(&type, in, 4);
+                    const uint8_t *stBegin, *stEnd;
+                    memcpy(&stBegin, in + 0x18, 8);
+                    memcpy(&stEnd, in + 0x20, 8);
+                    if (!MotoBridgePtrOK(stBegin) || stEnd <= stBegin) continue;
+                    size_t stBytes = (size_t)(stEnd - stBegin);
+                    if (stBytes % 32 != 0 || stBytes / 32 > 32) continue;
+                    for (size_t k = 0; k < stBytes / 32; k++) {
+                        const uint8_t *st = stBegin + k * 32;
+                        int32_t rawStatus;
+                        int64_t stime, etime;
+                        memcpy(&rawStatus, st, 4);
+                        memcpy(&stime, st + 8, 8);
+                        memcpy(&etime, st + 0x10, 8);
+                        int status = MotoBridgeMapStatus(rawStatus);
+                        if (status < 0 || etime <= stime || etime - stime > 999) continue;
+                        int64_t countdown = etime - nowSec;
+                        if (countdown <= 0 || countdown > 999) continue;
+                        [nodes addObject:@{
+                            @"linkID": @(linkID),
+                            @"status": @(status),
+                            @"statusRaw": @(rawStatus),
+                            @"countdown": @(countdown),
+                            @"dir": @(MotoBridgeMapDir(type)),
+                            @"distance": @(-1),
+                            @"stime": @(stime),
+                            @"etime": @(etime),
+                            @"lat": @(lat),
+                            @"lng": @(lng),
+                        }];
+                    }
+                }
+            }
+        }
+    }
+    // 向量析构（释放 getter 返回的容器）
+    typedef void (*DtorFn)(void *vec);
+    ((DtorFn)(uintptr_t)(slide + kVectorDtorVA))(&vec);
+    return nodes.count ? nodes : nil;
 }
 
 // MARK: - 入口
