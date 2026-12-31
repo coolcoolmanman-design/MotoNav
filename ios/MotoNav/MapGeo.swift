@@ -211,7 +211,7 @@ enum MapGeo {
                 pieces = clipLine(f.pts, bx0, by0, bx1, by1)
             }
             for p in pieces {
-                let s = simplify(p, f.poly ? 3.0 : 1.5)
+                let s = simplify(p, f.poly ? 5.0 : (f.cls >= 3 ? 3.0 : 1.5))   // 0.16.2.266 支路/面要素抽稀，固件少画段；主干道精度不变
                 var q: [Int] = []
                 var lx = Int.min, ly = Int.min
                 for i in 0..<(s.count / 2) {

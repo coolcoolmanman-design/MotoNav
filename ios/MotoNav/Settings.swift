@@ -621,6 +621,11 @@ final class Settings: ObservableObject {
             ExternalLightReceiver.shared.applySettings()
         }
     }
+    /// 0.16.2.266 一键联动：开始导航时自动拉起桥接版高德带同一目的地。
+    /// 默认开，但仅在「接收外部读秒」也开时才真正拉起（没装桥接高德的用户零打扰）。
+    @Published var autoLaunchAmap = UserDefaults.standard.object(forKey: "auto_launch_amap") as? Bool ?? true {
+        didSet { ud.set(autoLaunchAmap, forKey: "auto_launch_amap") }
+    }
     @Published var extLightUrl: String {
         didSet {
             ud.set(extLightUrl.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "ext_light_url")

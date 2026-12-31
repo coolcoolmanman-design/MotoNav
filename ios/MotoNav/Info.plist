@@ -48,6 +48,8 @@
 		<string>weixin</string>
 		<string>weixinULAPI</string>
 		<string>weixinURLParamsAPI</string>
+		<string>iosamap</string>
+		<string>amapuri</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

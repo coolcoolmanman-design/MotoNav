@@ -87,6 +87,18 @@ final class BleLink: NSObject, ObservableObject {
     private var handshake=BleHandshakeClock()
     private var connectionRetries=0
     private var retryAfter=0.0
+    // 0.16.2.266 断联诊断计数（调试信息「蓝牙链路」行）
+    @Published private(set) var linkDiagSummary = "断联0次"
+    private var disconnectCount = 0
+    private var lastDisconnectReason = ""
+    private var bulkTimeoutCount = 0
+    private var reconnectCount = 0
+    private var readySince: Date?
+    private var lastWatchdogAt = Date.distantPast
+    private func refreshLinkDiag() {
+        let reason = lastDisconnectReason.isEmpty ? "" : " 最近:\(lastDisconnectReason)"
+        linkDiagSummary = "断联\(disconnectCount)次 重连\(reconnectCount)次 大包写超时\(bulkTimeoutCount)次\(reason)"
+    }
 
     // 发送队列
     private struct Out { let key: String?; var data: Data }
@@ -126,6 +138,7 @@ final class BleLink: NSObject, ObservableObject {
         heartbeat = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in   // 0.16.2.220（L4）.common mode 见下行
             self?.syncPhoneClock()
             self?.checkConnectionSetup()
+            self?.watchdogReconnect()
             self?.requestBuildingCapability()
             MusicBridge.shared.syncLyrics()
             MusicBridge.shared.pollMetadata()
@@ -302,7 +315,8 @@ final class BleLink: NSObject, ObservableObject {
         if p.state == .connected { discover(p);return }
         status = "正在连接…"
         handshake.begin(.connecting,now:ProcessInfo.processInfo.systemUptime)
-        central.connect(p, options: nil)
+        central.connect(p, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true,
+                                      CBConnectPeripheralOptionNotifyOnConnectionKey: true])   // 0.16.2.266 后台断/连唤醒
     }
 
     private func discover(_ p: CBPeripheral) {
@@ -314,7 +328,7 @@ final class BleLink: NSObject, ObservableObject {
     private func checkConnectionSetup() {
         guard wantConnected,central.state == .poweredOn,handshake.expired(now:ProcessInfo.processInfo.systemUptime) else { return }
         connectionRetries += 1
-        retryAfter=ProcessInfo.processInfo.systemUptime+(connectionRetries>=3 ? 30 : 2)
+        retryAfter=ProcessInfo.processInfo.systemUptime+(connectionRetries>=3 ? 10 : 2)   // 0.16.2.266 同上
         if connectionRetries>=3 { status="圆屏暂不可用，稍后自动重试；也可点连接重试" }
         else { status="连接步骤超时，正在重新连接（\(connectionRetries)/3）" }
         if let p=peripheral {central.cancelPeripheralConnection(p)}
@@ -327,6 +341,21 @@ final class BleLink: NSObject, ObservableObject {
         }
     }
 
+    /// 0.16.2.266 重连看门狗：didDisconnect 的一次性 retryConnection 若因
+    /// 蓝牙未就绪/正在选屏/外设被换等 guard 落空，旧版再无任何重触发，
+    /// 导航中就一直断着。每 2s 心跳兜底检查，5s 节流自动重连。
+    private func watchdogReconnect() {
+        guard wantConnected, !choosingScreen, central.state == .poweredOn, !isReady else { return }
+        guard Date().timeIntervalSince(lastWatchdogAt) >= 5 else { return }
+        if let p = peripheral {
+            guard p.state == .disconnected else { return }
+            lastWatchdogAt = Date(); reconnectCount += 1; refreshLinkDiag()
+            attach(p)
+        } else {
+            lastWatchdogAt = Date(); reconnectCount += 1; refreshLinkDiag()
+            connect()
+        }
+    }
     private func requestBuildingCapability() {
         guard buildingProbe.next(ready: isReady && txNotifyReady, supported: buildingsSupported, now: Date().timeIntervalSinceReferenceDate) else { return }
         sendOnce("#GB?")
@@ -623,10 +652,20 @@ final class BleLink: NSObject, ObservableObject {
                     bulkWriteSerial += 1; let serial = bulkWriteSerial
                     attWriteStartedAt=ProcessInfo.processInfo.systemUptime
                     p.writeValue(part.data, for: rx, type: .withResponse)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                        guard let self = self, self.isReady, self.bulkWriteSerial == serial, self.bulkQ.inFlight != nil else { return }
-                        MapPipelineTrace.event("bulk-write-timeout", ["type": part.type, "id": part.id])
-                        self.isReady = false; self.central.cancelPeripheralConnection(p)
+                    // 0.16.2.266：旧版 ATT 写 5s 无回执直接 cancel 连接——导航中
+                    // 大包传输+固件忙于画帧（100ms+/帧）时回执偶发迟到就自断联，
+                    // 是「不定时断联」的头号嫌疑。改三段宽限 5/10/15s，计数诊断，
+                    // 满 15s 仍无回执才判定链路真死并断开重连。
+                    for (stage, delay) in [(1, 5.0), (2, 10.0), (3, 15.0)] {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                            guard let self = self, self.isReady, self.bulkWriteSerial == serial, self.bulkQ.inFlight != nil else { return }
+                            self.bulkTimeoutCount += 1; self.refreshLinkDiag()
+                            MapPipelineTrace.event("bulk-write-timeout", ["type": part.type, "id": part.id, "stage": stage])
+                            if stage == 3 {
+                                self.lastDisconnectReason = "大包写15s无回执(type\(part.type))"
+                                self.isReady = false; self.central.cancelPeripheralConnection(p)
+                            }
+                        }
                     }
                 } else {
                     p.writeValue(part.data, for: rx, type: .withoutResponse)
@@ -705,6 +744,7 @@ final class BleLink: NSObject, ObservableObject {
     private func onLinkReady() {
         guard !isReady, txNotifyReady else { return }
         isReady = true
+        readySince = Date()
         MapPipelineTrace.event("link-ready",["maxWrite":maxWrite,"ready":true])
         handshake.begin(.ready,now:ProcessInfo.processInfo.systemUptime)
         connectionRetries=0
@@ -776,14 +816,27 @@ extension BleLink: CBCentralManagerDelegate, CBPeripheralDelegate {
         MusicBridge.shared.resetAMS()
         isReady = false
         connectionRetries+=1
-        retryAfter=ProcessInfo.processInfo.systemUptime+(connectionRetries>=3 ? 30 : 2)
+        retryAfter=ProcessInfo.processInfo.systemUptime+(connectionRetries>=3 ? 10 : 2)   // 0.16.2.266 30s→10s，导航中断联恢复更快
         handshake.begin(.idle,now:ProcessInfo.processInfo.systemUptime)
+        lastDisconnectReason = "连接失败\((error as NSError?)?.code ?? 0)"
+        refreshLinkDiag()
         if connectionRetries>=3 {status="圆屏暂不可用，稍后自动重试"}
         if wantConnected { retryConnection(p) }
     }
 
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
         guard p === peripheral else { return }
+        disconnectCount += 1
+        let nsErr = error as NSError?
+        lastDisconnectReason = error == nil ? "无错误(对端断开/超距)"
+            : "\(nsErr?.domain ?? "") \(nsErr?.code ?? 0)"
+        // 稳定连接过（>30s）后的断联多为瞬时干扰，立即重连不吃历史退避；
+        // 连上就断的抖动才走 connectionRetries 退避防打爆。
+        if let since = readySince, Date().timeIntervalSince(since) > 30 {
+            connectionRetries = 0; retryAfter = 0
+        }
+        readySince = nil
+        refreshLinkDiag()
         screenBattery=nil;screenCharging=false
         MapPipelineTrace.event("link-disconnected",["ready":false])
         MotionG.shared.stop()

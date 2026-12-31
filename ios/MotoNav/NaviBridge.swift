@@ -65,6 +65,9 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published var gpsDebug = "GPS 诊断待机"
     private var lastGpsLog = ""
     private var lastLocAt = Date.distantPast
+    // 0.16.2.266 航向外推锚点：定位约 1Hz，tick 5Hz 按角速度外推航向/位置发 #p
+    private var poseAnchor: (lat: Double, lng: Double, heading: Double, kmh: Int, at: Date)?
+    private var yawRateDegS = 0.0
     private var lastPosePushAt = Date.distantPast
 
     private func gpsLog(_ s: String) {
@@ -96,6 +99,7 @@ final class NaviBridge: NSObject, ObservableObject {
     @Published private(set) var vias: [Via] = []     // iOS v0.4 途经点（分享的路线自带途经点，不用这个）
     var destCoord: CLLocationCoordinate2D? { destLat.isNaN ? nil : CLLocationCoordinate2D(latitude: destLat, longitude: destLng) }
     private var destLat = Double.nan, destLng = Double.nan
+    private(set) var destName = ""   // 0.16.2.266 一键联动拉起高德时带的目的地名称
     private var planSeq = 0
     private var lastRouteDoneAt = Date.distantPast
     private var lastRouteDoneSeq = -1   // 0.16.2.220（L1）routeDone 代际去重
@@ -286,11 +290,11 @@ final class NaviBridge: NSObject, ObservableObject {
 
     /// 规划去 (lat, lng)（高德坐标）的路线。share 不为 nil 时按导入的高德分享路线走（沿路挑途经点，只要一条）；
     /// 否则一次规划最多 3 条（躲避拥堵），“不走高速”看设置。
-    func plan(toLat lat: Double, lng: Double, share: AmapShare.Route? = nil) {
+    func plan(toLat lat: Double, lng: Double, name: String = "", share: AmapShare.Route? = nil) {
         guard !navigating,!WebMotorSession.shared.running else { return }
         attach()
         let replacing = !destLat.isNaN
-        destLat = lat; destLng = lng
+        destLat = lat; destLng = lng; destName = name
         shareRoute = share
         if share != nil || replacing { vias = [] }   // 更换目的地或导入分享路线时清空旧途经点；首次选终点保留已填途经点
         replan()
@@ -332,6 +336,7 @@ final class NaviBridge: NSObject, ObservableObject {
         manualStartName = destName
         destLat = oldStart.lat
         destLng = oldStart.lng
+        self.destName = oldStart.name
         shareRoute = nil
         vias.reverse()
         replan()
@@ -485,6 +490,16 @@ final class NaviBridge: NSObject, ObservableObject {
         if ok && arrival.acceptsGuidance(token) {
             if !emulate { RideRecorder.shared.start("导航") }
             info = emulate ? "模拟导航中" : "导航中"
+            // 0.16.2.266 一键联动：真实导航开始后自动拉起桥接版高德带同一目的地
+            // （开关+外部读秒双开才生效；延迟 1s 让圆屏先收到首帧再切 App）
+            if !emulate, !destLat.isNaN {
+                let dLat = destLat, dLng = destLng, dName = destName
+                let viaList = vias.map { (name: $0.name, lat: $0.lat, lng: $0.lng) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    AmapAutoLaunch.shared.maybeLaunch(destLat: dLat, destLng: dLng,
+                                                      destName: dName, vias: viaList)
+                }
+            }
             // 0.16.2.226：天气跟随模拟/导航位置；延迟 3s 等模拟定位落到路线起点再查
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { Weather.shared.requestSilent() }
             tick?.invalidate()
@@ -516,6 +531,7 @@ final class NaviBridge: NSObject, ObservableObject {
     }
 
     func stop() {
+        AmapAutoLaunch.shared.endLink()
         // stopNavi may emit emulator-end immediately. Close the gate first.
         arrival.cancel(arrival.generation)
         manager.stopNavi()
@@ -662,6 +678,7 @@ final class NaviBridge: NSObject, ObservableObject {
             }
         }
         trackCamera()
+        pushPredictedPose()
         if Date().timeIntervalSince(lastTrafficAt) > 60 { pushTraffic(nil) }
     }
 
@@ -1307,12 +1324,14 @@ final class NaviBridge: NSObject, ObservableObject {
         speedKmhNow = kmh
         if uiSpeed != kmh { uiSpeed = kmh }
         if l.course >= 0 { cruiseHeading = l.course }
+        notePoseAnchor(lat: g.lat, lng: g.lng, heading: cruiseHeading, kmh: kmh, at: Date())
         MapFeeder.shared.onLocation(lat: g.lat, lng: g.lng, bearing: cruiseHeading, kmh: kmh)
         let msg = "#v,\(kmh)"
         if msg != lastSpeedMsg { lastSpeedMsg = msg; BleLink.shared.send(msg) }
     }
 
     private func onCruiseTick() {
+        pushPredictedPose()
         if cruiseIdle.shouldStop() { stopCruise(); info = "连续停车 10 分钟，巡航已自动结束"; return }
         trackCamera()
         let now = Date()
@@ -1765,7 +1784,42 @@ extension NaviBridge {
             RideRecorder.shared.fix(recLoc)
         }
         ShareGuide.shared.onLocation(myLat, myLng)
+        notePoseAnchor(lat: myLat, lng: myLng, heading: effHeading, kmh: kmh, at: now)
         MapFeeder.shared.onLocation(lat: myLat, lng: myLng, bearing: effHeading, kmh: kmh)
+    }
+
+    /// 0.16.2.266 记录位姿锚点并估计航向角速度（转向时车标跟随的关键量）。
+    private func notePoseAnchor(lat: Double, lng: Double, heading: Double, kmh: Int, at: Date) {
+        if let prev = poseAnchor {
+            let dt = at.timeIntervalSince(prev.at)
+            if dt >= 0.3, dt <= 2.0, kmh >= 5 {
+                var d = heading - prev.heading
+                while d > 180 { d -= 360 }
+                while d <= -180 { d += 360 }
+                let inst = max(-45.0, min(45.0, d / dt))
+                yawRateDegS = yawRateDegS * 0.5 + inst * 0.5
+            } else if kmh < 5 {
+                yawRateDegS = 0
+            }
+        }
+        poseAnchor = (lat, lng, heading, kmh, at)
+    }
+
+    /// 0.16.2.266 tick 5Hz 航向/位置外推：定位帧间隙内持续发 #p，
+    /// 转弯时车标航向按角速度提前转，不再等下一帧定位（卫星图低帧率下尤其明显）。
+    /// 外推上限 1.5s / 累计转角 40°，超限停发等真定位，防 GPS 断流时车标乱转。
+    private func pushPredictedPose() {
+        guard (navigating || cruising), !emulating, let a = poseAnchor, a.kmh >= 4 else { return }
+        let age = Date().timeIntervalSince(a.at)
+        guard age >= 0.15, age <= 1.5 else { return }
+        let turn = max(-40.0, min(40.0, yawRateDegS * age))
+        let heading = a.heading + turn
+        let distM = Double(a.kmh) / 3.6 * age
+        let midRad = (a.heading + turn / 2) * Double.pi / 180
+        let dLat = distM * cos(midRad) / 111_320.0
+        let dLng = distM * sin(midRad) / (111_320.0 * max(0.2, cos(a.lat * Double.pi / 180)))
+        MapFeeder.shared.sendPoseOnly(lat: a.lat + dLat, lng: a.lng + dLng,
+                                      bearing: heading, kmh: a.kmh)
     }
 
     // 电子眼：测速牌取按车速提前范围内最近的一个有限速的；前方 1 公里内的都画在小地图上

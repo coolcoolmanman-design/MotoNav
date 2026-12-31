@@ -12,6 +12,8 @@
 import Foundation
 import CoreLocation
 import Network
+import UIKit
+import UserNotifications
 
 /// 纯 Swift 外部红绿灯读秒状态（零第三方 SDK 依赖；仅接收 UDP 19876 / HTTP JSON）
 final class ExternalLightStore: ObservableObject {
@@ -37,7 +39,7 @@ final class ExternalLightStore: ObservableObject {
     /// 0.16.2.262 桥接状态：巡航中/灯表数量/最近包时间（诊断显示用）
     @Published private(set) var bridgeCruise: Bool? = nil
     @Published private(set) var bridgeNodeCount = 0
-    @Published private(set) var bridgeLastAt = Date.distantPast
+    private(set) var bridgeLastAt = Date.distantPast   // 0.16.2.266 非 @Published：心跳每秒更新不刷 UI
     /// 0.16.2.263 探针诊断透传：probe 状态码 / cruise 置位来源 / 事件计数
     @Published private(set) var bridgeProbe = ""
     @Published private(set) var bridgeCruiseSrc = ""
@@ -57,13 +59,15 @@ final class ExternalLightStore: ObservableObject {
     func noteBridge(cruise: Bool?, nodeCount: Int,
                     probe: String? = nil, cruiseSrc: String? = nil, evt: String? = nil,
                     reg: String? = nil) {
-        if let cruise { bridgeCruise = cruise }
-        bridgeNodeCount = nodeCount
-        if let probe { bridgeProbe = probe }
-        if let cruiseSrc { bridgeCruiseSrc = cruiseSrc }
-        if let evt { bridgeEvt = evt }
-        if let reg { bridgeReg = reg }
+        // 0.16.2.266：心跳 1Hz 无变化时不触发 @Published 全量刷新（手机 UI/主线程减负）
+        if let cruise, bridgeCruise != cruise { bridgeCruise = cruise }
+        if bridgeNodeCount != nodeCount { bridgeNodeCount = nodeCount }
+        if let probe, bridgeProbe != probe { bridgeProbe = probe }
+        if let cruiseSrc, bridgeCruiseSrc != cruiseSrc { bridgeCruiseSrc = cruiseSrc }
+        if let evt, bridgeEvt != evt { bridgeEvt = evt }
+        if let reg, bridgeReg != reg { bridgeReg = reg }
         bridgeLastAt = Date()
+        if cruise == true { AmapAutoLaunch.shared.noteBridgeActive() }
     }
     var onLightChange: (() -> Void)?
 
@@ -98,6 +102,7 @@ final class ExternalLightStore: ObservableObject {
             light = Light(state: first.state, countdown: first.sec, distance: first.dist, at: now)
         }
         pushMultiToRoundScreen(items)
+        AmapAutoLaunch.shared.noteBridgeActive()
         onLightChange?()
     }
 
@@ -669,5 +674,113 @@ final class ExternalLightReceiver: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.diagSummary = text
         }
+    }
+}
+
+// MARK: - 0.16.2.266 一键联动：开始导航自动拉起桥接版高德
+//
+// 流程：MotoNav 选目的地 → 点「开始导航」（MotoNav 自己先开始导航推圆屏）
+//   → 1s 后用高德官方 URL scheme 拉起桥接版高德带同一目的地
+//   → 高德导航/巡航开始后桥接经 UDP 19876 回读秒，MotoNav 后台常驻收灯推圆屏。
+// scheme 规范（高德开放平台 iOS 指南）：
+//   直接导航 iosamap://navi?sourceApplication=&poiname=&lat=&lon=&dev=0&style=2
+//   路线规划 iosamap://path?sourceApplication=&dlat=&dlon=&dname=&dev=0&t=0
+//     （+ vian/vialons/vialats/vianames 途经点；t=0 驾车，偏好以高德本地设置为准）
+//   dev=0 表示坐标已是 GCJ-02（MotoNav 目的地本就是高德坐标），不再加密。
+// 无途经点走 navi 直达导航（一键到底）；有途经点走 path 规划页（navi 不支持途经点，
+// 需在高德点一次开始导航）。拉起失败（未装高德/canOpenURL 否）回退 path 再试一次。
+// 切回：iOS 不允许 App 在后台自行切到前台（openURL 自身 scheme 也会被系统拦），
+// 故检测到桥接 cruise=true/首个读秒后发本地通知，点通知回 MotoNav；不点则留后台，
+// 靠 location+bluetooth-central 后台模式继续收灯/推圆屏/#p（M04 取图需前台，
+// 晨昏双景后台走沿线预缓存帧，缓存未命中退 2D 兜底——这是 iOS 限制下的实际行为）。
+final class AmapAutoLaunch: ObservableObject {
+    static let shared = AmapAutoLaunch()
+    @Published private(set) var status = "未联动"
+    /// 联动高德播报期间静音 MotoNav 语音（Speech.speak 检查），结束导航/关开关恢复。
+    private(set) var mutedForLink = false
+    private var awaitingSince: Date?
+    private var notified = false
+
+    func maybeLaunch(destLat: Double, destLng: Double, destName: String,
+                     vias: [(name: String, lat: Double, lng: Double)]) {
+        guard Settings.shared.autoLaunchAmap else { status = "自动拉起已关"; return }
+        guard Settings.shared.extLightEnabled else {
+            status = "未拉起（外部读秒未开，无桥接不打扰）"; return
+        }
+        guard !Settings.shared.overseasNav else { status = "海外导航不拉起高德"; return }
+        let name = destName.isEmpty ? "目的地" : destName
+        let url: URL?
+        if vias.isEmpty {
+            var c = URLComponents()
+            c.scheme = "iosamap"; c.host = "navi"
+            c.queryItems = [
+                URLQueryItem(name: "sourceApplication", value: "MotoNav"),
+                URLQueryItem(name: "poiname", value: name),
+                URLQueryItem(name: "lat", value: String(format: "%.6f", destLat)),
+                URLQueryItem(name: "lon", value: String(format: "%.6f", destLng)),
+                URLQueryItem(name: "dev", value: "0"),
+                URLQueryItem(name: "style", value: "2"),
+            ]
+            url = c.url
+        } else {
+            var c = URLComponents()
+            c.scheme = "iosamap"; c.host = "path"
+            c.queryItems = [
+                URLQueryItem(name: "sourceApplication", value: "MotoNav"),
+                URLQueryItem(name: "slat", value: ""), URLQueryItem(name: "slon", value: ""),
+                URLQueryItem(name: "sname", value: ""),
+                URLQueryItem(name: "dlat", value: String(format: "%.6f", destLat)),
+                URLQueryItem(name: "dlon", value: String(format: "%.6f", destLng)),
+                URLQueryItem(name: "dname", value: name),
+                URLQueryItem(name: "dev", value: "0"),
+                URLQueryItem(name: "t", value: "0"),
+                URLQueryItem(name: "vian", value: String(vias.count)),
+                URLQueryItem(name: "vialons", value: vias.map { String(format: "%.6f", $0.lng) }.joined(separator: "|")),
+                URLQueryItem(name: "vialats", value: vias.map { String(format: "%.6f", $0.lat) }.joined(separator: "|")),
+                URLQueryItem(name: "vianames", value: vias.map { $0.name }.joined(separator: "|")),
+            ]
+            url = c.url
+        }
+        guard let url else { status = "拉起 URL 构造失败"; return }
+        guard UIApplication.shared.canOpenURL(url) else {
+            status = "未检测到高德（iosamap 不可打开），保持 MotoNav 导航"
+            return
+        }
+        awaitingSince = Date(); notified = false; mutedForLink = true
+        status = "已拉起高德 → \(name)，等高德导航/巡航开始…"
+        UIApplication.shared.open(url, options: [:]) { [weak self] ok in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if !ok {
+                    self.mutedForLink = false; self.awaitingSince = nil
+                    self.status = "拉起高德失败，保持 MotoNav 导航"
+                }
+            }
+        }
+    }
+
+    /// 桥接包 cruise=true 或首个有效读秒到达 = 高德导航/巡航已开始。
+    func noteBridgeActive() {
+        guard let since = awaitingSince, !notified else { return }
+        notified = true
+        let secs = Int(Date().timeIntervalSince(since))
+        status = "高德导航已开始（拉起后 \(secs)s 收到桥接），MotoNav 后台收灯推圆屏"
+        guard UIApplication.shared.applicationState != .active else { return }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "高德导航已开始，读秒已上圆屏"
+            content.body = "点此回 MotoNav（不点也行，后台继续收灯推圆屏）"
+            content.sound = .default
+            center.add(UNNotificationRequest(identifier: "motonav.amap.link",
+                                             content: content, trigger: nil),
+                       withCompletionHandler: nil)
+        }
+    }
+
+    func endLink() {
+        awaitingSince = nil; notified = false; mutedForLink = false
+        if status != "未联动" { status = "联动结束" }
     }
 }

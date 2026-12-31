@@ -200,7 +200,7 @@ final class MapFeeder: ObservableObject {
     private var usesMapfc: Bool {
         !Settings.shared.overseasNav && Self.THEME_M04.contains(Settings.shared.theme)
     }
-    static let mfcMinInterval: TimeInterval = 0.6
+    static let mfcMinInterval: TimeInterval = 1.2   // 0.16.2.266 0.6→1.2：M04 帧 51KB 级，取图+传输争抢 BLE/固件 RX，拉开节奏保帧率
     static let mfcMoveM = 20.0
     static let mfcTurnDeg = 8.0
 
@@ -469,6 +469,21 @@ final class MapFeeder: ObservableObject {
                 })
             offlineMaps = maps; maps.start()
         } catch { offlineStatus = "沿线离线地图：\(error.localizedDescription)" }
+    }
+    /// 0.16.2.266 轻量位姿推送：只发 #p 不跑取图/换块逻辑。
+    /// 卫星图/矢量样式固件画一帧 100ms+、定位回调约 1Hz，转向时车标航向
+    /// 若只靠定位帧更新必然滞后一弯；NaviBridge tick 以 5Hz 用航向角速度
+    /// 外推调用本方法，航向更新不再被低帧率渲染/取图阻塞。
+    func sendPoseOnly(lat: Double, lng: Double, bearing: Double, kmh: Int) {
+        let f = ensureFrame(lat: lat, lng: lng), x = f.x(lng), y = f.y(lat)
+        pose = (x, y, kmh)
+        var hdg = bearing
+        if hdg.isFinite {
+            hdg = hdg.truncatingRemainder(dividingBy: 360)
+            if hdg < 0 { hdg += 360 }
+            lastBearing = hdg
+        } else if let lb = lastBearing { hdg = lb }
+        BleLink.shared.send("#p,\(f.id),\(Int((x * 10).rounded())),\(Int((y * 10).rounded())),\(Int(hdg.isFinite ? hdg.rounded() : 0)),\(kmh)")
     }
     func onLocation(lat: Double, lng: Double, bearing: Double, kmh: Int) {
         let f = ensureFrame(lat: lat, lng: lng), x = f.x(lng), y = f.y(lat)
@@ -898,7 +913,7 @@ final class MapFeeder: ObservableObject {
                             frame: f, cx: cx, cy: cy, half: 1100.0,
                             includePolys: style != 20,
                             includeMinorRoads: true,
-                            maxBytes: 48_000, maxFeat: 1_200,
+                            maxBytes: 36_000, maxFeat: 900  // 0.16.2.266 帧率减负：要素/字节上限下调，固件每帧少画约 1/4 段,
                             gcjShift: false,
                             shouldCancel: { token.isCancelled })
                         if let vecData = mvt.data {
@@ -962,7 +977,7 @@ final class MapFeeder: ObservableObject {
                         frame: f, cx: cx, cy: cy, half: 1100.0,
                         includePolys: style != 20,
                         includeMinorRoads: true,
-                        maxBytes: 48_000, maxFeat: 1_200,
+                        maxBytes: 36_000, maxFeat: 900  // 0.16.2.266 帧率减负：要素/字节上限下调，固件每帧少画约 1/4 段,
                         gcjShift: true,
                         shouldCancel: { token.isCancelled })
                     if let vecData = mvt.data {
@@ -1322,7 +1337,7 @@ final class MapFeeder: ObservableObject {
                     frameId: f.id, idx: idx, w: w, h: h,
                     originX: x0, originY: y0, mpp: 2.0,
                     includePolys: includePolys, includeMinorRoads: includeMinor,
-                    maxBytes: includePolys ? 48_000 : 32_000, maxFeat: 1_400)
+                    maxBytes: includePolys ? 36_000 : 28_000, maxFeat: 1_000  // 0.16.2.266 同上)
             }
             DispatchQueue.main.async {
                 self.netBusy = false
@@ -1747,7 +1762,7 @@ final class MapFeeder: ObservableObject {
     /// 低速放宽省电。实际出帧节奏仍由取图/传输周期决定，阈值只管触发时机。
     private func mfcMoveThreshold(kmh: Int) -> Double {
         let isGlass = Settings.shared.theme == 16 || Settings.shared.theme == 17
-        let base = isGlass ? (Settings.shared.overseasNav ? 15.0 : 25.0) : Self.mfcMoveM   // 0.16.2.224 海外 15m
+        let base = isGlass ? (Settings.shared.overseasNav ? 15.0 : 35.0) : Self.mfcMoveM   // 0.16.2.266 国内 25→35m（帧覆盖半径约 260m，35m 步进仍在覆盖内）
         if kmh >= 80 { return base * 0.7 }
         if kmh >= 40 { return base }
         if kmh >= 15 { return base * 1.6 }
@@ -1772,7 +1787,7 @@ final class MapFeeder: ObservableObject {
         if force { return nil }
         if Date().timeIntervalSince(mfcLastTry) < Self.mfcMinInterval { return "太快" }
         // 借鉴5 保活刷新随车速：高速 3s / 中速 6s / 低速 8s（固件 25s 门闸内消除空窗，低速省电）
-        let keepAlive: TimeInterval = kmh >= 60 ? 3.0 : (kmh >= 25 ? 6.0 : 8.0)
+        let keepAlive: TimeInterval = kmh >= 60 ? 5.0 : (kmh >= 25 ? 8.0 : 10.0)   // 0.16.2.266 保活放宽，减少无谓重取图
         if Date().timeIntervalSince(mfcLastTry) > keepAlive { return nil }
         let moveThreshold = mfcMoveThreshold(kmh: kmh)
         if let a = mfcAnchor, hypot(x - a.x, y - a.y) < moveThreshold,
@@ -2198,7 +2213,8 @@ final class MapFeeder: ObservableObject {
     var infoText: String {
         if !enabled { return "小地图已关闭" }
         let mfcLine = usesMapfc ? "\n\(mfcStatus)" : ""
-        return "\(status)\(mfcLine)\n\(chunkInfo)\(chunkAcked ? "（圆屏已确认）" : "")\n\(routeInfo)\(routeAcked ? "（圆屏已确认）" : "")\n\(offlineStatus)" + (buildingInfo.isEmpty ? "" : "\n3D建筑：\(buildingInfo)\(bld3dAcked && bld3dBytes != nil ? "（圆屏已确认）" : "")") + (overseasDiag.isEmpty ? "" : "\n\(overseasDiag)") + (perspInfo.isEmpty ? "" : "\n\(perspInfo)")
+        let diag = "\n帧诊断：样式\(Settings.shared.theme) 底图\((chunkBytes?.count ?? 0)/1024)KB 矢量\((netBytes?.count ?? 0)/1024)KB 建筑\((bld3dBytes?.count ?? 0)/1024)KB M04\((mfcBytes?.count ?? 0)/1024)KB"
+        return "\(status)\(mfcLine)\(diag)\n\(chunkInfo)\(chunkAcked ? "（圆屏已确认）" : "")\n\(routeInfo)\(routeAcked ? "（圆屏已确认）" : "")\n\(offlineStatus)" + (buildingInfo.isEmpty ? "" : "\n3D建筑：\(buildingInfo)\(bld3dAcked && bld3dBytes != nil ? "（圆屏已确认）" : "")") + (overseasDiag.isEmpty ? "" : "\n\(overseasDiag)") + (perspInfo.isEmpty ? "" : "\n\(perspInfo)")
     }
 }
 

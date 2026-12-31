@@ -74,6 +74,7 @@ final class Speech: NSObject, AVSpeechSynthesizerDelegate {
 
     func speak(_ text: String) {
         if Settings.shared.voiceMuted { return }        // iOS v0.6 导航画面上点了静音
+        if AmapAutoLaunch.shared.mutedForLink { return } // 0.16.2.266 联动高德播报中，MotoNav 不重复念
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if t.isEmpty { return }
         releaseWork?.cancel()

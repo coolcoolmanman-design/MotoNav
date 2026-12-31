@@ -22,6 +22,7 @@ struct ContentView: View {
     @ObservedObject var weather = Weather.shared
     @ObservedObject var map = MapFeeder.shared
     @ObservedObject var extLight = ExternalLightReceiver.shared
+    @ObservedObject var amapLink = AmapAutoLaunch.shared
     @ObservedObject var history = History.shared
     @ObservedObject var favorites = Favorites.shared
     @ObservedObject private var connectAnim = ConnectAnimationCoordinator.shared
@@ -1863,7 +1864,7 @@ struct ContentView: View {
         shareStatus = ""
         History.shared.add(p)
         if needAmapKey() { return }
-        navi.plan(toLat: p.lat, lng: p.lng)
+        navi.plan(toLat: p.lat, lng: p.lng, name: p.name)
     }
 
     /// 0.16.2.112：深色白字实心蓝；浅色软底蓝字（避免蓝字落在被提成实心的蓝底上变空白）
@@ -2698,6 +2699,11 @@ struct ContentView: View {
                 Text("状态：\(extLight.diagSummary)")
                     .font(.caption.monospaced())
                     .foregroundColor(ContentView.sub)
+                Toggle("开始导航时自动拉起高德（带目的地）", isOn: $settings.autoLaunchAmap)
+                    .foregroundColor(AppTheme.text).tint(Self.cyan)
+                Text("一键联动：MotoNav 点「开始导航」→ 自动打开桥接版高德并带同一目的地（有途经点时走路线规划页）→ 高德开始导航/巡航后读秒经 UDP 19876 回 MotoNav 上圆屏。iOS 不允许 App 自己切回前台：检测到高德导航开始会发一条通知，点通知回 MotoNav；不点也行，后台靠定位+蓝牙常驻收灯推圆屏（晨昏双景 M04 取图需前台，后台走预缓存/2D 兜底）。联动期间 MotoNav 语音自动静音，避免和高德双播。状态：\(amapLink.status)")
+                    .font(.caption2)
+                    .foregroundColor(ContentView.sub)
                 Text("iPhone 开热点给安卓副机/车机时，向局域网 UDP 19876 发送高德 60073 JSON 即可零配置显示单/多向读秒。")
                     .font(.caption2)
                     .foregroundColor(ContentView.sub)
@@ -2722,6 +2728,8 @@ struct ContentView: View {
         Watch联动：\(WatchNavBridge.shared.diagSummary)
         灯态API：\(navi.apiProbe)
         外部读秒：\(extLight.diagSummary)
+        蓝牙链路：\(ble.linkDiagSummary)
+        高德联动：\(amapLink.status)
         巡航：\(navi.cruiseRaw)
         \(navi.extraInfo)
         小地图：\(map.infoText)
