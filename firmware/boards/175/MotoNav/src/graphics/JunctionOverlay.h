@@ -62,6 +62,32 @@ static void tlDrawRingAlpha(int cx, int cy, int rOut, int rIn, uint16_t col, uin
   }
 }
 
+// 徽外环形进度(musicA.255 对齐参考图):12点起顺时针为剩余弧,随读秒减少尾端逆时针回收消失。
+// 底轨淡色整圈(昼夜底图上都可辨),进度弧用灯色亮版;环带 r46..50,徽白描边 r44,间隙2px。
+static void tlDrawBadgeRing(int cx, int cy, int status, unsigned permille) {
+  tlDrawRingAlpha(cx, cy, 50, 46, nightOn ? 0xFFFF : 0x2104, 56);   // 底轨
+  if (!permille) return;
+  const uint16_t col = status == 1 ? 0xFC50 : status == 4 ? 0x4E8C : 0xFEE0; // 红/绿/黄亮版
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb) return;
+  const float sweep = (float)permille / 1000.0f * 6.2831853f;
+  for (int dy = -50; dy <= 50; dy++) {
+    const int y = cy + dy;
+    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+    const int hw = (int)sqrtf((float)(2500 - dy * dy));
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    for (int dx = -hw; dx <= hw; dx++) {
+      const int d2 = dx * dx + dy * dy;
+      if (d2 < 2116 || d2 > 2500) continue;              // 46^2..50^2
+      float a = atan2f((float)dx, (float)-dy);           // 0=正上方,顺时针为正
+      if (a < 0) a += 6.2831853f;
+      if (a > sweep) continue;
+      const int x = cx + dx;
+      if ((unsigned)x < (unsigned)LCD_WIDTH) row[x] = col;
+    }
+  }
+}
+
 static uint16_t tlPhaseColor(int status) {
   if (status == 1)  return 0xFA27;  // Vivid Red (#FF453A)
   if (status == 4)  return 0x368B;  // Vivid Green (#30D158)
@@ -156,15 +182,16 @@ static void tlDrawDirArrowBig(int slot, int cx, int cy, uint16_t col, int dir = 
     gfx->fillCircle(cx, cy, 13, col);
   }
 }
-// 接管版式：80px 灯色圆徽（白描边、白箭头）+ GA_X 约 89px 粗体白数字无胶囊底，
+// 接管版式：84px 灯色圆徽（白描边、白箭头、徽外环形进度）+ GA_X 约 89px 粗体白数字无胶囊底，
 // 其余方向缩为数字右侧小圆徽（灯色底+白秒数）。逐秒硬跳变，无动画。
 static void tlDrawTakeover(uint32_t now, bool preview) {
   const bool glass = isGlassStyle();
-  const int bcx = glass ? 148 : 168, bcy = glass ? 112 : 88, br = 40;
+  const int bcx = glass ? 148 : 168, bcy = glass ? 112 : 88, br = 42;
   const int slot = preview ? 0 : tlPrimarySlot(now);
   if (slot < 0) return;
   const int st = preview ? 1 : trafficLightLab.phases[slot].status;
   const unsigned sec = preview ? 24 : trafficLightLab.phases[slot].seconds(now);
+  tlDrawBadgeRing(bcx, bcy, st, preview ? 750 : trafficLightLab.phases[slot].ringPermille(now));
   aaDisc(bcx, bcy, br + 2, 0xFFFF);                    // 白描边：昼间浅底上徽形不糊
   aaDisc(bcx, bcy, br, tlPhaseColor(st));              // 语义色锁定，不随节日换色
   tlDrawDirArrowBig(slot, bcx, bcy, 0xFFFF, preview ? 0 : trafficLightLab.phases[slot].dir);

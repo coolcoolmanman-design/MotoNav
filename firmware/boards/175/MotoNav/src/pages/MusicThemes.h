@@ -239,34 +239,6 @@ static void drawSpinningCoverDisc(int cx, int cy, int R, float angleRad, uint16_
   }
 }
 
-// 超细外缘进度弧（12 点起顺时针，r=225..228）
-static void drawMusicOuterProgressArc(float prog, uint16_t col) {
-  if (prog < 0) prog = 0; else if (prog > 1) prog = 1;
-  musicEnsureChords();
-  uint16_t *fb = gfx->getFramebuffer();
-  if (!fb) return;
-  const int litDeg = (int)(prog * 360.0f);
-  for (int i = 0; i < 360; i++) {
-    float ar = (-90.0f + (float)i) * (float)PI / 180.0f;
-    float cs = cosf(ar), sn = sinf(ar);
-    const bool lit = (prog > 0.002f && i <= litDeg);
-    for (int rr = 225; rr <= 227; rr++) {
-      int x = CX + (int)lroundf((float)rr * cs);
-      int y = CX + (int)lroundf((float)rr * sn);
-      if ((unsigned)x >= (unsigned)LCD_WIDTH || (unsigned)y >= (unsigned)LCD_HEIGHT) continue;
-      int h = chordHalf[y];
-      if (!h || x < CX - h || x >= CX + h) continue;
-      uint16_t &px = fb[(size_t)y * LCD_WIDTH + x];
-      if (lit) px = (rr == 226) ? col : blend565(px, col, 170);
-      else px = blend565(px, 0x39E7, 68);
-    }
-  }
-  if (prog > 0.008f) {
-    float ar = (-90.0f + prog * 360.0f) * (float)PI / 180.0f;
-    aaDisc(CX + 226.0f * cosf(ar), CX + 226.0f * sinf(ar), 2.8f, MS_WHITE);
-  }
-}
-
 // 统一居中歌名 + 歌手（抗锯齿 Alpha 混色）
 static void drawMusicMetaAlphaCentered(int titleY, int artistY, int maxW) {
   bool linked = mediaLinked();
@@ -497,8 +469,6 @@ static void drawHiFiTonearmA(float t) {
 static void drawMusicStyle0Vinyl() {
   cfReleaseResident();
   drawMusicAmbient();
-  double dur = 0, el = musicElapsedNow(&dur);
-  drawMusicOuterProgressArc(dur > 0 ? (float)(el / dur) : 0.0f, coverAccent);
 
   // 1. 黑胶唱片盘
   drawVinylPlatter(CX, M0_VINYL_CY, M0_VINYL_R, M0_COVER_R);
@@ -617,8 +587,6 @@ static void drawMusicFloatingCapsule(int cy, int w, int h) {
 static void drawMusicStyle1Floating() {
   cfReleaseResident();
   drawMusicAmbient();
-  double dur = 0, el = musicElapsedNow(&dur);
-  drawMusicOuterProgressArc(dur > 0 ? (float)(el / dur) : 0.0f, coverAccent);
 
   // 悬浮唱片柔和底部投影
   musicEnsureChords();
@@ -717,7 +685,6 @@ static void drawMusicLyricOverlay() {
   drawMusicAmbient();
   drawMusicDarkScrim(126);
   double dur = 0, el = musicElapsedNow(&dur);
-  drawMusicOuterProgressArc(dur > 0 ? (float)(el / dur) : 0.0f, coverAccent);
 
   // 顶部紧凑歌名 + 歌手
   drawMusicMetaAlphaCentered(48, 88, 274);
@@ -778,8 +745,6 @@ static void drawMusicStyle3Lyrics() {
   cfReleaseResident();
   drawMusicAmbient();
   drawMusicDarkScrim(118);
-  double dur = 0, el = musicElapsedNow(&dur);
-  drawMusicOuterProgressArc(dur > 0 ? (float)(el / dur) : 0.0f, coverAccent);
 
   // 顶部迷你黑胶 + 歌名/歌手
   drawVinylPlatter(M3_MINI_CX, M3_MINI_CY, M3_MINI_VR, M3_MINI_CR);

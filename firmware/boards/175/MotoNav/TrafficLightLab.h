@@ -29,16 +29,20 @@ struct TrafficLightFrame {
 struct TrafficLightPhase {
   int source=0,status=0,dir=0,wait=0,show=0;
   int dist=-1;uint32_t distAt=0; // #TLD 到灯距离(米),-1未知;与 phase 独立过期
-  uint32_t remainingMs=0,ttl=0,at=0,countAt=0;
+  uint32_t remainingMs=0,ttl=0,at=0,countAt=0,totalMs=0; // totalMs:本相位满环基准(首次观测剩余)
   bool active=false;
-  void clear(){active=false;source=0;dist=-1;}
+  void clear(){active=false;source=0;dist=-1;totalMs=0;}
   bool valid(uint32_t now)const{return active&&(uint32_t)(now-at)<ttl;}
   void update(int src,int st,int ms,int d,int w,int sh,int life,uint32_t now){
     uint32_t age=(uint32_t)(now-countAt);
     uint32_t oldRemaining=age<remainingMs?remainingMs-age:0;
     bool same=valid(now)&&src==source&&st==status&&d==dir;
     int32_t error=(int32_t)ms-(int32_t)oldRemaining;
-    if(!same||error>1800||error< -1800||ms==0){remainingMs=(uint32_t)ms;countAt=now;}
+    // 协议无相位总时长(wait恒0/ttl为包租约):新相位或读秒跳升(新周期)时以当前剩余为满环;
+    // 同相位向下修正只校时不重置基准,环按 剩余/totalMs 消失。
+    if(!same||error>1800){remainingMs=(uint32_t)ms;countAt=now;totalMs=(uint32_t)ms;}
+    else if(error< -1800||ms==0){remainingMs=(uint32_t)ms;countAt=now;}
+    if((uint32_t)ms>totalMs)totalMs=(uint32_t)ms;
     source=src;status=st;dir=d;wait=w;show=sh;ttl=(uint32_t)life;at=now;active=true;
   }
   int distance(uint32_t now)const{
@@ -47,6 +51,13 @@ struct TrafficLightPhase {
   unsigned seconds(uint32_t now)const{
     uint32_t age=(uint32_t)(now-countAt);
     return valid(now)&&age<remainingMs?(remainingMs-age+999)/1000:0;
+  }
+  unsigned ringPermille(uint32_t now)const{ // 剩余/满环基准,0..1000
+    if(!valid(now)||!totalMs)return 0;
+    uint32_t age=(uint32_t)(now-countAt);
+    if(age>=remainingMs)return 0;
+    uint32_t v=(uint32_t)(((uint64_t)(remainingMs-age)*1000)/totalMs);
+    return v>1000?1000:v;
   }
 };
 
