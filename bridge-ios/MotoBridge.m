@@ -1,4 +1,4 @@
-// MotoBridge.m — 自研高德桥接库（干净重写，v8：Horus 导航事件读秒提取与自省诊断 + 探针串行队列）
+// MotoBridge.m — 自研高德桥接库（干净重写，v9：精准解析 Horus lightStates[{type,stime,etime}] + 多方向 lightsData）
 //
 // 注入高德进程后：
 //   1. 注册高德内部 HorusNaviManager 事件代理，接收导航/巡航事件；
@@ -232,20 +232,27 @@ static void MotoBridgeEmit(NSString *type, NSArray<NSDictionary *> *nodes) {
     if (st.speedKmh >= 0) payload[@"speedKmh"] = @(st.speedKmh);
 
     if (effNodes.count) {
-        payload[@"lightNodes"] = effNodes;
-        NSDictionary *nearest = nil;
-        NSInteger best = NSIntegerMax;
+        // v9: 仅当节点含有效经纬度时才带 lightNodes（避免 .264 的 selectNearestAhead 把无坐标节点误判为 >800m）；
+        // 同时 lightsData 按方向去重下发最多 4 路，支持圆屏多方向并排读秒。
+        BOOL hasGeo = NO;
+        NSMutableArray *lightsArr = [NSMutableArray array];
+        NSMutableSet *usedDirs = [NSMutableSet set];
         for (NSDictionary *n in effNodes) {
-            NSInteger d = [n[@"distance"] integerValue];
-            if (d >= 0 && d < best) { best = d; nearest = n; }
+            double nlat = [n[@"lat"] doubleValue], nlng = [n[@"lng"] doubleValue];
+            if (fabs(nlat) > 0.001 && fabs(nlng) > 0.001) hasGeo = YES;
+            NSNumber *dKey = n[@"dir"] ?: @0;
+            if (![usedDirs containsObject:dKey] && lightsArr.count < 4) {
+                [usedDirs addObject:dKey];
+                NSMutableDictionary *light = [NSMutableDictionary dictionary];
+                light[@"status"] = n[@"status"] ?: @0;
+                light[@"countdown"] = n[@"countdown"] ?: @0;
+                light[@"dir"] = dKey;
+                if (n[@"distance"]) light[@"distance"] = n[@"distance"];
+                [lightsArr addObject:light];
+            }
         }
-        NSDictionary *cur = nearest ?: effNodes.firstObject;
-        NSMutableDictionary *light = [NSMutableDictionary dictionary];
-        light[@"status"] = cur[@"status"] ?: @0;
-        light[@"countdown"] = cur[@"countdown"] ?: @0;
-        light[@"dir"] = cur[@"dir"] ?: @0;
-        if (cur[@"distance"]) light[@"distance"] = cur[@"distance"];
-        payload[@"lightsData"] = @[light];
+        if (hasGeo) payload[@"lightNodes"] = effNodes;
+        if (lightsArr.count) payload[@"lightsData"] = lightsArr;
     }
     // 仅退出巡航事件清灯；keepalive 不带 clearLights，避免接收端反复清屏。
     if (!st.cruise && [type isEqualToString:@"cruise_state"]) payload[@"clearLights"] = @YES;
@@ -311,6 +318,21 @@ static double MotoBridgeDblObj(id v, double fallback) {
     return fallback;
 }
 
+static void MotoBridgeReadCoord(NSDictionary *d, double *ioLat, double *ioLng) {
+    double lat = MotoBridgeDblObj(d[@"lat"] ?: d[@"latitude"], 0);
+    double lng = MotoBridgeDblObj(d[@"lng"] ?: d[@"lon"] ?: d[@"longitude"], 0);
+    if (fabs(lat) > 0.001 && fabs(lng) > 0.001) { *ioLat = lat; *ioLng = lng; return; }
+    for (NSString *ck in @[@"coord", @"pos", @"position", @"location", @"point"]) {
+        id sub = d[ck];
+        if ([sub isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *sd = (NSDictionary *)sub;
+            double slat = MotoBridgeDblObj(sd[@"lat"] ?: sd[@"latitude"], 0);
+            double slng = MotoBridgeDblObj(sd[@"lng"] ?: sd[@"lon"] ?: sd[@"longitude"], 0);
+            if (fabs(slat) > 0.001 && fabs(slng) > 0.001) { *ioLat = slat; *ioLng = slng; return; }
+        }
+    }
+}
+
 static void MotoBridgeExtractLightsFromObj(id obj, int depth,
                                            NSMutableArray<NSDictionary *> *out,
                                            int64_t nowSec,
@@ -329,45 +351,71 @@ static void MotoBridgeExtractLightsFromObj(id obj, int depth,
     if (![obj isKindOfClass:[NSDictionary class]]) return;
     NSDictionary *d = (NSDictionary *)obj;
 
-    double lat = MotoBridgeDblObj(d[@"lat"] ?: d[@"latitude"], parentLat);
-    double lng = MotoBridgeDblObj(d[@"lng"] ?: d[@"lon"] ?: d[@"longitude"], parentLng);
+    double lat = parentLat, lng = parentLng;
+    MotoBridgeReadCoord(d, &lat, &lng);
     int64_t linkID = (int64_t)MotoBridgeIntObj(d[@"linkID"] ?: d[@"linkId"], (NSInteger)parentLink);
     NSInteger dist = MotoBridgeIntObj(d[@"distance"] ?: d[@"dist"] ?: d[@"remainDistance"] ?: d[@"distanceM"], parentDist);
-    id dirObj = d[@"dir"] ?: d[@"direction"] ?: d[@"lightDir"] ?: d[@"type"];
-    int dir = dirObj ? MotoBridgeMapDir((int32_t)MotoBridgeIntObj(dirObj, 0)) : parentDir;
+    id dirObj = d[@"dir"] ?: d[@"direction"] ?: d[@"lightDir"];
+    int32_t rawDir = dirObj ? (int32_t)MotoBridgeIntObj(dirObj, 0) : 0;
+    int dir = dirObj ? MotoBridgeMapDir(rawDir) : parentDir;
 
-    // 形式 1：含 stime/etime
-    id etimeObj = d[@"etime"] ?: d[@"endTime"];
-    id stimeObj = d[@"stime"] ?: d[@"startTime"];
-    id stObj = d[@"status"] ?: d[@"lightStatus"] ?: d[@"trafficLightStatus"] ?: d[@"state"] ?: d[@"color"];
-    if (etimeObj && stObj) {
-        int64_t etime = [etimeObj longLongValue];
-        int64_t stime = stimeObj ? [stimeObj longLongValue] : 0;
-        int64_t cd = etime - nowSec;
-        int32_t rawSt = (int32_t)[stObj integerValue];
-        int st = MotoBridgeMapAnyStatus(rawSt);
-        if (st >= 0 && cd > 0 && cd <= 999 && (stime == 0 || stime <= nowSec)) {
-            [out addObject:@{
-                @"linkID": @(linkID), @"status": @(st), @"statusRaw": @(rawSt),
-                @"countdown": @(cd), @"dir": @(dir), @"distance": @(dist),
-                @"stime": @(stime), @"etime": @(etime), @"lat": @(lat), @"lng": @(lng),
-            }];
-        }
-    } else {
-        // 形式 2：直接含 countdown / redLightCountDownSeconds / remainTime / second / sec
-        id cdObj = d[@"countdown"] ?: d[@"countDown"] ?: d[@"redLightCountDownSeconds"]
-            ?: d[@"lightCountDown"] ?: d[@"remainSecond"] ?: d[@"second"] ?: d[@"sec"];
-        if (cdObj && stObj) {
-            NSInteger cd = [cdObj integerValue];
+    // v9 实测主路径：Horus 导航事件结构 {"dir":7, "lightStates":[{"type":11,"stime":...,"etime":...}, ...]}
+    id lsObj = d[@"lightStates"];
+    if ([lsObj isKindOfClass:[NSArray class]]) {
+        NSArray *ls = (NSArray *)lsObj;
+        NSDictionary *bestItem = nil;
+        BOOL bestCur = NO;
+        int64_t bestKey = INT64_MAX;
+        for (id el in ls) {
+            if (![el isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *sd = (NSDictionary *)el;
+            id etObj = sd[@"etime"] ?: sd[@"endTime"];
+            id stObj = sd[@"type"] ?: sd[@"status"] ?: sd[@"lightStatus"] ?: sd[@"state"];
+            if (!etObj || !stObj) continue;
+            int64_t etime = [etObj longLongValue];
+            int64_t stime = sd[@"stime"] ? [sd[@"stime"] longLongValue] : 0;
             int32_t rawSt = (int32_t)[stObj integerValue];
             int st = MotoBridgeMapAnyStatus(rawSt);
-            if (st >= 0 && cd > 0 && cd <= 999) {
+            if (st < 0 || etime <= nowSec) continue;
+            if (stime > 0 && (etime <= stime || etime - stime > 999)) continue;
+            BOOL cur = (stime == 0 || stime <= nowSec);
+            if (cur) {
+                if (!bestCur || etime < bestKey) { bestItem = sd; bestCur = YES; bestKey = etime; }
+            } else if (!bestCur && stime < bestKey) {
+                bestItem = sd; bestKey = stime;
+            }
+        }
+        if (bestItem) {
+            int64_t etime = [(bestItem[@"etime"] ?: bestItem[@"endTime"]) longLongValue];
+            int64_t stime = bestItem[@"stime"] ? [bestItem[@"stime"] longLongValue] : 0;
+            int32_t rawSt = (int32_t)[(bestItem[@"type"] ?: bestItem[@"status"] ?: bestItem[@"lightStatus"] ?: bestItem[@"state"]) integerValue];
+            int64_t cd = etime - nowSec;
+            if (cd > 0 && cd <= 999) {
                 [out addObject:@{
-                    @"linkID": @(linkID), @"status": @(st), @"statusRaw": @(rawSt),
-                    @"countdown": @(cd), @"dir": @(dir), @"distance": @(dist),
+                    @"linkID": @(linkID), @"status": @(MotoBridgeMapAnyStatus(rawSt)), @"statusRaw": @(rawSt),
+                    @"countdown": @(cd), @"phaseCur": @(bestCur), @"dir": @(dir), @"dirRaw": @(rawDir),
+                    @"distance": @(dist), @"stime": @(stime), @"etime": @(etime),
                     @"lat": @(lat), @"lng": @(lng),
                 }];
             }
+        }
+        return; // 已处理该灯节点的 lightStates，不再把其子节点当独立节点递归
+    }
+
+    // 形式 2：直接含 countdown / redLightCountDownSeconds / remainSecond / second / sec
+    id stObj = d[@"status"] ?: d[@"lightStatus"] ?: d[@"trafficLightStatus"] ?: d[@"state"] ?: d[@"color"];
+    id cdObj = d[@"countdown"] ?: d[@"countDown"] ?: d[@"redLightCountDownSeconds"]
+        ?: d[@"lightCountDown"] ?: d[@"remainSecond"] ?: d[@"second"] ?: d[@"sec"];
+    if (cdObj && stObj) {
+        NSInteger cd = [cdObj integerValue];
+        int32_t rawSt = (int32_t)[stObj integerValue];
+        int st = MotoBridgeMapAnyStatus(rawSt);
+        if (st >= 0 && cd > 0 && cd <= 999) {
+            [out addObject:@{
+                @"linkID": @(linkID), @"status": @(st), @"statusRaw": @(rawSt),
+                @"countdown": @(cd), @"dir": @(dir), @"dirRaw": @(rawDir), @"distance": @(dist),
+                @"lat": @(lat), @"lng": @(lng),
+            }];
         }
     }
 
@@ -390,8 +438,16 @@ static void MotoBridgeInspectJSONText(NSString *text, NSString *etTag) {
     }
     if (found.count) {
         MotoBridgeStoreHorusNodes(found);
+        NSDictionary *f0 = found.firstObject;
+        int hasLL = (fabs([f0[@"lat"] doubleValue]) > 0.001 && fabs([f0[@"lng"] doubleValue]) > 0.001) ? 1 : 0;
+        @synchronized (MotoBridgeDiagLock()) {
+            gHorusLightDiag = [NSString stringWithFormat:@"tl-ok(n=%lu raw=%@ cd=%@s d=%@/%@ dist=%@ ll=%d)",
+                               (unsigned long)found.count, f0[@"statusRaw"], f0[@"countdown"],
+                               f0[@"dir"], f0[@"dirRaw"] ?: @0, f0[@"distance"], hasLL];
+        }
+        return;
     }
-    // 截一小段包含 light/signal/countdown 的上下文透传到诊断行，便于真机直接核对字段名
+    // 未命中时截一段上下文便于核对字段名
     NSRange r = [text rangeOfString:@"light" options:NSCaseInsensitiveSearch];
     if (r.location == NSNotFound) r = [text rangeOfString:@"countdown" options:NSCaseInsensitiveSearch];
     if (r.location == NSNotFound) r = [text rangeOfString:@"signal" options:NSCaseInsensitiveSearch];
@@ -401,8 +457,8 @@ static void MotoBridgeInspectJSONText(NSString *text, NSString *etTag) {
     NSString *snip = [[text substringWithRange:NSMakeRange(start, len)]
                       stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
     @synchronized (MotoBridgeDiagLock()) {
-        gHorusLightDiag = [NSString stringWithFormat:@"tl(%@ n=%lu):%@",
-                           etTag ?: @"?", (unsigned long)found.count, snip];
+        gHorusLightDiag = [NSString stringWithFormat:@"tl(%@ n=0):%@",
+                           etTag ?: @"?", snip];
     }
 }
 
