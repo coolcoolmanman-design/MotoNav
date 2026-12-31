@@ -1,0 +1,26 @@
+name: Build MotoBridge dylib
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build bridge dylib
+        run: |
+          xcodebuild -version || true
+          sh bridge-ios/build.sh
+          file bridge-ios/libMotoHorusBridge.dylib
+          otool -D bridge-ios/libMotoHorusBridge.dylib
+          otool -L bridge-ios/libMotoHorusBridge.dylib
+          shasum -a 256 bridge-ios/libMotoHorusBridge.dylib | tee bridge-ios/SHA256SUMS.txt
+      - name: Upload dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: motobridge-dylib
+          path: |
+            bridge-ios/libMotoHorusBridge.dylib
+            bridge-ios/SHA256SUMS.txt
