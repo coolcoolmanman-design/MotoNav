@@ -127,7 +127,9 @@ static NSString *gValidateDiag = @"not-run";
 static long gEvtHorus = 0;      // HorusNaviManager 代理事件数
 static long gEvtCruiseHook = 0; // WCPCruiseWrapper/BaseModel Hook 事件数
 static NSString *gLastEvtType = @"-";
-static NSString *gRegDiag = @"pending"; // Horus 代理注册状态（诊断）
+static NSString *gRegDiag = @"pending-init"; // Horus 代理注册状态（诊断）
+static BOOL gRegDone = NO;
+static double gInitUptime = 0; // constructor 时刻（探针 warmup 门闸）
 @implementation MotoBridgeState
 @end
 
@@ -149,11 +151,11 @@ static void MotoBridgeEmit(NSString *type, NSArray<NSDictionary *> *nodes) {
     payload[@"source"] = @"motonav-bridge";
     payload[@"type"] = type ?: @"cruise_navi_event";
     payload[@"cruise"] = @(st.cruise);
-    payload[@"probe"] = st.cruise ? (gProbeDiag ?: @"not-run") : @"skipped-not-cruise";
+    payload[@"probe"] = gProbeDiag ?: @"not-run"; // v5: 探针常读，不再被 cruise 门闸挡
     payload[@"cruiseSrc"] = st.cruiseSrc ?: @"none";
     payload[@"evt"] = [NSString stringWithFormat:@"h%ld c%ld last=%@",
                        gEvtHorus, gEvtCruiseHook, gLastEvtType ?: @"-"];
-    payload[@"reg"] = gRegDiag ?: @"pending";
+    payload[@"reg"] = gRegDiag ?: @"pending-init";
     if (st.speedKmh >= 0) payload[@"speedKmh"] = @(st.speedKmh);
 
     if (nodes.count) {
@@ -177,11 +179,20 @@ static void MotoBridgeEmit(NSString *type, NSArray<NSDictionary *> *nodes) {
     MotoBridgeSendJSON(payload);
 }
 
-// 巡航中才读探针（且只读一次）；非巡航只发状态/心跳，绝不碰探针读取链。
+// v5: 探针常读（安全读 + flag 校验兜底，flag=0 返回空不崩），不再依赖
+// cruise 标志——v4 实测 cruise 被 CARPLAY exit 清掉后探针根本没读。
+// 仅启动后 5s warmup 内不读，避免高德初始化期碰读取链。
+static NSArray<NSDictionary *> *MotoBridgeProbeGated(void) {
+    if (gInitUptime > 0 && NSProcessInfo.processInfo.systemUptime - gInitUptime < 5) {
+        gProbeDiag = @"skipped-warmup";
+        return nil;
+    }
+    return MotoBridgeProbeLightNodes();
+}
+
 static void MotoBridgeEmitAuto(NSString *type) {
     @try {
-        MotoBridgeState *st = MotoBridgeSharedState();
-        NSArray<NSDictionary *> *nodes = st.cruise ? MotoBridgeProbeLightNodes() : nil;
+        NSArray<NSDictionary *> *nodes = MotoBridgeProbeGated();
         MotoBridgeEmit(type, nodes);
     } @catch (NSException *e) {
         MotoBridgeLog([NSString stringWithFormat:@"emit exception: %@", e.reason]);
@@ -283,7 +294,9 @@ static BOOL MotoBridgeRegisterHorusDelegate(void) {
         id mgr = [mgrClass performSelector:@selector(sharedInstance)];
         if (!mgr) { gRegDiag = @"shared-nil"; return NO; }
         if (![mgr respondsToSelector:@selector(addEventDelegate:)]) {
-            gRegDiag = @"no-add-sel"; return NO;
+            gRegDiag = [NSString stringWithFormat:@"no-add-sel:%@",
+                        NSStringFromClass([mgr class])];
+            return NO;
         }
         static MotoBridgeDelegate *delegate;
         static dispatch_once_t once;
@@ -294,7 +307,10 @@ static BOOL MotoBridgeRegisterHorusDelegate(void) {
             if (proto) class_addProtocol([MotoBridgeDelegate class], proto);
         });
         [mgr performSelector:@selector(addEventDelegate:) withObject:delegate];
-        gRegDiag = @"ok";
+        gRegDone = YES;
+        gRegDiag = [NSString stringWithFormat:@"ok:%@ proto=%d",
+                    NSStringFromClass([mgr class]),
+                    objc_getProtocol("HorusNaviEventDelegate") ? 1 : 0];
         MotoBridgeLog(@"horus delegate registered");
         return YES;
     } @catch (NSException *e) {
@@ -308,28 +324,45 @@ static BOOL MotoBridgeRegisterHorusDelegate(void) {
 // HorusNaviManager；失败按 2/5/10/20/40s 退避重试，成功即停。
 // 巡航 Hook 的 swizzle 与注册同批延迟（类方法表替换本身安全，但统一时序）。
 static void MotoBridgeScheduleRegister(void) {
+    // v5 根因修复：v4 把排程挂在 DidFinishLaunching 通知上，但 constructor 的
+    // dispatch_async(main) 执行时通知可能已发出、applicationState 又是
+    // Inactive 不是 Active，观察者永远等不到 -> reg 一直 pending、零事件。
+    // 改为 constructor 直接 dispatch_after 退避重试，不依赖通知；
+    // 通知仅作额外触发，sChainActive 防重复链。
     static int attempt = 0;
+    static BOOL sChainActive = NO;
+    static BOOL sSwizzled = NO;
     static const double delays[] = {2, 5, 10, 20, 40};
+    if (gRegDone || sChainActive) return;
     if (attempt >= (int)(sizeof(delays) / sizeof(delays[0]))) {
-        if (![gRegDiag isEqualToString:@"ok"])
-            gRegDiag = [NSString stringWithFormat:@"gave-up:%@", gRegDiag];
+        gRegDiag = [NSString stringWithFormat:@"gave-up:%@", gRegDiag];
         return;
     }
+    sChainActive = YES;
     double delay = delays[attempt++];
     gRegDiag = [NSString stringWithFormat:@"pending-%ds", (int)delay];
+    // 在全局队列计时，到点再切主队列注册，避免主队列忙时计时也被拖住；
+    // 若主队列长期堵死，reg 会停在 pending-Ns 可诊断。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        @try {
-            MotoBridgeSwizzle(objc_getClass("WCPCruiseWrapper"),
-                              @selector(onNaviEvent:),
-                              (IMP)MotoBridgeCruiseEvent, &gOrigCruiseEvent);
-            MotoBridgeSwizzle(objc_getClass("WCPCruiseBaseModel"),
-                              @selector(onNaviEventWithJsonString:),
-                              (IMP)MotoBridgeCruiseJSON, &gOrigCruiseJSON);
-        } @catch (NSException *e) {
-            MotoBridgeLog([NSString stringWithFormat:@"swizzle exception: %@", e.reason]);
-        }
-        if (!MotoBridgeRegisterHorusDelegate()) MotoBridgeScheduleRegister();
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                if (!sSwizzled) {
+                    sSwizzled = YES; // 只 swizzle 一次，重复会把 orig 设成自己递归
+                    MotoBridgeSwizzle(objc_getClass("WCPCruiseWrapper"),
+                                      @selector(onNaviEvent:),
+                                      (IMP)MotoBridgeCruiseEvent, &gOrigCruiseEvent);
+                    MotoBridgeSwizzle(objc_getClass("WCPCruiseBaseModel"),
+                                      @selector(onNaviEventWithJsonString:),
+                                      (IMP)MotoBridgeCruiseJSON, &gOrigCruiseJSON);
+                }
+            } @catch (NSException *e) {
+                MotoBridgeLog([NSString stringWithFormat:@"swizzle exception: %@", e.reason]);
+            }
+            BOOL ok = MotoBridgeRegisterHorusDelegate();
+            sChainActive = NO;
+            if (!ok) MotoBridgeScheduleRegister();
+        });
     });
 }
 
@@ -632,6 +665,8 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
 
 __attribute__((constructor))
 static void MotoBridgeInit(void) {
+    gInitUptime = NSProcessInfo.processInfo.systemUptime;
+    MotoBridgeScheduleRegister(); // v5: constructor 直接排程，不等通知
     dispatch_async(dispatch_get_main_queue(), ^{
       @try {
         MotoBridgeLog(@"bridge init");
@@ -639,16 +674,14 @@ static void MotoBridgeInit(void) {
         // 注册延迟到启动完成之后（见 MotoBridgeRegisterHorusDelegate 注释：
         // constructor 期过早注册曾空指针闪退）。constructor 时 App 尚未
         // DidFinishLaunching，先挂通知；若已启动完成则直接排程。
-        if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
+        // 通知仅作额外触发（防重复链在 ScheduleRegister 内）；主排程已在
+        // constructor 直接启动，不再依赖通知是否已错过。
+        [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationDidFinishLaunchingNotification
+                        object:nil queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *n) {
             MotoBridgeScheduleRegister();
-        } else {
-            [[NSNotificationCenter defaultCenter]
-                addObserverForName:UIApplicationDidFinishLaunchingNotification
-                            object:nil queue:[NSOperationQueue mainQueue]
-                        usingBlock:^(NSNotification *n) {
-                MotoBridgeScheduleRegister();
-            }];
-        }
+        }];
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         [nc addObserverForName:@"CARPLAY_NOTIFICATION_ENTER_CRUISE"
@@ -677,12 +710,7 @@ static void MotoBridgeInit(void) {
         dispatch_source_set_event_handler(timer, ^{
             // 非巡航只发 keepalive，绝不读探针（旧版此处无条件读探针，
             // 巡航未启动时读取链野指针导致启动约 1 秒闪退）。
-            MotoBridgeState *st = MotoBridgeSharedState();
-            if (!st.cruise) {
-                MotoBridgeEmit(@"keepalive", nil);
-                return;
-            }
-            NSArray<NSDictionary *> *nodes = MotoBridgeProbeLightNodes();
+            NSArray<NSDictionary *> *nodes = MotoBridgeProbeGated();
             MotoBridgeEmit(nodes.count ? @"cruise_navi_event" : @"keepalive", nodes);
         });
         dispatch_resume(timer);
