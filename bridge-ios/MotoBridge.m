@@ -413,7 +413,11 @@ static const MotoBridgeAnchor kMotoBridgeAnchors[] = {
 };
 static const char *kMotoBridgeAMapUUID = "eacc4237-382f-3f0e-a904-017b4de2055a";
 // 全局对象指针 / 灯表 getter / 向量析构（首选 VA）
-static const uint64_t kGlobalObjVA = 0x100a249528ULL;
+// v6 修正：全局对象在 __DATA,__bss 0x10a249528（旧值 0x100a249528 多一个 0，
+// 落在 __TEXT 与 __DATA_CONST 之间的未映射空洞，safe-read 必失败）。
+// 锚点1 0x10132e284 即该全局的单例 getter：adrp 0x10a249000 + ldr [x20,#0x528]，
+// 空时分配 0x380 对象存回。+0x2c0 由锚点2 0x10132f7f8 ldr [x0,#0x2c0] 佐证。
+static const uint64_t kGlobalObjVA = 0x10a249528ULL;
 static const uint64_t kLightGetterVA = 0x100f6f00cULL;
 static const uint64_t kVectorDtorVA = 0x100637aa4ULL;
 
@@ -527,28 +531,34 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
         // 读取链逐级安全读：全局对象 → +0x2c0 子对象 → +0xc0 参数对象（+0x58 标志须非零）
         // 巡航未启动时这些指针可能未初始化，任何一级失败即返回，绝不解引用野指针。
         uint64_t obj = 0, sub = 0, arg = 0;
-        if (!MotoBridgeSafeReadPtr((uint64_t)(slide + kGlobalObjVA), &obj) ||
-            !MotoBridgePtrOK((void *)(uintptr_t)obj)) {
-            gProbeDiag = @"fail-global-obj";
-            MotoBridgeProbeFailOnce(1, @"global obj");
+        BOOL objRead = MotoBridgeSafeReadPtr((uint64_t)(slide + kGlobalObjVA), &obj);
+        if (!objRead || !MotoBridgePtrOK((void *)(uintptr_t)obj)) {
+            // 原始值诊断：区分读失败(r0)/空指针(0x0，单例未创建)/野值
+            gProbeDiag = [NSString stringWithFormat:
+                @"fail-global-obj:0x%llx:r%d:sl0x%llx",
+                obj, objRead ? 1 : 0, (uint64_t)slide];
+            MotoBridgeProbeFailOnce(1, gProbeDiag);
             return nil;
         }
-        if (!MotoBridgeSafeReadPtr(obj + 0x2c0, &sub) ||
-            !MotoBridgePtrOK((void *)(uintptr_t)sub)) {
-            gProbeDiag = @"fail-sub+0x2c0";
-            MotoBridgeProbeFailOnce(2, @"sub +0x2c0");
+        BOOL subRead = MotoBridgeSafeReadPtr(obj + 0x2c0, &sub);
+        if (!subRead || !MotoBridgePtrOK((void *)(uintptr_t)sub)) {
+            gProbeDiag = [NSString stringWithFormat:
+                @"fail-sub+0x2c0:0x%llx:r%d:obj0x%llx", sub, subRead ? 1 : 0, obj];
+            MotoBridgeProbeFailOnce(2, gProbeDiag);
             return nil;
         }
-        if (!MotoBridgeSafeReadPtr(sub + 0xc0, &arg) ||
-            !MotoBridgePtrOK((void *)(uintptr_t)arg)) {
-            gProbeDiag = @"fail-arg+0xc0";
-            MotoBridgeProbeFailOnce(3, @"arg +0xc0");
+        BOOL argRead = MotoBridgeSafeReadPtr(sub + 0xc0, &arg);
+        if (!argRead || !MotoBridgePtrOK((void *)(uintptr_t)arg)) {
+            gProbeDiag = [NSString stringWithFormat:
+                @"fail-arg+0xc0:0x%llx:r%d:sub0x%llx", arg, argRead ? 1 : 0, sub];
+            MotoBridgeProbeFailOnce(3, gProbeDiag);
             return nil;
         }
         uint8_t flag = 0;
         BOOL flagRead = MotoBridgeSafeRead(arg + 0x58, &flag, 1);
         if (!flagRead || flag == 0) {
-            gProbeDiag = flagRead ? @"fail-flag0" : @"fail-flag-read";
+            gProbeDiag = [NSString stringWithFormat:
+                @"fail-flag%@:arg0x%llx", flagRead ? @"0" : @"-read", arg];
             MotoBridgeProbeFailOnce(4, @"arg flag +0x58");
             return nil;
         }
@@ -560,10 +570,12 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
             return nil;
         }
 
-        // getter 以 sret 返回向量 {begin,end,cap}，元素 80 字节
-        struct { uint64_t begin; uint64_t end; uint64_t cap; } vec = {0};
-        typedef void (*GetterFn)(void *sret, void *arg);
-        ((GetterFn)(uintptr_t)getterAddr)(&vec, (void *)(uintptr_t)arg);
+        // getter 是 C++ 方法：this=arg 在 x0，24B 向量 sret 在 x8。
+        // v6 修正：旧写法把 &vec 放 x0、arg 放 x1，约定反了。
+        // 用结构体返回值声明让编译器按 AAPCS 把 sret 放入 x8。
+        typedef struct { uint64_t begin; uint64_t end; uint64_t cap; } MotoBridgeVec;
+        typedef MotoBridgeVec (*GetterFn)(void *arg);
+        MotoBridgeVec vec = ((GetterFn)(uintptr_t)getterAddr)((void *)(uintptr_t)arg);
 
         NSMutableArray *nodes = [NSMutableArray array];
         int64_t nowSec = (int64_t)[[NSDate date] timeIntervalSince1970];
@@ -571,8 +583,9 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
         uint8_t *els = MotoBridgeSafeCopyVector(vec.begin, vec.end, vec.cap, 80, 64, &count);
         if (!els) {
             // 区分空向量（begin=0 或 end<=begin，巡航灯表未填充）与拷贝校验失败
-            gProbeDiag = (!vec.begin || vec.end <= vec.begin)
-                ? @"vec-empty" : @"vec-copy-fail";
+            gProbeDiag = [NSString stringWithFormat:@"%@:b0x%llx:e0x%llx:c0x%llx",
+                (!vec.begin || vec.end <= vec.begin) ? @"vec-empty" : @"vec-copy-fail",
+                vec.begin, vec.end, vec.cap];
             MotoBridgeProbeFailOnce(6, @"outer vector copy");
         }
         long innerTotal = 0, stateTotal = 0, filtered = 0;
