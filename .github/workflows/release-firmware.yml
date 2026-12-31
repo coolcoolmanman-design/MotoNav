@@ -141,6 +141,8 @@ jobs:
             sleep "$sleep_s"
           done
           arduino-cli core list | grep -F 'esp32:esp32' || true
+      - name: Install JPEGDEC library (true musicA.252 source dependency)
+        run: arduino-cli lib install "JPEGDEC"
       - name: Build universal 1.75 firmware from source
         run: python3 firmware/build.py
       - name: Publish firmware release
