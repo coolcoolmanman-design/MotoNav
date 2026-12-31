@@ -913,7 +913,7 @@ final class MapFeeder: ObservableObject {
                             frame: f, cx: cx, cy: cy, half: 1100.0,
                             includePolys: style != 20,
                             includeMinorRoads: true,
-                            maxBytes: 36_000, maxFeat: 900  // 0.16.2.266 帧率减负：要素/字节上限下调，固件每帧少画约 1/4 段,
+                            maxBytes: 36_000, maxFeat: 900,  // 0.16.2.266 帧率减负：要素/字节上限下调，固件每帧少画约 1/4 段
                             gcjShift: false,
                             shouldCancel: { token.isCancelled })
                         if let vecData = mvt.data {
@@ -977,7 +977,7 @@ final class MapFeeder: ObservableObject {
                         frame: f, cx: cx, cy: cy, half: 1100.0,
                         includePolys: style != 20,
                         includeMinorRoads: true,
-                        maxBytes: 36_000, maxFeat: 900  // 0.16.2.266 帧率减负：要素/字节上限下调，固件每帧少画约 1/4 段,
+                        maxBytes: 36_000, maxFeat: 900,  // 0.16.2.266 帧率减负：要素/字节上限下调，固件每帧少画约 1/4 段
                         gcjShift: true,
                         shouldCancel: { token.isCancelled })
                     if let vecData = mvt.data {
@@ -1337,7 +1337,7 @@ final class MapFeeder: ObservableObject {
                     frameId: f.id, idx: idx, w: w, h: h,
                     originX: x0, originY: y0, mpp: 2.0,
                     includePolys: includePolys, includeMinorRoads: includeMinor,
-                    maxBytes: includePolys ? 36_000 : 28_000, maxFeat: 1_000  // 0.16.2.266 同上)
+                    maxBytes: includePolys ? 36_000 : 28_000, maxFeat: 1_000)  // 0.16.2.266 同上
             }
             DispatchQueue.main.async {
                 self.netBusy = false
