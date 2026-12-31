@@ -1,6 +1,9 @@
 name: Build MotoBridge dylib
 on:
   workflow_dispatch:
+  push:
+    branches: [feat/amap-bridge-0.16.2.262]
+    paths: ['bridge-ios/**', '.github/workflows/build-bridge.yml']
 permissions:
   contents: read
 jobs:
