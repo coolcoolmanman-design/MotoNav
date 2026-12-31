@@ -53,9 +53,9 @@ struct TrafficLightPhase {
 // One atomic upstream snapshot. Missing directions are removed immediately.
 // No accumulation across packets, phase prediction or reconnect persistence.
 struct TrafficLightLab {
-  TrafficLightPhase phases[4]; // left, straight, right, unidentified
+  TrafficLightPhase phases[4]; // left, straight, right, uturn/unidentified
   int source=0;
-  static int index(int d){return d==1?0:d==4?1:d==2?2:d==0?3:-1;}
+  static int index(int d){return d==1?0:d==4?1:d==2?2:(d==3||d==0)?3:-1;} // 3=uturn,0=unknown share slot3
   void clear(){for(auto &p:phases)p.clear();source=0;}
   bool valid(uint32_t now)const{for(const auto &p:phases)if(p.valid(now))return true;return false;}
   unsigned count(uint32_t now)const{unsigned n=0;for(const auto &p:phases)if(p.valid(now))++n;return n;}
@@ -98,7 +98,7 @@ struct TrafficLightLab {
     source=src;return true;
   }
   // #TLD,<dir>,<distM> 到灯距离追加命令(0.16.2.262 桥接)。dir 用固件方向码
-  // 1左/4直/2右/0未知;distM 0..9999。旧固件忽略未知命令,不影响 #TL/#TLS。
+  // 1左/4直/2右/3掉头/0未知;distM 0..9999。旧固件忽略未知命令,不影响 #TL/#TLS。
   bool receiveDistance(const char* text,uint32_t now){
     if(!text||strncmp(text,"#TLD,",5)!=0)return false;
     const char* p=text+5;int d=0,dist=0;

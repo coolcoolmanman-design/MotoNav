@@ -69,7 +69,7 @@ static uint16_t tlPhaseColor(int status) {
   return 0x6BF1;                    // Muted slate-grey
 }
 
-static void tlDrawDirArrow(int slot, int cx, int cy, uint16_t col) {
+static void tlDrawDirArrow(int slot, int cx, int cy, uint16_t col, int dir = 0) {
   if (slot == 1) { // Straight
     gfx->fillRect(cx - 2, cy - 3, 4, 12, col);
     gfx->fillTriangle(cx, cy - 10, cx - 7, cy - 1, cx + 7, cy - 1, col);
@@ -81,6 +81,11 @@ static void tlDrawDirArrow(int slot, int cx, int cy, uint16_t col) {
     gfx->fillRect(cx - 6, cy - 2, 4, 11, col);
     gfx->fillRect(cx - 6, cy - 5, 10, 4, col);
     gfx->fillTriangle(cx + 10, cy - 3, cx + 2, cy - 9, cx + 2, cy + 3, col);
+  } else if (slot == 3 && dir == 3) { // U-turn: up, arc left, arrow down
+    gfx->fillRect(cx + 3, cy - 6, 4, 15, col);
+    gfx->fillRect(cx - 7, cy - 9, 14, 4, col);
+    gfx->fillRect(cx - 7, cy - 9, 4, 8, col);
+    gfx->fillTriangle(cx - 5, cy + 7, cx - 11, cy - 1, cx + 1, cy - 1, col);
   } else {
     gfx->fillCircle(cx, cy, 5, col);
   }
@@ -96,7 +101,8 @@ static bool tlSlotActive(int i, uint32_t now) {
 }
 static int tlPrimarySlot(uint32_t now) {
   // 主徽优先当前转向对应的灯控方向（左转看左灯、右转看右灯、其余直行灯），无则取第一个有效方向
-  int want = (navDir == "L" || navDir == "SL" || navDir == "UL") ? 0
+  int want = (navDir == "UL") ? 3
+           : (navDir == "L" || navDir == "SL") ? 0
            : (navDir == "R" || navDir == "SR" || navDir == "UR") ? 2 : 1;
   if (tlSlotActive(want, now)) return want;
   for (int i = 0; i < 4; ++i) if (tlSlotActive(i, now)) return i;
@@ -129,7 +135,7 @@ bool tlOverlayDirty() {
   return any && tlSignature(now) != tlDrawnSignature;
 }
 // 大徽内白箭头（灯控方向，非转向指令）：小箭头 ×3.2 的粗笔画版
-static void tlDrawDirArrowBig(int slot, int cx, int cy, uint16_t col) {
+static void tlDrawDirArrowBig(int slot, int cx, int cy, uint16_t col, int dir = 0) {
   if (slot == 1) {        // 直行 ↑
     gfx->fillRect(cx - 6, cy - 8, 12, 30, col);
     gfx->fillTriangle(cx, cy - 26, cx - 19, cy - 4, cx + 19, cy - 4, col);
@@ -141,6 +147,11 @@ static void tlDrawDirArrowBig(int slot, int cx, int cy, uint16_t col) {
     gfx->fillRect(cx - 18, cy - 6, 12, 28, col);
     gfx->fillRect(cx - 18, cy - 14, 30, 12, col);
     gfx->fillTriangle(cx + 27, cy - 8, cx + 6, cy - 23, cx + 6, cy + 7, col);
+  } else if (slot == 3 && dir == 3) { // 掉头大箭头
+    gfx->fillRect(cx + 8, cy - 16, 12, 38, col);
+    gfx->fillRect(cx - 20, cy - 24, 40, 12, col);
+    gfx->fillRect(cx - 20, cy - 24, 12, 22, col);
+    gfx->fillTriangle(cx - 14, cy + 20, cx - 29, cy - 2, cx + 1, cy - 2, col);
   } else {
     gfx->fillCircle(cx, cy, 13, col);
   }
@@ -156,7 +167,7 @@ static void tlDrawTakeover(uint32_t now, bool preview) {
   const unsigned sec = preview ? 24 : trafficLightLab.phases[slot].seconds(now);
   aaDisc(bcx, bcy, br + 2, 0xFFFF);                    // 白描边：昼间浅底上徽形不糊
   aaDisc(bcx, bcy, br, tlPhaseColor(st));              // 语义色锁定，不随节日换色
-  tlDrawDirArrowBig(slot, bcx, bcy, 0xFFFF);
+  tlDrawDirArrowBig(slot, bcx, bcy, 0xFFFF, preview ? 0 : trafficLightLab.phases[slot].dir);
   const String num = String(sec);
   const int nx = bcx + br + 14, ny = bcy - 44;         // GA_X cap 89，数字与徽同高
   drawGlyphText(GA_X, num, nx + 2, ny + 3, 0x2104, GA_LEFT);   // 深影保昼间可读
@@ -260,7 +271,7 @@ void drawTrafficLightLab(uint32_t now) {
       gfx->drawFastVLine(sx, y + 7, cardH - 14, glassEdge);
     }
 
-    tlDrawDirArrow(s, sx + 19, cy, col);
+    tlDrawDirArrow(s, sx + 19, cy, col, preview ? 0 : p.dir);
     String numStr = sec > 0 ? String(sec) : String("--");
     const int sz = sec >= 100 ? 2 : 3;
     printCentered(numStr, sx + 51, cy - 4 * sz, sz, col);
