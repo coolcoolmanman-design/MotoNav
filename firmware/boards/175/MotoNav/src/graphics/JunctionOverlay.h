@@ -37,8 +37,10 @@ void drawTrafficLightLab(uint32_t now) {
     else printCentered(known&&seconds?String(seconds):String("--"),x+64,ry+3,3,color);
     const char* label=i==0?"LEFT":i==1?"STRAIGHT":i==2?"RIGHT":"OTHER";
     printCentered(String(label),x+64,ry+29,1,C_WHITE);
-    if(present&&p.wait>0)printCentered(String("W")+p.wait,x+15,ry+30,1,C_GREY);
-    signature=signature*31+(present?((p.status+2)*1000+seconds):0);
+    const int distM=present?p.distance(now):-1;
+    if(distM>=0)printCentered(String(distM)+"m",x+15,ry+30,1,C_GREY);
+    else if(present&&p.wait>0)printCentered(String("W")+p.wait,x+15,ry+30,1,C_GREY);
+    signature=signature*31+(present?((p.status+2)*1000+seconds):0)+(distM>=0?distM+1:0);
   }
   static uint32_t previous=0;
   if(signature!=previous) {

@@ -5,6 +5,8 @@
 //  - 局域网 UDP 广播监听（端口 19876，iPhone 开个人热点给安卓副机/车机时零配置直连）
 //  - 可选 HTTP JSON 轮询（1Hz，支持自建局域网/公网中继 URL）
 //  - 兼容高德车机版 KEY_TYPE=60073 JSON（clearLights / lightsData:[{status,countdown,dir}] / 单灯）
+//  - 0.16.2.262：自研高德桥接 MotoBridge-1 扩展（cruise 巡航状态 / lightNodes 全路线灯表 /
+//    distance 到灯距离 / keepalive 心跳，规格见 docs/AMAP-BRIDGE-FIELDS.md）
 //  - 收到有效读秒后写入 ExternalLightStore.applyExternalLights，同时驱动 iPhone HUD 与圆屏 #TL/#TLS
 
 import Foundation
@@ -32,6 +34,22 @@ final class ExternalLightStore: ObservableObject {
 
     @Published private(set) var light = Light()
     @Published private(set) var junctionLights: [JunctionLight] = []
+    /// 0.16.2.262 桥接状态：巡航中/灯表数量/最近包时间（诊断显示用）
+    @Published private(set) var bridgeCruise: Bool? = nil
+    @Published private(set) var bridgeNodeCount = 0
+    @Published private(set) var bridgeLastAt = Date.distantPast
+    var bridgeSummary: String {
+        guard bridgeLastAt != .distantPast, Date().timeIntervalSince(bridgeLastAt) < 10 else { return "" }
+        let cruiseTag = bridgeCruise == true ? "巡航中" : (bridgeCruise == false ? "待机" : "在线")
+        let nodeTag = bridgeNodeCount > 0 ? " 灯表\(bridgeNodeCount)" : ""
+        let distTag = light.distance >= 0 ? " 距\(light.distance)m" : ""
+        return " | 桥接:\(cruiseTag)\(nodeTag)\(distTag)"
+    }
+    func noteBridge(cruise: Bool?, nodeCount: Int) {
+        if let cruise { bridgeCruise = cruise }
+        bridgeNodeCount = nodeCount
+        bridgeLastAt = Date()
+    }
     var onLightChange: (() -> Void)?
 
     var displayLights: [JunctionLight] {
@@ -48,7 +66,7 @@ final class ExternalLightStore: ObservableObject {
         return (light.state, light.countdown, light.distance)
     }
 
-    func applyExternalLights(_ items: [(state: Int, sec: Int, dir: Int)], clear: Bool) {
+    func applyExternalLights(_ items: [(state: Int, sec: Int, dir: Int, dist: Int)], clear: Bool) {
         let now = Date()
         if clear || items.isEmpty {
             light = Light()
@@ -59,17 +77,17 @@ final class ExternalLightStore: ObservableObject {
         }
         let zeroCoord = CLLocationCoordinate2D(latitude: 0, longitude: 0)
         junctionLights = items.prefix(2).enumerated().map { idx, item in
-            JunctionLight(id: "ext-\(idx)-\(item.dir)", state: item.state, countdown: item.sec, distance: 0, coord: zeroCoord, at: now)
+            JunctionLight(id: "ext-\(idx)-\(item.dir)", state: item.state, countdown: item.sec, distance: max(item.dist, 0), coord: zeroCoord, at: now)
         }
         if let first = items.first {
-            light = Light(state: first.state, countdown: first.sec, distance: 0, at: now)
+            light = Light(state: first.state, countdown: first.sec, distance: first.dist, at: now)
         }
         pushMultiToRoundScreen(items)
         onLightChange?()
     }
 
-    private func pushMultiToRoundScreen(_ items: [(state: Int, sec: Int, dir: Int)]) {
-        var rows: [(fwDir: Int, fwStatus: Int, ms: Int)] = []
+    private func pushMultiToRoundScreen(_ items: [(state: Int, sec: Int, dir: Int, dist: Int)]) {
+        var rows: [(fwDir: Int, fwStatus: Int, ms: Int, dist: Int)] = []
         var usedDirs = Set<Int>()
         for item in items {
             guard item.state >= 0, item.state <= 2, item.sec > 0 else { continue }
@@ -85,7 +103,7 @@ final class ExternalLightStore: ObservableObject {
             }
             if usedDirs.contains(fwDir) { continue }
             usedDirs.insert(fwDir)
-            rows.append((fwDir, fwStatus, min(item.sec, 999) * 1000))
+            rows.append((fwDir, fwStatus, min(item.sec, 999) * 1000, item.dist))
             if rows.count >= 4 { break }
         }
         if rows.isEmpty {
@@ -94,10 +112,15 @@ final class ExternalLightStore: ObservableObject {
         }
         if rows.count == 1, let r = rows.first {
             BleLink.shared.send("#TL,1,\(r.fwStatus),\(r.ms),\(r.fwDir),0,1,3000")
-            return
+        } else {
+            let body = rows.map { "\($0.fwDir),\($0.fwStatus),\($0.ms),0,1,3000" }.joined(separator: ",")
+            BleLink.shared.send("#TLS,1,\(rows.count),\(body)")
         }
-        let body = rows.map { "\($0.fwDir),\($0.fwStatus),\($0.ms),0,1,3000" }.joined(separator: ",")
-        BleLink.shared.send("#TLS,1,\(rows.count),\(body)")
+        // 0.16.2.262：到灯距离走追加命令 #TLD（#TL 第 4 字段是 wait 等待周期数而非距离；
+        // 旧固件忽略未知命令不回归，新固件在灯行左下显示距离）
+        for r in rows where r.dist >= 0 {
+            BleLink.shared.send("#TLD,\(r.fwDir),\(min(r.dist, 9999))")
+        }
     }
 }
 
@@ -336,6 +359,11 @@ final class ExternalLightReceiver: ObservableObject {
         if let dict = obj as? [String: Any] {
             let clearFlag = Self.boolVal(dict["clearLights"]) || Self.boolVal(dict["EXTRA_CLEAR_LIGHTS"])
             if clearFlag {
+                if (dict["source"] as? String) == "motonav-bridge" {
+                    DispatchQueue.main.async {
+                        ExternalLightStore.shared.noteBridge(cruise: false, nodeCount: 0)
+                    }
+                }
                 lastValidLightAt = .distantPast
                 lastDetail = "已过路口(clear)"
                 publishDiagLocked()
@@ -345,7 +373,41 @@ final class ExternalLightReceiver: ObservableObject {
                 return
             }
 
-            var items: [(state: Int, sec: Int, dir: Int)] = []
+            // 0.16.2.262 桥接扩展：cruise 状态 / lightNodes 灯表 / keepalive 心跳
+            let isBridge = (dict["source"] as? String) == "motonav-bridge"
+                || ((dict["schema"] as? String)?.hasPrefix("MotoBridge") ?? false)
+            var bridgeCruise: Bool? = nil
+            if let c = dict["cruise"] { bridgeCruise = Self.boolVal(c) }
+            var nodeItems: [(state: Int, sec: Int, dir: Int, dist: Int)] = []
+            if let nodes = Self.extractArray(dict["lightNodes"]) {
+                for el in nodes {
+                    if let m = el as? [String: Any], let parsed = Self.parseSingle(m) {
+                        nodeItems.append(parsed)
+                    }
+                }
+            }
+            if isBridge {
+                let nodeCount = nodeItems.count
+                DispatchQueue.main.async {
+                    ExternalLightStore.shared.noteBridge(cruise: bridgeCruise, nodeCount: nodeCount)
+                }
+                if bridgeCruise == false {
+                    lastValidLightAt = .distantPast
+                    lastDetail = "桥接:退出巡航"
+                    publishDiagLocked()
+                    DispatchQueue.main.async {
+                        ExternalLightStore.shared.applyExternalLights([], clear: true)
+                    }
+                    return
+                }
+                if (dict["type"] as? String) == "keepalive" {
+                    lastDetail = bridgeCruise == true ? "桥接:巡航中" : "桥接:在线"
+                    publishDiagLocked()
+                    return
+                }
+            }
+
+            var items: [(state: Int, sec: Int, dir: Int, dist: Int)] = []
             if let arr = Self.extractArray(dict["lightsData"]) ?? Self.extractArray(dict["lights"]) {
                 for el in arr {
                     if let m = el as? [String: Any], let parsed = Self.parseSingle(m) {
@@ -356,6 +418,12 @@ final class ExternalLightReceiver: ObservableObject {
                 items.append(single)
             }
 
+            if items.isEmpty, !nodeItems.isEmpty {
+                // 桥接只发灯表时取距离最近的灯（距离未知排最后）
+                items = [nodeItems.min(by: {
+                    ($0.dist < 0 ? Int.max : $0.dist) < ($1.dist < 0 ? Int.max : $1.dist)
+                })!]
+            }
             if items.isEmpty {
                 // lightsCount == 0 且无有效项 → 清空
                 if let cnt = Self.intVal(dict["lightsCount"]), cnt == 0 {
@@ -408,7 +476,7 @@ final class ExternalLightReceiver: ObservableObject {
         return nil
     }
 
-    private static func parseSingle(_ dict: [String: Any]) -> (state: Int, sec: Int, dir: Int)? {
+    private static func parseSingle(_ dict: [String: Any]) -> (state: Int, sec: Int, dir: Int, dist: Int)? {
         let rawSec = intVal(dict["countdown"]) ?? intVal(dict["sec"]) ?? intVal(dict["redLightCountDownSeconds"])
         guard let sec = rawSec, sec > 0, sec <= 999 else { return nil }
         let rawSt = intVal(dict["status"]) ?? intVal(dict["state"]) ?? intVal(dict["trafficLightStatus"]) ?? 0
@@ -422,7 +490,9 @@ final class ExternalLightReceiver: ObservableObject {
         default: return nil
         }
         let dir = parseDir(dict["dir"] ?? dict["direction"])
-        return (state, sec, dir)
+        let dist = intVal(dict["distance"]) ?? intVal(dict["dist"])
+            ?? intVal(dict["distanceM"]) ?? intVal(dict["remainDistance"]) ?? -1
+        return (state, sec, dir, dist)
     }
 
     /// 归一化方向：1=左 2=直 3=右 0=未知（与高德车机版 60073 对齐）
@@ -484,6 +554,7 @@ final class ExternalLightReceiver: ObservableObject {
             let httpTag = currentUrl.isEmpty ? "" : " + HTTP轮询"
             let srcTag = lastSource.isEmpty ? "" : "(\(lastSource))"
             text = "\(udpState)\(httpTag) | 收\(rxCount)包\(srcTag) | \(lastDetail)"
+                + ExternalLightStore.shared.bridgeSummary
         }
         DispatchQueue.main.async { [weak self] in
             self?.diagSummary = text

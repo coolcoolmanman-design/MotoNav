@@ -28,9 +28,10 @@ struct TrafficLightFrame {
 
 struct TrafficLightPhase {
   int source=0,status=0,dir=0,wait=0,show=0;
+  int dist=-1;uint32_t distAt=0; // #TLD 到灯距离(米),-1未知;与 phase 独立过期
   uint32_t remainingMs=0,ttl=0,at=0,countAt=0;
   bool active=false;
-  void clear(){active=false;source=0;}
+  void clear(){active=false;source=0;dist=-1;}
   bool valid(uint32_t now)const{return active&&(uint32_t)(now-at)<ttl;}
   void update(int src,int st,int ms,int d,int w,int sh,int life,uint32_t now){
     uint32_t age=(uint32_t)(now-countAt);
@@ -39,6 +40,9 @@ struct TrafficLightPhase {
     int32_t error=(int32_t)ms-(int32_t)oldRemaining;
     if(!same||error>1800||error< -1800||ms==0){remainingMs=(uint32_t)ms;countAt=now;}
     source=src;status=st;dir=d;wait=w;show=sh;ttl=(uint32_t)life;at=now;active=true;
+  }
+  int distance(uint32_t now)const{
+    return valid(now)&&dist>=0&&(uint32_t)(now-distAt)<3000?dist:-1;
   }
   unsigned seconds(uint32_t now)const{
     uint32_t age=(uint32_t)(now-countAt);
@@ -92,5 +96,16 @@ struct TrafficLightLab {
     for(int i=0;i<n;++i){int *v=rows[i];int slot=index(v[0]);mask|=1U<<slot;phases[slot].update(src,v[1],v[2],v[0],v[3],v[4],v[5],now);}
     for(int i=0;i<4;++i)if(!(mask&(1U<<i)))phases[i].clear();
     source=src;return true;
+  }
+  // #TLD,<dir>,<distM> 到灯距离追加命令(0.16.2.262 桥接)。dir 用固件方向码
+  // 1左/4直/2右/0未知;distM 0..9999。旧固件忽略未知命令,不影响 #TL/#TLS。
+  bool receiveDistance(const char* text,uint32_t now){
+    if(!text||strncmp(text,"#TLD,",5)!=0)return false;
+    const char* p=text+5;int d=0,dist=0;
+    if(!integer(p,d,false)||!integer(p,dist,true))return false;
+    int slot=index(d);
+    if(slot<0||dist<0||dist>9999)return false;
+    phases[slot].dist=dist;phases[slot].distAt=now;
+    return true;
   }
 };
