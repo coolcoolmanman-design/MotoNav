@@ -21,7 +21,12 @@
 #import <unistd.h>
 #import <string.h>
 #import <mach/mach.h>
-#import <mach/mach_vm.h>
+// iOS SDK 的 mach/mach_vm.h 直接 #error，手动声明（符号在 libSystem 中存在）。
+typedef uint64_t mach_vm_address_t;
+typedef uint64_t mach_vm_size_t;
+extern kern_return_t mach_vm_read_overwrite(vm_map_t target_task,
+    mach_vm_address_t address, mach_vm_size_t size,
+    mach_vm_address_t data, mach_vm_size_t *outsize);
 #import <mach/vm_map.h>
 #import "MotoBridgeProbe.h"
 
@@ -71,8 +76,8 @@ static BOOL MotoBridgeSafeReadPtr(uint64_t addr, uint64_t *outPtr) {
 
 static BOOL MotoBridgeAddrExecutable(uint64_t addr) {
     if (!addr) return NO;
-    mach_vm_address_t regionAddr = (mach_vm_address_t)addr;
-    mach_vm_size_t regionSize = 0;
+    vm_address_t regionAddr = (vm_address_t)addr;
+    vm_size_t regionSize = 0;
     vm_region_basic_info_data_64_t info;
     mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
     mach_port_t objectName = MACH_PORT_NULL;
