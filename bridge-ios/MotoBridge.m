@@ -117,7 +117,16 @@ static void MotoBridgeSendJSON(NSDictionary *payload) {
 @interface MotoBridgeState : NSObject
 @property (nonatomic) BOOL cruise;
 @property (nonatomic) double speedKmh;
+@property (nonatomic, copy) NSString *cruiseSrc; // cruise 置位来源（诊断）
 @end
+
+// 探针诊断（v4）：最近一次校验/读取结果，随心跳 payload 透传到 MotoNav 诊断行，
+// 定位「心跳通但无灯表」卡在哪一步。probe=skipped-not-cruise 表示探针根本没读。
+static NSString *gProbeDiag = @"not-run";
+static NSString *gValidateDiag = @"not-run";
+static long gEvtHorus = 0;      // HorusNaviManager 代理事件数
+static long gEvtCruiseHook = 0; // WCPCruiseWrapper/BaseModel Hook 事件数
+static NSString *gLastEvtType = @"-";
 @implementation MotoBridgeState
 @end
 
@@ -139,6 +148,10 @@ static void MotoBridgeEmit(NSString *type, NSArray<NSDictionary *> *nodes) {
     payload[@"source"] = @"motonav-bridge";
     payload[@"type"] = type ?: @"cruise_navi_event";
     payload[@"cruise"] = @(st.cruise);
+    payload[@"probe"] = st.cruise ? (gProbeDiag ?: @"not-run") : @"skipped-not-cruise";
+    payload[@"cruiseSrc"] = st.cruiseSrc ?: @"none";
+    payload[@"evt"] = [NSString stringWithFormat:@"h%ld c%ld last=%@",
+                       gEvtHorus, gEvtCruiseHook, gLastEvtType ?: @"-"];
     if (st.speedKmh >= 0) payload[@"speedKmh"] = @(st.speedKmh);
 
     if (nodes.count) {
@@ -207,18 +220,21 @@ static void MotoBridgeHandleEventDict(NSDictionary *dict) {
         BOOL c = [active boolValue];
         if (c != st.cruise) MotoBridgeLog(c ? @"cruise -> YES (event)" : @"cruise -> NO (event)");
         st.cruise = c;
+        st.cruiseSrc = c ? @"event-active" : @"event-inactive";
     }
     id speed = data[@"speed"] ?: data[@"currentSpeed"];
     if ([speed respondsToSelector:@selector(doubleValue)])
         st.speedKmh = [speed doubleValue];
 
     NSString *type = dict[@"type"] ?: dict[@"eventType"];
+    if ([type isKindOfClass:[NSString class]] && type.length) gLastEvtType = type;
     if ([type isEqualToString:@"cruise_state"]) {
         MotoBridgeEmitAuto(@"cruise_state");
     } else {
         // 导航事件本身即表明处于导航/巡航中（除非 active 明确为假）。
         if (!active && !st.cruise) {
             st.cruise = YES;
+            st.cruiseSrc = @"navi-event";
             MotoBridgeLog(@"cruise -> YES (navi event)");
         }
         MotoBridgeEmitAuto(@"cruise_navi_event");
@@ -234,9 +250,11 @@ static void MotoBridgeHandleEventDict(NSDictionary *dict) {
 
 @implementation MotoBridgeDelegate
 - (void)onNaviSerialEvent:(id)event {
+    gEvtHorus++;
     MotoBridgeHandleEventDict(MotoBridgeDictFromEvent(event));
 }
 - (void)onNaviNonSerialEvent:(id)event {
+    gEvtHorus++;
     MotoBridgeHandleEventDict(MotoBridgeDictFromEvent(event));
 }
 @end
@@ -272,6 +290,7 @@ static void MotoBridgeSwizzle(Class cls, SEL sel, IMP replacement, IMP *original
 
 static IMP gOrigCruiseEvent = NULL;
 static void MotoBridgeCruiseEvent(id self, SEL _cmd, id event) {
+    gEvtCruiseHook++;
     MotoBridgeHandleEventDict(MotoBridgeDictFromEvent(event));
     if (gOrigCruiseEvent)
         ((void (*)(id, SEL, id))gOrigCruiseEvent)(self, _cmd, event);
@@ -279,6 +298,7 @@ static void MotoBridgeCruiseEvent(id self, SEL _cmd, id event) {
 
 static IMP gOrigCruiseJSON = NULL;
 static void MotoBridgeCruiseJSON(id self, SEL _cmd, id json) {
+    gEvtCruiseHook++;
     MotoBridgeHandleEventDict(MotoBridgeDictFromEvent(json));
     if (gOrigCruiseJSON)
         ((void (*)(id, SEL, id))gOrigCruiseJSON)(self, _cmd, json);
@@ -327,7 +347,7 @@ const MotoBridgeProbeEntry *MotoBridgeProbeValidate(void) {
     validated = 0;
     const struct mach_header_64 *header =
         (const struct mach_header_64 *)_dyld_get_image_header(0);
-    if (!header || header->magic != MH_MAGIC_64) return NULL;
+    if (!header || header->magic != MH_MAGIC_64) { gValidateDiag = @"no-header"; return NULL; }
     NSString *uuid = nil;
     const uint8_t *cmds = (const uint8_t *)(header + 1);
     for (uint32_t i = 0; i < header->ncmds; i++) {
@@ -340,6 +360,7 @@ const MotoBridgeProbeEntry *MotoBridgeProbeValidate(void) {
         cmds += lc->cmdsize;
     }
     if (![uuid isEqualToString:@(kMotoBridgeAMapUUID)]) {
+        gValidateDiag = [NSString stringWithFormat:@"uuid-mismatch(%@)", uuid ?: @"nil"];
         MotoBridgeLog([NSString stringWithFormat:@"probe validate FAIL uuid=%@", uuid]);
         return NULL;
     }
@@ -349,12 +370,14 @@ const MotoBridgeProbeEntry *MotoBridgeProbeValidate(void) {
         uint64_t addr = (uint64_t)(slide + kMotoBridgeAnchors[i].preferredVA);
         if (!MotoBridgeSafeRead(addr, buf, sizeof(buf)) ||
             memcmp(buf, kMotoBridgeAnchors[i].insns, sizeof(buf)) != 0) {
+            gValidateDiag = [NSString stringWithFormat:@"anchor%lu-mismatch", (unsigned long)i];
             MotoBridgeLog([NSString stringWithFormat:@"probe validate FAIL anchor %lu",
                            (unsigned long)i]);
             return NULL; // 指令不匹配：保持关闭
         }
     }
     validated = 1;
+    gValidateDiag = @"ok";
     MotoBridgeLog(@"probe validate OK (uuid+anchors)");
     return &entry;
 }
@@ -408,34 +431,43 @@ static uint8_t *MotoBridgeSafeCopyVector(uint64_t begin, uint64_t end, uint64_t 
 
 NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
     @try {
-        if (!MotoBridgeProbeValidate()) return nil;
+        if (!MotoBridgeProbeValidate()) {
+            gProbeDiag = [NSString stringWithFormat:@"validate-fail:%@", gValidateDiag];
+            return nil;
+        }
         intptr_t slide = MotoBridgeSlide();
         // 读取链逐级安全读：全局对象 → +0x2c0 子对象 → +0xc0 参数对象（+0x58 标志须非零）
         // 巡航未启动时这些指针可能未初始化，任何一级失败即返回，绝不解引用野指针。
         uint64_t obj = 0, sub = 0, arg = 0;
         if (!MotoBridgeSafeReadPtr((uint64_t)(slide + kGlobalObjVA), &obj) ||
             !MotoBridgePtrOK((void *)(uintptr_t)obj)) {
+            gProbeDiag = @"fail-global-obj";
             MotoBridgeProbeFailOnce(1, @"global obj");
             return nil;
         }
         if (!MotoBridgeSafeReadPtr(obj + 0x2c0, &sub) ||
             !MotoBridgePtrOK((void *)(uintptr_t)sub)) {
+            gProbeDiag = @"fail-sub+0x2c0";
             MotoBridgeProbeFailOnce(2, @"sub +0x2c0");
             return nil;
         }
         if (!MotoBridgeSafeReadPtr(sub + 0xc0, &arg) ||
             !MotoBridgePtrOK((void *)(uintptr_t)arg)) {
+            gProbeDiag = @"fail-arg+0xc0";
             MotoBridgeProbeFailOnce(3, @"arg +0xc0");
             return nil;
         }
         uint8_t flag = 0;
-        if (!MotoBridgeSafeRead(arg + 0x58, &flag, 1) || flag == 0) {
+        BOOL flagRead = MotoBridgeSafeRead(arg + 0x58, &flag, 1);
+        if (!flagRead || flag == 0) {
+            gProbeDiag = flagRead ? @"fail-flag0" : @"fail-flag-read";
             MotoBridgeProbeFailOnce(4, @"arg flag +0x58");
             return nil;
         }
         uint64_t getterAddr = (uint64_t)(slide + kLightGetterVA);
         uint64_t dtorAddr = (uint64_t)(slide + kVectorDtorVA);
         if (!MotoBridgeAddrExecutable(getterAddr) || !MotoBridgeAddrExecutable(dtorAddr)) {
+            gProbeDiag = @"fail-getter-not-exec";
             MotoBridgeProbeFailOnce(5, @"getter/dtor not executable");
             return nil;
         }
@@ -449,7 +481,14 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
         int64_t nowSec = (int64_t)[[NSDate date] timeIntervalSince1970];
         size_t count = 0;
         uint8_t *els = MotoBridgeSafeCopyVector(vec.begin, vec.end, vec.cap, 80, 64, &count);
-        if (!els) MotoBridgeProbeFailOnce(6, @"outer vector copy");
+        if (!els) {
+            // 区分空向量（begin=0 或 end<=begin，巡航灯表未填充）与拷贝校验失败
+            gProbeDiag = (!vec.begin || vec.end <= vec.begin)
+                ? @"vec-empty" : @"vec-copy-fail";
+            MotoBridgeProbeFailOnce(6, @"outer vector copy");
+        }
+        long innerTotal = 0, stateTotal = 0, filtered = 0;
+        int32_t firstRaw = 0; int64_t firstDt = 0; BOOL haveFirst = NO;
         for (size_t i = 0; els && i < count && nodes.count < 32; i++) {
             const uint8_t *el = els + i * 80;
             double lat, lng;
@@ -465,6 +504,7 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
             uint8_t *inners = MotoBridgeSafeCopyVector(innerBegin, innerEnd, innerCap,
                                                        48, 16, &innerCount);
             if (!inners) continue;
+            innerTotal += (long)innerCount;
             for (size_t j = 0; j < innerCount; j++) {
                 const uint8_t *in = inners + j * 48;
                 int32_t type;
@@ -477,6 +517,7 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
                 uint8_t *states = MotoBridgeSafeCopyVector(stBegin, stEnd, stCap,
                                                            32, 32, &stCount);
                 if (!states) continue;
+                stateTotal += (long)stCount;
                 for (size_t k = 0; k < stCount; k++) {
                     const uint8_t *st = states + k * 32;
                     int32_t rawStatus;
@@ -485,9 +526,10 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
                     memcpy(&stime, st + 8, 8);
                     memcpy(&etime, st + 0x10, 8);
                     int status = MotoBridgeMapStatus(rawStatus);
-                    if (status < 0 || etime <= stime || etime - stime > 999) continue;
+                    if (!haveFirst) { haveFirst = YES; firstRaw = rawStatus; firstDt = etime - nowSec; }
+                    if (status < 0 || etime <= stime || etime - stime > 999) { filtered++; continue; }
                     int64_t countdown = etime - nowSec;
-                    if (countdown <= 0 || countdown > 999) continue;
+                    if (countdown <= 0 || countdown > 999) { filtered++; continue; }
                     [nodes addObject:@{
                         @"linkID": @(linkID),
                         @"status": @(status),
@@ -511,6 +553,12 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
             typedef void (*DtorFn)(void *vec);
             ((DtorFn)(uintptr_t)dtorAddr)(&vec);
         }
+        if (els) {
+            gProbeDiag = [NSString stringWithFormat:
+                @"ok e%lu i%ld s%ld n%lu f%ld raw%d dt%lld",
+                (unsigned long)count, innerTotal, stateTotal,
+                (unsigned long)nodes.count, filtered, firstRaw, (long long)firstDt];
+        }
         static BOOL loggedFirstNodes = NO;
         if (nodes.count && !loggedFirstNodes) {
             loggedFirstNodes = YES;
@@ -519,6 +567,7 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
         }
         return nodes.count ? nodes : nil;
     } @catch (NSException *e) {
+        gProbeDiag = [NSString stringWithFormat:@"exception:%@", e.reason ?: @"?"];
         MotoBridgeLog([NSString stringWithFormat:@"probe exception: %@", e.reason]);
         return nil;
     }
@@ -545,6 +594,7 @@ static void MotoBridgeInit(void) {
                         object:nil queue:nil
                     usingBlock:^(NSNotification *n) {
             MotoBridgeSharedState().cruise = YES;
+            MotoBridgeSharedState().cruiseSrc = @"carplay-enter";
             MotoBridgeLog(@"cruise -> YES (carplay notif)");
             MotoBridgeEmitAuto(@"cruise_state");
         }];
@@ -552,6 +602,7 @@ static void MotoBridgeInit(void) {
                         object:nil queue:nil
                     usingBlock:^(NSNotification *n) {
             MotoBridgeSharedState().cruise = NO;
+            MotoBridgeSharedState().cruiseSrc = @"carplay-exit";
             MotoBridgeLog(@"cruise -> NO (carplay notif)");
             MotoBridgeEmitAuto(@"cruise_state"); // 带 clearLights
         }];
