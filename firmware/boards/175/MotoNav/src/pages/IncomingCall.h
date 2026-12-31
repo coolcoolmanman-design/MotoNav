@@ -89,7 +89,7 @@ void touchPoll() {
     // ui.15 电源菜单展开时：不做拖动换页，只记坐标留给松手时点选
     if (powerMenuOn || callOn || pairOn || touchEat || fxOn) dragAbort();
     else dragMove(touchX1 - touchX0, touchY1 - touchY0, now);
-  } else if (touchDown && now - touchLastSeen > 80) {
+  } else if (touchDown && now - touchLastSeen > (wfUiActive() ? 30UL : 80UL)) {
     touchDown = false;
     touchHoldAt = 0;
     if (powerMenuOn) {
@@ -97,10 +97,28 @@ void touchPoll() {
       dragAbort();
     } else if (callOn || pairOn || touchEat || fxOn) dragAbort();
     else {
-      if (page == 2 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) musicTap(touchX0, touchY0);
-      if (page == 1 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) weatherTap();
-      if (page == 3 && abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36) gTap(touchX0, touchY0);   // v7.12.9-ui.6
-      dragEnd();
+      // musicA.243：先锁定松手前所在页并互斥分发，防止表盘点音乐/倾角插件切页后同一点击穿透触发 musicTap（误暂停）/ gTap
+      const int tapPage = page;
+      const bool isTap = abs(touchX1 - touchX0) < 36 && abs(touchY1 - touchY0) < 36;
+      bool pageJumped = false;
+      if (tapPage == 0 && cycActive() && !dragSwallow && abs(touchX1 - touchX0) < 30 && abs(touchY1 - touchY0) < 30) {
+        cycHandleTap(touchX0, touchY0, now);
+      } else if (tapPage == 0 && !cycActive() && !inNav && !dragSwallow && isTap) {
+        if (wfHandleTap(touchX0, touchY0, now) && page != tapPage) pageJumped = true;
+      } else if (tapPage == 0 && !cycActive() && !mapZoomGesture && isTap) {
+        mapTouchZoomTap(touchX0, touchY0, now);
+      } else if (tapPage == 2 && isTap) {
+        musicTap(touchX0, touchY0);
+      } else if (tapPage == 1 && isTap) {
+        weatherTap();
+      } else if (tapPage == 3 && isTap) {
+        gTap(touchX0, touchY0);   // v7.12.9-ui.6
+      }
+      if (pageJumped) {
+        touchIrq = false;
+      } else {
+        dragEnd();
+      }
     }
     touchEat = false;
     cfSwallowTap = false;                 // FO-225b：长拖没走到 musicTap 时也要清掉吞点按标志
@@ -108,6 +126,8 @@ void touchPoll() {
   }
   // 来电：按住不动才算（滑动不算）
   bool still = abs(touchX1 - touchX0) < 60 && abs(touchY1 - touchY0) < 60;
+  cycPollHold(now, still);                                // musicA.232 骑行主屏长按暂停/继续
+  wfPollHold(now, still);                                 // musicA.238 待机主屏 0.5s 长按表盘廊
   touchHold = (callOn && touchDown && still) ? min(1.0f, (now - touchHoldAt) / (float)HOLD_MS) : 0;
   if (touchHold >= 1 && !callAnswerSent) {
     callAnswerSent = true;

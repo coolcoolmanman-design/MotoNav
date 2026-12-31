@@ -51,11 +51,9 @@ void batPoll() {
   }
   if (mediaHid && changed && pct >= 0) mediaHid->setBatteryLevel((uint8_t)constrain(pct, 0, 100));
   if (changed) {
-    // 屏保期间画布是眼睛动画，没有状态栏可重画（以前这里会把状态栏糊到屏保上）
-    // musicA.41：全屏指针态整表重画，保持电量在轴心上方、指针置顶
+    // musicA.240：待机页由 WatchfaceStudio 统一刷新，不再叠加旧版顶栏电量条
     if (!saverActive && onWaitScreen && page == 0 && !sliding && !touchDown && !dragging) {
-      if (centerFunc == 2) tickFullFace();
-      else drawStatus();
+      faceDirty = true;
     } else if (inNav) navDirty = true;
   }
   // 低电时提高 V 上报频率（约 15s），方便 App 折线/横幅

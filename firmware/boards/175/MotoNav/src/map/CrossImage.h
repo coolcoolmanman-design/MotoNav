@@ -5,6 +5,10 @@
 //
 // musicA.28 B 方案：整页接管（A 方案）在圆屏上会切掉导航上下文、上下大片黑边，
 // 改成「地图照常 + 上方浮窗」——小地图、转向牌、行程行、车头全都还在，路口图只占上半。
+// musicA.223 续作借鉴参考视频：浮窗本已水平居中，改两段式居中 inset——图到先 216x119
+// 小窗（不遮中央导航信息），临近路口（navDist<=MAP_NEAR_M=150m）接管放大 248x137
+// （约屏宽一半）；读秒大徽让位 crossReady（JunctionOverlay），车道胶囊压 inset 下沿，
+// 顶部车速在 inset 上沿 96 之上。源图尺寸不变（全图 272x150/预览 136x75），显示时缩放。
 //
 // musicA.30 两段式：手机锁屏时 iOS 把 BLE 连接间隔拉到 ~90ms，一片一个连接事件，
 // 全图十五六片就要 1.4~2.1 秒。所以 App 先发 136×75 的预览（片数只有 1/4），
@@ -25,7 +29,7 @@
 bool crossReady() {
   // ui.6：大字转向样式不叠路口浮窗。这也是硬约束——crossReady() 会在
   // mapModeActive() 里强制返回 true，不屏蔽就会把大字页挤回地图页。
-  if (themeIdx == ST_BIGTURN || isVectorHeroTheme()) return false;
+  if (themeIdx == ST_BIGTURN || isVectorHeroTheme() || isBeelineStyle()) return false;
   if (!crossEnabled || !inNav) return false;
   if (!crossOn && !crossPrevOn) return false;
   unsigned long now = millis();
@@ -70,21 +74,47 @@ bool parseCross(const uint8_t *b, uint32_t n, int gen) {
   const int ph = full ? CROSS_H : CROSS_PH;
   const int totalPx = pw * ph;
 
-  for (int i = 0; i < 16; i++) pal[i] = rdu16(b + 6 + i * 2);
-
-  uint32_t p = CROSS_HDR;
-  int k = 0;
-  while (p < n && k < totalPx) {
-    uint8_t v = b[p++];
-    int run = (v >> 4) + 1;
-    if ((v >> 4) == 15) { if (p >= n) return false; run = 16 + (int)b[p++]; }
-    if (k + run > totalPx) { Serial.printf("[CROSS] parse: RLE 溢出 k=%d run=%d\n", k, run); return false; }
-    uint8_t c = v & 15;
-    if (c >= (ver == 1 ? 16 : CROSS_PAL_N)) c = 0;      // 越界颜色兜到底色，别去读调色板外
-    memset(dst + k, c, run);
-    k += run;
+  // 审核 #6：先完整校验 RLE（不写显示缓冲、不动调色板），确认整图可解后再提交，
+  // 失败时旧图原样保留，不会出现新旧拼接图。
+  {
+    uint32_t p = CROSS_HDR;
+    int k = 0;
+    while (p < n && k < totalPx) {
+      uint8_t v = b[p++];
+      int run = (v >> 4) + 1;
+      if ((v >> 4) == 15) { if (p >= n) return false; run = 16 + (int)b[p++]; }
+      if (k + run > totalPx) { Serial.printf("[CROSS] parse: RLE 溢出 k=%d run=%d\n", k, run); return false; }
+      k += run;
+    }
+    if (k != totalPx) { Serial.printf("[CROSS] parse: 像素不足 %d/%d\n", k, totalPx); return false; }
   }
-  if (k != totalPx) { Serial.printf("[CROSS] parse: 像素不足 %d/%d\n", k, totalPx); return false; }
+  uint16_t palNew[16];
+  for (int i = 0; i < 16; i++) palNew[i] = rdu16(b + 6 + i * 2);
+  {
+    uint32_t p = CROSS_HDR;
+    int k = 0;
+    while (p < n && k < totalPx) {
+      uint8_t v = b[p++];
+      int run = (v >> 4) + 1;
+      if ((v >> 4) == 15) run = 16 + (int)b[p++];       // 校验已保证不越界
+      uint8_t c = v & 15;
+      if (c >= (ver == 1 ? 16 : CROSS_PAL_N)) c = 0;    // 越界颜色兜到底色，别去读调色板外
+      memset(dst + k, c, run);
+      k += run;
+    }
+  }
+  memcpy(pal, palNew, sizeof(palNew));
+  // musicA.232：仅对旧版 6 色包（ver==2）保留兼容去饱和；新版真 16 色自适应量化包（ver==1）原色直出不失真
+  if (ver == 2) {
+    for (int i = 4; i <= 5; i++) {
+      uint16_t c = pal[i];
+      int r = (c >> 11) << 3, g = ((c >> 5) & 63) << 2, bl = (c & 31) << 3;
+      int lum = (r * 299 + g * 587 + bl * 114) / 1000;
+      float k = nightOn ? (i == 4 ? 0.72f : 0.55f) : (i == 4 ? 0.62f : 0.42f);
+      r = lum + (int)((r - lum) * k); g = lum + (int)((g - lum) * k); bl = lum + (int)((bl - lum) * k);
+      pal[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (bl >> 3));
+    }
+  }
 
   lastCrossGen = gen;                 // #CXH 时据此判断「隐藏的是哪一代」
   if (full) {
@@ -98,68 +128,72 @@ bool parseCross(const uint8_t *b, uint32_t n, int gen) {
   return true;
 }
 
-// 圆角行内缩：j 是相对浮窗顶部的行号，返回该行左右各要内缩多少像素
-static inline int crossRowInset(int j) {
+// musicA.223 续作：居中 inset 显示矩形（两段式接管）。
+// 临近锁存：一旦 navDist<=MAP_NEAR_M 就保持接管尺寸到本代图隐藏，避免 150m 边界
+// 来回抖动尺寸；换一代（lastCrossGen 变）重置。navDist=0（未知/正到路口）按临近算，
+// 只有明确 >150m 才用小窗。x 恒居中，y 固定 CROSS_DY 让开顶部车速。
+void crossDispRect(int &x, int &y, int &w, int &h) {
+  static bool nearLatch = false;
+  static int latchGen = -999;
+  if (lastCrossGen != latchGen) { latchGen = lastCrossGen; nearLatch = false; }
+  if (!crossOn && !crossPrevOn) nearLatch = false;
+  if (navDist <= MAP_NEAR_M) nearLatch = true;
+  w = nearLatch ? CROSS_DW_NEAR : CROSS_DW_FAR;
+  h = nearLatch ? CROSS_DH_NEAR : CROSS_DH_FAR;
+  x = (LCD_WIDTH - w) / 2;
+  y = CROSS_DY;
+}
+// 车道胶囊压 inset 下沿（drawCrossLanes/addHudObstacles 共用）
+int crossLaneY() {
+  int x, y, w, h;
+  crossDispRect(x, y, w, h);
+  return y + h - 22;
+}
+
+// 圆角行内缩：j 是相对 inset 顶部的行号，dh 是 inset 高，返回该行左右各内缩多少
+static inline int crossRowInset(int j, int dh) {
   const int R = CROSS_CORNER;
   if (j < R) {
     int dy = R - j;
     return R - (int)sqrtf((float)(R * R - dy * dy));
   }
-  if (j >= CROSS_H - R) {
-    int dy = j - (CROSS_H - R - 1);
+  if (j >= dh - R) {
+    int dy = j - (dh - R - 1);
     return R - (int)sqrtf((float)(R * R - dy * dy));
   }
   return 0;
 }
 
-// 全图：逐行算两侧圆角内缩，直接写 framebuffer（比逐点判断快）
-void crossBlitFull() {
+// 源图（全图 272x150 / 预览 136x75）最近邻缩放贴进居中 inset。
+// 索引色不做插值；全图略缩小、预览放大 ~1.8 倍，同一套缩放公式。
+static void crossBlitScaled(const uint8_t *src, int sw, int sh, const uint16_t *pal) {
   uint16_t *fb = gfx->getFramebuffer();
-  if (!fb || !crossIdx) return;
-  for (int j = 0; j < CROSS_H; j++) {
-    int y = CROSS_Y + j;
+  if (!fb || !src) return;
+  int rx, ry, rw, rh;
+  crossDispRect(rx, ry, rw, rh);
+  for (int j = 0; j < rh; j++) {
+    int y = ry + j;
     if (y < 0 || y >= LCD_HEIGHT) continue;
-    int inset = crossRowInset(j);
-    int x0 = CROSS_X + inset, x1 = CROSS_X + CROSS_W - inset;
+    int sy = j * sh / rh;
+    if (sy >= sh) sy = sh - 1;
+    int inset = crossRowInset(j, rh);
+    int x0 = rx + inset, x1 = rx + rw - inset;
     if (x0 < 0) x0 = 0;
     if (x1 > LCD_WIDTH) x1 = LCD_WIDTH;
     if (x1 <= x0) continue;
     uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-    const uint8_t *src = crossIdx + j * CROSS_W + inset;
-    for (int x = x0; x < x1; x++) row[x] = crossPal[*src++];
-  }
-}
-
-// 预览：136×75 原样最近邻放大 2 倍铺满同一块浮窗区域。
-// 放大不做插值——索引色插值没有意义，而且 2 倍整点复制正好一个源像素对 2×2 目标像素，
-// 写起来就是把同一行写两遍、每个像素写两次，比全图还快一点。
-void crossBlitPrev() {
-  uint16_t *fb = gfx->getFramebuffer();
-  if (!fb || !crossPrev) return;
-  for (int j = 0; j < CROSS_H; j++) {
-    int sy = j >> 1;
-    if (sy >= CROSS_PH) sy = CROSS_PH - 1;
-    int y = CROSS_Y + j;
-    if (y < 0 || y >= LCD_HEIGHT) continue;
-    int inset = crossRowInset(j);
-    int x0 = CROSS_X + inset, x1 = CROSS_X + CROSS_W - inset;
-    if (x0 < 0) x0 = 0;
-    if (x1 > LCD_WIDTH) x1 = LCD_WIDTH;
-    if (x1 <= x0) continue;
-    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
-    const uint8_t *srcRow = crossPrev + sy * CROSS_PW;
+    const uint8_t *srcRow = src + sy * sw;
     for (int x = x0; x < x1; x++) {
-      int sx = (x - CROSS_X) >> 1;
-      if (sx < 0) sx = 0;
-      if (sx >= CROSS_PW) sx = CROSS_PW - 1;
-      row[x] = crossPrevPal[srcRow[sx]];
+      int sx = (x - rx) * sw / rw;
+      if (sx >= sw) sx = sw - 1;
+      row[x] = pal[srcRow[sx]];
     }
   }
 }
 
 void crossBlit() {
-  if (crossOn) crossBlitFull();          // 有全图就用全图
-  else if (crossPrevOn) crossBlitPrev(); // 全图还没到，先用预览顶着
+  if (crossOn) crossBlitScaled(crossIdx, CROSS_W, CROSS_H, crossPal);            // 有全图就用全图
+  else if (crossPrevOn) crossBlitScaled(crossPrev, CROSS_PW, CROSS_PH, crossPrevPal);  // 预览先顶着
 }
 
 // musicA.32 轻外框：不再叠两层投影（圆屏 + 橙环 + 矢量底图已经够重，卡片本身要退让）。
@@ -167,14 +201,20 @@ void crossBlit() {
 // 图的内容和底色由 App 随包下发的 5 色调色板决定，固件这里只负责一条边。
 void crossBlitFrame() {
   crossBlit();
-  const uint16_t edge = nightOn ? 0x52AA : 0x4208;
-  gfx->drawRoundRect(CROSS_X - 1, CROSS_Y - 1, CROSS_W + 2, CROSS_H + 2, CROSS_CORNER, edge);
+  // musicA.232：清透双像素圆角框（夜冷青银 / 昼深石板灰），凸显放大路口卡片轮廓
+  const uint16_t edge = nightOn ? 0x6B94 : 0x528A;
+  int rx, ry, rw, rh;
+  crossDispRect(rx, ry, rw, rh);
+  gfx->drawRoundRect(rx - 2, ry - 2, rw + 4, rh + 4, CROSS_CORNER + 2, edge);
+  gfx->drawRoundRect(rx - 1, ry - 1, rw + 2, rh + 2, CROSS_CORNER + 1, edge);
 }
 
 // 限速牌改挂在浮窗右上角：浮窗模式下顶部中央要给车速和单位让位
 void drawCrossCamBadge() {
   if (!hasCam || camLimit <= 0) return;
-  const int bx = CROSS_X + CROSS_W - 12, by = CROSS_Y + 12;
+  int rx, ry, rw, rh;
+  crossDispRect(rx, ry, rw, rh);
+  const int bx = rx + rw - 12, by = ry + 12;
   bool over = speedKmh >= 0 && speedKmh > camLimit;
   aaDisc(bx, by, 24, C_BLACK);
   aaDisc(bx, by, 22, C_SIGNRED);
@@ -193,8 +233,13 @@ void drawCrossOverlay() {
   unsigned long key = crossPrevAt > crossAt ? crossPrevAt : crossAt;
   if (loggedAt != key) {
     loggedAt = key;
-    Serial.printf("[CROSS] overlay on (%s crossAt=%lu prevAt=%lu)\n",
-                  crossOn ? "full" : "preview", crossAt, crossPrevAt);
+    int rx, ry, rw, rh;
+    crossDispRect(rx, ry, rw, rh);
+    Serial.printf("[CROSS] overlay on (%s %dx%d -> inset %dx%d@%d,%d %s crossAt=%lu prevAt=%lu)\n",
+                  crossOn ? "full" : "preview",
+                  crossOn ? CROSS_W : CROSS_PW, crossOn ? CROSS_H : CROSS_PH,
+                  rw, rh, rx, ry, rw == CROSS_DW_NEAR ? "near-takeover" : "far",
+                  crossAt, crossPrevAt);
   }
   crossBlitFrame();
   drawCrossCamBadge();

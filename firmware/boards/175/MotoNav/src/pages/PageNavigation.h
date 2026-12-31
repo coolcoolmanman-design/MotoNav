@@ -334,10 +334,19 @@ static void musicCaptureChrome(const uint16_t *baseFb) {
   musicChromeReady = true;
 }
 
+extern bool wifi3dMode;
+extern volatile bool wifi3dClientConnected;
+static inline bool mediaLinked() {
+  return (bleConnected && bleAuthed) || (wifi3dMode && wifi3dClientConnected);
+}
+static inline bool musicLyricsReady() {
+  return musicLyrics && imgs[12].showW > 0 && (!hidMusicMode || appleMedia.available);
+}
+
 // 歌名/歌手/进度/玻璃三键（静止 overlay）。
 static void drawMusicOverlay() {
   const int titleY = 242, artistY = 276;
-  bool linked = bleConnected && bleAuthed;
+  bool linked = mediaLinked();
   if (hidMusicMode && linked && !appleMedia.available) {
     printCentered("PHONE MEDIA KEYS", CX, titleY, 2, MUSIC_COL_TITLE);
     printCentered("OPEN MUSIC APP ON PHONE", CX, artistY, 2, MUSIC_COL_ARTIST);
@@ -357,7 +366,7 @@ static void drawMusicOverlay() {
     else if (!appleMedia.available) hint = "HID READY / AMS UNAVAILABLE";
   }
   // musicA.38：原版冷雾银在歌名下叠 1–2 行歌词（复用 #ML / imgs[12]）
-  bool showLy = linked && hidMusicMode && musicLyrics && appleMedia.available && imgs[12].showW > 0;
+  bool showLy = linked && musicLyricsReady();
   if (showLy) drawTextImgC(12, 300, 0xD0, MUSIC_COL_TITLE);
   else if (hint) printCentered(hint, CX, 308, 2, musicAck == 4 ? C_ORANGE : MUSIC_COL_TIME);
 
@@ -391,40 +400,11 @@ static void drawMusicOverlay() {
 void drawMusic() {
   onWaitScreen = false;
   frameIsMap = false;
-  // musicA.38：非原版主题走独立布局；原版保持冷雾银路径。
-  if (musicStyle == 1) { drawMusicThemeCarousel(); needFlush = true; musicChromeReady = false; return; }
-  if (musicStyle == 2) { drawMusicThemeSoftNeon(); needFlush = true; musicChromeReady = false; return; }
-  if (musicStyle == 3) { drawMusicThemeLyrics();   needFlush = true; musicChromeReady = false; return; }
-  if (musicStyle == 4) { drawMusicThemeGauge();    needFlush = true; musicChromeReady = false; return; }
-  // musicA.61 / FO-207：全屏转动封面（方案 B）；musicA.103：脏帧捕获 chrome，旋帧 blit
-  if (musicStyle == 5) { drawMusicThemeFullscreenSpin(); needFlush = true; return; }
-  // FO-218：黑胶唱片；旋帧走 drawMusicThemeVinylSpin（局部）
-  if (musicStyle == 6) { drawMusicThemeVinyl(); needFlush = true; musicChromeReady = false; return; }
-  // FO-225b：封面流 Cover Flow（3 张真封透视卡组 + 卡带短拖），静止零重绘
-  if (musicStyle == 7) { drawMusicThemeCoverFlow(); return; }
-
-  drawMusicCoverScene(coverAngle);
-  drawMusicBottomScrim();
-
-  // 底区快照作差分底，再画玻璃 overlay → 捕获为静态 chrome。
-  static uint16_t *musicBase = nullptr;
-  const size_t BYTES = (size_t)LCD_WIDTH * LCD_HEIGHT * 2;
-  if (!musicBase) musicBase = (uint16_t *)ps_malloc(BYTES);
-  if (musicBase) memcpy(musicBase, gfx->getFramebuffer(), BYTES);
-  drawMusicOverlay();
-  if (musicBase) musicCaptureChrome(musicBase);
-  needFlush = true;
-}
-
-// 旋封面帧：氛围+圆封面+唱针+scrim，再 blit 静态 chrome（玻璃键不闪）。
-static void drawMusicSpinFrame() {
-  onWaitScreen = false;
-  frameIsMap = false;
-  drawMusicCoverScene(coverAngle);
-  drawMusicBottomScrim();
-  if (musicChromeReady) blitMusicChrome();
-  else drawMusicOverlay();                               // chrome 未就绪时兜底
-  needFlush = true;
+  if (musicLyricOverlay && musicStyle != 3) { drawMusicLyricOverlay(); return; }
+  if (musicStyle == 1) { drawMusicStyle1Floating(); return; }
+  if (musicStyle == 2) { drawMusicThemeCoverFlow(); return; }
+  if (musicStyle == 3) { drawMusicStyle3Lyrics(); return; }
+  drawMusicStyle0Vinyl();
 }
 
 // 拖动状态
@@ -464,9 +444,16 @@ void renderPage(int p) {
   else if (p == 1) drawBadgePage();                 // 右滑：电子吧唧（原天气页槽位）
   else if (p == 3) drawGForce();                    // v7.12.9-ui.6 上划 G 值速度页
   else if (p == 4) drawTpms();                      // v7.12.9-ui.6 下划胎压页
+  else if (cycActive()) drawCycCurrentPage();       // musicA.233：骑行健身三页
   else if (inNav) drawNavFrame();
   else drawWaiting(bleConnected ? WAIT_READY : WAIT_NOLINK);
   page = keep; sliding = ks;
+}
+
+// musicA.251：滑页结束/取消/分配不足时立刻释放 869KB 滑动画布，避免常驻挤占 PSRAM 导致音乐背景等分配失败
+static inline void slideReleaseBufs() {
+  if (slideOld) { heap_caps_free(slideOld); slideOld = nullptr; }
+  if (slideNew) { heap_caps_free(slideNew); slideNew = nullptr; }
 }
 
 // 准备滑动：存下屏幕上的旧画面，在画布上画好目标页面存起来
@@ -481,6 +468,7 @@ bool slidePrepare(int target) {
     Serial.printf("[SLIDE] no buffer old=%p new=%p psram_free=%u -> instant %d->%d\n",
                   slideOld, slideNew, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                   (int)page, target);
+    slideReleaseBufs();                                // musicA.251：半失败时释放已申请的那块，防 434KB 永久泄漏
     // musicA.184：不再"闪现"。改走零内存滑动：先把当前页重画一遍保证画布是完整的，
     // 再交给 dragMove 按手指位移搬屏（导航时异步推屏换过画布，不重画会搬到旧帧）。
     renderPage(page);
@@ -584,15 +572,18 @@ void slideCommit() {
   page = dragTarget;
   pageAt = millis();
   dragSwallow = true; dragSwallowAt = millis();
-  memcpy(gfx->getFramebuffer(), slideNew, BYTES);
+  if (slideNew) memcpy(gfx->getFramebuffer(), slideNew, BYTES);
+  slideReleaseBufs();                                  // musicA.251：提交后即刻归还 869KB PSRAM
   needFlush = true; frameIsMap = false;
   if (page == 2) {
-    onWaitScreen = false; musicDirty = true; pendingEvt = "T,M,Q";
+    onWaitScreen = false; musicLyricOverlay = false; musicDirty = true; pendingEvt = "T,M,Q";
   } else if (page == 1) {
+    musicLyricOverlay = false;
     lastSlideSx = dragHoriz ? dragSign : 0; lastSlideSy = dragHoriz ? 0 : dragSign;
     onWaitScreen = false;
     badgeDirty = true;                                 // 右滑进入电子吧唧
   } else {
+    musicLyricOverlay = false;
     if (inNav) navDirty = true;
     else {
       // musicA.2：从音乐页滑回时强制恢复待机态 + 整环/时钟，避免 onWaitScreen 残留 false、秒刻度被擦光。
@@ -608,6 +599,7 @@ void slideCommit() {
 // 没换成：回到原页面
 void slideCancel() {
   sliding = false; dragging = false;
+  slideReleaseBufs();                                  // musicA.251：取消滑动归还 869KB PSRAM
   renderPage(page);
   if (page == 2) musicDirty = true;
   else if (page == 1) badgeDirty = true;
@@ -732,15 +724,44 @@ void dragMove(int dx, int dy, unsigned long now) {
   touchVectorToCanvas(vx, vy);
   dx = (int)lroundf(vx); dy = (int)lroundf(vy);
   if (dragSwallow) return;                             // musicA.183：本次按住已换过页
+  // musicA.240：待机长按表盘廊/编辑模式下独占手势，20px 轻划即丝滑切换 12 款表盘
+  if (page == 0 && wfUiActive()) {
+    if (abs(dx) >= 20 && abs(dx) >= abs(dy)) {
+      if (wfHandleSwipe(dx)) {
+        dragSwallow = true;
+        dragSwallowAt = now;
+      }
+    }
+    return;
+  }
+  // musicA.233：骑行健身三页模式独占主屏手势，彻底消除与 DRAG_START(16px) 摩托副页滑动的抢占冲突！
+  // 左右滑超过 32px 立即丝滑切页（主码表 ↔ 心率海拔曲线 ↔ 骑行小地图），垂直滑在地图页仍允许缩放。
+  if (page == 0 && cycActive()) {
+    if (mapZoomGesture) {
+      mapTouchZoomMove(dy, now);
+      return;
+    }
+    if (abs(dx) >= 32 && abs(dx) >= abs(dy)) {
+      if (cycHandleSwipe(dx)) {
+        dragSwallow = true;
+        dragSwallowAt = now;
+      }
+    } else if (abs(dy) >= 24 && abs(dy) > abs(dx) && cycPage == 2 && mapTouchZoomEligible(touchX0, touchY0)) {
+      mapTouchZoomMove(dy, now);
+    }
+    return;
+  }
   if (nbSliding) {                                     // musicA.184：无缓冲跟手滑动
     nbPreview((nbHoriz ? dx : dy) * nbSign);
     return;
   }
+  if (mapZoomGesture) {                                // musicA.226：样式19 单指竖滑跟手缩放
+    mapTouchZoomMove(dy, now);
+    return;
+  }
 
-  // FO-225b：主题 7 的卡带内横拖判给卡组相位，不再换页。
-  // touchY0 是芯片坐标，必须和点按一样换算成画布坐标（TOUCH_FLIP_Y 会上下镜像）。
-  // 卡带外 / 竖拖 / 其他主题：下面的原换页逻辑一字不改。
-  if (page == 2 && musicStyle == 7 && !dragging && !cfSnap) {
+  // musicA.237：样式 2（封面流）卡带内横拖判给卡组相位（歌词浮层打开时禁用）
+  if (page == 2 && musicStyle == 2 && !musicLyricOverlay && !dragging && !cfSnap) {
     float hx = 0.0f, hy = (float)touchY0 - CX;
     touchVectorToCanvas(hx, hy);
     const int hotY = (int)lroundf(CX + hy);
@@ -770,6 +791,10 @@ void dragMove(int dx, int dy, unsigned long now) {
     int threshold = page == 2 ? 36 : DRAG_START;
     if (abs(dx) < threshold && abs(dy) < threshold) return;
     dragHoriz = abs(dx) >= abs(dy);
+    if (!dragHoriz && mapTouchZoomEligible(touchX0, touchY0)) {
+      mapTouchZoomMove(dy, now);
+      return;
+    }
     int d = dragHoriz ? dx : dy;
     dragSign = d > 0 ? 1 : -1;
     // v7.12.9-ui.7 所有副页（音乐/天气/G值/胎压）任意方向滑动都回主页——
@@ -794,6 +819,10 @@ void dragMove(int dx, int dy, unsigned long now) {
 
 // 松手：拖过 30% 或者往前甩出去 → 顺势滑完；否则弹回
 void dragEnd() {
+  if (mapZoomGesture) {                                // musicA.226：单指缩放松手，保留视野并延时收起胶囊
+    mapTouchZoomEnd(millis());
+    return;
+  }
   if (nbSliding) {                                     // musicA.184：无缓冲滑动松手
     nbFinish(nbP > nbMax * 3 / 10);
     return;
@@ -824,6 +853,7 @@ void dragEnd() {
 
 // 来电等情况：直接放弃拖动
 void dragAbort() {
+  if (mapZoomGesture) mapTouchZoomAbort();
   if (nbSliding) {                                     // musicA.184：被打断时把搬走的画面画回来
     nbSliding = false; sliding = false;
     renderPage(page);
@@ -837,6 +867,7 @@ void dragAbort() {
   }
   if (!dragging) return;
   sliding = false; dragging = false;
+  slideReleaseBufs();                                  // musicA.251：打断滑动归还 869KB PSRAM
   if (page == 2) musicDirty = true; else if (page == 1) badgeDirty = true; else if (inNav) navDirty = true;
 }
 
@@ -848,36 +879,50 @@ int musicButtonAt(int x, int y) {
   return musicButtonAtStyle(x, y);   // musicA.38：按当前音乐样式命中
 }
 
-void musicTap(int x, int y) {
-  // FO-225b：短拖（<36px）松手会被当成点按，这里吃掉，避免误切歌 / 误播控
-  if (cfSwallowTap) { cfSwallowTap = false; return; }
-  if (dragging || page != 2 || callOn || pairOn || !bleConnected || !bleAuthed) return;
-  int button = musicButtonAt(x, y);
-  // FO-225f：封面流点 prev/next 也要触发卡组滚动（之前只发命令、不滚，HID/AMS 下像卡死）。
-  // 与拖动走同一条路：先本地滚一格做即时反馈，吸附收尾时 cfSnapTick 再真正发切歌命令。
-  if (musicStyle == 7 && (button == 0 || button == 2) && !cfSnap && !cfGesture) {
-    cfStartSnap(button == 0 ? -1 : 1);
-    musicAck = 1; musicAckUntil = millis() + 2500;   // 即时回执反馈（cfSendButton 收尾时也可能改写为错误码）
-    return;
-  }
-  if (hidMusicMode) {
-    if (button < 0) return;
+// 共享媒体控制分发（独立音乐页 & 骑行第 4 页音乐控共用）
+void musicSendControl(int button, int rawX, int rawY) {
+  if (button < 0 || !mediaLinked()) return;
+  if (hidMusicMode && !wifi3dMode) {
     bool hidReady = hidMediaReady();
-    if (!hidReady && !appleMedia.controlReady(button)) { musicAck = 7; musicAckUntil = millis() + 2500; musicDirty = true; return; }
+    if (!hidReady && !appleMedia.controlReady(button)) {
+      musicAck = 7; musicAckUntil = millis() + 2500; musicDirty = true; return;
+    }
     if (hidTapAt && millis() - hidTapAt < 120) return;
     hidTapAt = millis();
     if (!hidReady) {
       musicAck = appleMedia.control(button) ? 11 : 10; musicAckUntil = millis() + 2500; musicDirty = true; return;
     }
     if (!hidPulses.enqueue(button)) { musicAck = 8; musicAckUntil = millis() + 2500; musicDirty = true; }
-    return; // no T,M,P/T/N: do not also control Apple Music through the App
-  }
-  if (button < 0 || !musicHave) {
-    pendingEvt = String("T,M,H,") + x + "," + y + "," + button;
     return;
   }
-  pendingEvt = String("T,M,") + (button == 0 ? "P" : button == 1 ? "T" : "N") + "," + x + "," + y + "," + button;
+  if (!musicHave) {
+    pendingEvt = String("T,M,H,") + rawX + "," + rawY + "," + button;
+    return;
+  }
+  pendingEvt = String("T,M,") + (button == 0 ? "P" : button == 1 ? "T" : "N") + "," + rawX + "," + rawY + "," + button;
   musicAck = 1; musicAckUntil = millis() + 2500; musicDirty = true;
+}
+
+void musicTap(int x, int y) {
+  if (cfSwallowTap) { cfSwallowTap = false; return; }
+  if (dragging || page != 2 || callOn || pairOn || !mediaLinked()) return;
+  float dx = x - CX, dy = y - CX;
+  touchVectorToCanvas(dx, dy);
+  int cx = lroundf(CX + dx), cy = lroundf(CX + dy);
+  // 优先响应一键切换 3 行滚动歌词大热区
+  if (musicHitLyricToggle(cx, cy)) {
+    musicLyricOverlay = !musicLyricOverlay;
+    musicDirty = true;
+    return;
+  }
+  int button = musicButtonAtStyle(cx, cy);
+  if (musicStyle == 2 && !musicLyricOverlay && (button == 0 || button == 2) && !cfSnap && !cfGesture) {
+    cfStartSnap(button == 0 ? -1 : 1);
+    musicAck = 1; musicAckUntil = millis() + 2500;
+    return;
+  }
+  if (button < 0) return;
+  musicSendControl(button, x, y);
 }
 
 // 自动换页（导航中看天气超时 / 快到路口）：整段动画
@@ -895,19 +940,15 @@ void showPageAnimated(int target, int sx, int sy) {
   slideCommit();
 }
 
-// 音乐页在路口前回导航，其余时候保持显示，便于连续切歌。
-// zelda40.9-musicA.5：预放大 COVER_HI 最近邻慢旋；脏帧重建 chrome，旋帧只 blit 静态玻璃/文案。
-// musicA.10：唱针随播停缓动；旋帧重画氛围/圆封面/唱针（唱针在 chrome 上方）。
+// musicA.237：30+fps 局部刷屏旋盘 + 唱针独立局部缓动 + 1Hz 轻量局部时间刷新（彻底消除卡顿）
 void musicTick() {
   if (musicAckUntil && (long)(millis() - musicAckUntil) >= 0) {
     if (musicAck == 1) { musicAck = 4; musicAckUntil = millis() + 2500; }
     else { musicAck = 0; musicAckUntil = 0; }
     musicDirty = true;
   }
-  // FO-225b：跟手拖动期间只有 cfDrawFrame 推局部帧，别让 500ms 进度刷新 / 播控高亮
-  // 触发整页重绘而把卡组弹回 phase=0；吸附动画同理独占音乐页。
   if (cfGesture) return;
-  if (cfSnap && page == 2 && !callOn && !pairOn && !sliding) { cfSnapTick(); return; }
+  if (cfSnap && musicStyle == 2 && !musicLyricOverlay && page == 2 && !callOn && !pairOn && !sliding) { cfSnapTick(); return; }
   if (page != 2 || callOn || pairOn || sliding) return;
   if (inNav && !cruiseOn && navDir != "S" && navDir.length() && navDist > 0 && navDist < 200 && millis() - pageAt > 3000) {
     showPageAnimated(0, -1, 0);
@@ -916,40 +957,35 @@ void musicTick() {
   bool localProg = (!hidMusicMode && musicDurMs > 0 && musicPlaying) ||
                    (hidMusicMode && appleMedia.available && appleMedia.playback.known);
   static unsigned long musicProgDrawAt = 0;
-  if (localProg && millis() - musicProgDrawAt >= 500) {
+  if (localProg && millis() - musicProgDrawAt >= 1000) {
     musicProgDrawAt = millis();
-    if (musicStyle == 6) ms6TextDirty = true;            // FO-219：只重画时间胶囊，不全量
-    else if (musicStyle == 5) ms5ProgDirty = true;       // musicA.104：进度局部，禁全量 dirty
+    if (!musicLyricOverlay && (musicStyle == 0 || musicStyle == 1)) musicTimeDirty = true;
     else musicDirty = true;
   }
 
-  // 唱针缓动：原版·冷雾银 + FO-218 黑胶（与封面角解耦）
-  if (musicStyle == 0 || musicStyle == 6) {
+  // 样式 0 经典黑胶：Hi-Fi 唱针 A 顺滑落槽/抬起（独立局部矩形刷新）
+  if (musicStyle == 0 && !musicLyricOverlay) {
     float target = musicPlaying ? 1.0f : 0.0f;
     float d = target - tonearmT;
-    if (fabsf(d) > 0.001f) {
-      tonearmT += d * 0.18f;
+    if (fabsf(d) > 0.002f) {
+      tonearmT += d * 0.22f;
       if (tonearmT < 0) tonearmT = 0;
       if (tonearmT > 1) tonearmT = 1;
-      if (fabsf(target - tonearmT) < 0.01f) tonearmT = target;
-      if (musicStyle == 6) ms6ArmDirty = true;           // FO-219：只局部重画唱臂
-      else musicDirty = true;                             // 其他样式走 chrome 差分底
+      if (fabsf(target - tonearmT) < 0.012f) tonearmT = target;
+      m0ArmDirty = true;
     }
   }
 
-  // musicA.94：~28fps；周期全屏 12s/圈、黑胶 8s/圈
-  // musicA.103：全屏 chrome blit + COVER_HI=452
-  // musicA.104：全屏单独 60ms≈16.7fps 稳态；角仍按真实 dt 积分（不跳帧追赶式顿挫）
-  bool spinning = ((musicStyle == 0) || (musicStyle == 5) || (musicStyle == 6))
-                   && coverSpinEnabled && coverValid && coverImg && musicPlaying;
+  // 30+fps 局部刷屏旋转（样式 0 黑胶 / 样式 1 悬浮唱片 / 样式 3 顶部迷你盘）
+  const bool canSpin = !musicLyricOverlay && (musicStyle == 0 || musicStyle == 1 || musicStyle == 3)
+                       && coverSpinEnabled && coverValid && coverImg && musicPlaying;
   bool spinFrame = false;
-  if (spinning) {
+  if (canSpin) {
     unsigned long now = millis();
     if (!coverSpinAt) coverSpinAt = now;
     unsigned long dt = now - coverSpinAt;
-    const unsigned long spinMinMs = (musicStyle == 5) ? 60U : 36U;
-    if (dt >= spinMinMs) {
-      float period = (musicStyle == 6) ? 8000.0f : 12000.0f;
+    if (dt >= 30U) {                                   // ~33fps 局部 DMA 推屏
+      const float period = (musicStyle == 0) ? 9000.0f : 11000.0f;
       coverAngle += (float)dt * (2.0f * (float)PI / period);
       if (coverAngle > 2.0f * (float)PI) coverAngle -= 2.0f * (float)PI;
       coverSpinAt = now;
@@ -958,20 +994,21 @@ void musicTick() {
   } else {
     coverSpinAt = millis();
   }
-  if (musicDirty || ((musicStyle == 0 || musicStyle == 5) && !musicChromeReady)) {
+
+  if (musicDirty) {
     musicDirty = false;
-    drawMusic();                                         // 全量 + 重建静态层快照
-  } else if (musicStyle == 6) {
-    if (spinFrame || ms6ArmDirty || ms6TextDirty) {
-      drawMusicThemeVinylSpin();                         // 只重绘变化区域
-      needFlush = true;
-    }
-  } else if (musicStyle == 5) {
-    if (spinFrame) drawMusicFullscreenSpinFrame();       // 封面 + chrome + 进度
-    else if (ms5ProgDirty) drawMusicFullscreenProgOnly(); // 仅进度，不全量
-  } else if (spinFrame) {
-    drawMusicSpinFrame();                                // 原版：旋封面 + blit 静态 chrome
-    needFlush = true;
+    drawMusic();
+    return;
+  }
+  if (musicStyle == 0 && !musicLyricOverlay) {
+    if (spinFrame) drawMusicStyle0PartialSpin();
+    if (m0ArmDirty) drawMusicStyle0PartialTonearm();
+    if (musicTimeDirty) drawMusicStyle0PartialTime();
+  } else if (musicStyle == 1 && !musicLyricOverlay) {
+    if (spinFrame) drawMusicStyle1PartialSpin();
+    if (musicTimeDirty) drawMusicStyle1PartialTime();
+  } else if (musicStyle == 3 && spinFrame) {
+    drawMusicStyle3PartialSpin();
   }
 }
 

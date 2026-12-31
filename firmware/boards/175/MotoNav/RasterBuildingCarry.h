@@ -149,7 +149,11 @@ static inline void rasterClearRoofs(uint8_t *pixels,RasterHeader &h) {
   for(size_t i=0;i<h.bytes;i++) {
     uint8_t lo=pixels[i]&15,hi=pixels[i]>>4;
     if(lo>=4 && lo<=7) lo&=2;
+    else if(lo==9) lo=1;
+    else if(lo>=8) lo=0;
     if(hi>=4 && hi<=7) hi&=2;
+    else if(hi==9) hi=1;
+    else if(hi>=8) hi=0;
     pixels[i]=lo|(hi<<4);
   }
   h.buildings=false;

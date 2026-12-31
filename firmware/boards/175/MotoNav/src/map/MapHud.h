@@ -52,16 +52,24 @@ void dimRect(int x, int y, int w, int h, int r, int keep) {
   }
 }
 
+// musicA.217/231：底部路名/转向区渐变压暗托底（直接复用 LUT + 圆内裁切 + SRAM 行缓冲，零 powf 重复开销）
+void drawBottomScrim() {
+  dnGlassBottomScrim();
+}
+
 // 车速（浮在顶部）+ 测速牌
 void drawMapSpeed(bool over) {
   if (speedKmh < 0) return;
+  // musicA.217 读秒大徽接管顶部时车速/测速牌让位（层级：读秒>路名>车道/车速；超速仍有外圈红环）
+  if (tlTakeoverActive()) return;
   // musicA.28 起路口图浮窗压住上半屏：单位改到数字右侧同一行，测速牌挪到浮窗右上角（CrossImage.h）。
   // musicA.32 浮窗上沿下移到 96 后，车速数字（44 起、size4 约到 74）不再被窗口压住。
   const bool crossUI = crossReady();
   int sx = crossUI ? CX - 18 : (hasCam ? CX - 40 : CX);
   // musicA.135：鸟瞰等浅底上强制白字描边，避免主题 hud 深墨发黑
-  const uint16_t speedCol = over ? C_RED : (themeIdx == ST_VECTOR_3D_BIRDSEYE ? C_WHITE : TH.hud);
-  const uint16_t unitCol = over ? (uint16_t)0xFC10 : (themeIdx == ST_VECTOR_3D_BIRDSEYE ? C_WHITE : TH.hud);
+  const bool whiteHud = themeIdx == ST_VECTOR_3D_BIRDSEYE || themeIdx == ST_PRISM3D;
+  const uint16_t speedCol = over ? C_RED : (whiteHud ? C_WHITE : TH.hud);
+  const uint16_t unitCol = over ? (uint16_t)0xFC10 : (whiteHud ? C_WHITE : TH.hud);
   printOutlined(String(speedKmh), sx, 44, 4, speedCol);
   if (crossUI) printOutlined("km/h", sx + 46, 52, 1, unitCol);
   else printOutlined("km/h", sx, 80, 1, unitCol);
@@ -126,9 +134,8 @@ void drawMapLanes() {
   if (!visible) return;
   if (crossReady()) return;      // musicA.33：浮窗模式改由 drawCrossLanes() 画到卡片下方（须在浮窗之后）
   const int H = 30, MAXW = 210;
-  int lw = (int)(fminf(36.0f * H / 32, (float)MAXW / laneN) * laneN);
-  int y = hasCam ? 114 : 100;
-  dimRect(CX - lw / 2 - 9, y - 5, lw + 18, H + 10, 11, 70);
+  // musicA.217 读秒接管时车道条下移到大徽下方成组（徽底约 y130）；musicA.236 由 drawLanesAt 自绘方案 A 深色毛玻璃大胶囊
+  int y = tlTakeoverActive() ? 142 : (hasCam ? 114 : 100);
   drawLanesAt(CX, y, MAXW, H);
 }
 
@@ -138,8 +145,6 @@ void drawMapLanes() {
 void drawCrossLanes() {
   if (!(laneN > 0 && ringActive)) return;
   const int H = CROSS_LANE_H, MAXW = CROSS_LANE_MAXW;
-  int lw = (int)(fminf(36.0f * H / 32, (float)MAXW / laneN) * laneN);
-  const int y = CROSS_LANE_Y;
-  dimRect(CX - lw / 2 - 9, y - 4, lw + 18, H + 8, 10, 70);
+  const int y = crossLaneY();   // musicA.223 续作：随 inset 下沿（两段式尺寸）；musicA.236 方案 A 胶囊由 drawLanesAt 自绘
   drawLanesAt(CX, y, MAXW, H);
 }

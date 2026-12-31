@@ -42,19 +42,26 @@
 #include "src/display/RowWorker.h"
 #include "src/map/Tilt3D.h"                          // musicA.134 3D 鸟瞰（须早于 RasterRenderer / RouteRenderer）
 #include "src/map/Persp3D.h"                         // musicA.163 高德原生 3D 底图（须晚于 Tilt3D、早于 RasterRenderer）
+#include "src/map/MapfcRender.h"                     // musicA.185 样式18「晨昏双景」m04 语义帧（须早于 RasterRenderer）
 #include "src/map/RasterRenderer.h"
+#include "src/map/Bld3D.h"                        // musicA.227 样式19 矢量 3D 建筑棱柱引擎
 #include "src/map/RouteRenderer.h"
 #include "src/protocol/BulkReceiver.h"
 #include "src/power/BatteryPolling.h"
 #include "src/connectivity/Notifications.h"
 #include "src/map/MapPrimitives.h"
+#include "src/graphics/FestivalSkin.h"    // musicA.215 节日调色板（须早于 MapHud/CameraOverlay/HUD/Atmosphere）
 #include "src/map/MapHud.h"
 #include "src/map/CameraOverlay.h"
 #include "src/map/NavigationMarkers.h"
 #include "src/map/RadarEffects.h"
 #include "src/map/CrossImage.h"                 // musicA.26 路口放大图（bulk type 9），须在 MapHud/NavigationMarkers/RadarEffects 之后
+#include "src/graphics/Atmosphere.h"            // musicA.214 氛围粒子/挂件（须早于 MapFrame/CommandReceiver）
+#include "src/pages/CyclingPage.h"              // musicA.232 自行车健身三页码表（须早于 MapFrame/CommandReceiver）
+#include "src/pages/WatchfaceStudio.h"          // musicA.238 12 款纯黑 AMOLED 表盘工坊与长按表盘廊
 #include "src/map/MapFrame.h"
 #include "src/pages/NavigationPage.h"
+#include "src/connectivity/Wifi3DStream.h"
 #include "src/protocol/CommandReceiver.h"
 #include "src/connectivity/DeviceName.h"
 #include "src/diagnostics/RenderBenchmarks.h"
@@ -90,6 +97,7 @@ void setup() {
       pr.putInt("qspi", 80);
       pr.putBool("qspi80_v144", true);
     }
+    atmoLoad(pr);                              // musicA.214 氛围状态 NVS 恢复
     screenRot = pr.getInt("rot", 0) & 3;                            // v6.2 圆屏方向
     setScreenDeg(pr.getInt("rotd", screenRot * 90), false);         // v6.4 任意角度
     autoRotateLoad();                                      // musicA.110 / FO-260 自适应旋转 NVS
@@ -148,8 +156,9 @@ void setup() {
     dynBgStyle = pr.getUChar("bg_sty", 0) % 9;       // musicA.90：style 8 申花体育场白天
     dynBgSpeed = pr.getUChar("bg_spd", 18);
     dynBgAuto  = false;                                  // musicA.40：始终深色，忽略旧 bg_auto
-    musicStyle = pr.getUChar("mstyle", 0) % 8;           // FO-225b 音乐样式 0..7（默认原版）
-    musicBgMode = pr.getUChar("mbg", 1) % (MBG_MODE_MAX + 1);  // ui.6 封面风格化背景（默认放大虚化）
+    musicStyle = normalizeMusicStyle(pr.getUChar("mstyle", 0));  // musicA.237：0..3（旧 6→0, 7→2）
+    musicBgMode = pr.getUChar("mbg", 1) % (MBG_MODE_MAX + 1);  // 0 深黑 / 1 氛围流光(默认) / 2 封面柔焦 / 3 复古双色
+    beelineMode = pr.getUChar("bee_mode", 0) & 1;              // musicA.242：Beeline 极简导航两档（0纯净/1轻增强）
     pr.end();
     // musicA.80：开机品牌插入申花(=19)，旧「关闭」(=19) 迁到 20（只写块）
     if (needBootShMigrate) {
@@ -186,8 +195,9 @@ void setup() {
   gfx->flush();
   initRotSpan();                                                    // v6.4 任意角度用
   initDoubleBuffer();                                               // v2.2 双缓冲 + 核心 0 刷屏
+  wifi3dBootCheck();                                                // Dual-mode: BLE (default) or Wi-Fi 3D Stream
 
-  if (bootBrand != BootAnimation::Off && gfx->getFramebuffer()) {
+  if (!wifi3dMode && bootBrand != BootAnimation::Off && gfx->getFramebuffer()) {
     flushSync();                                          // zelda40.5：预热刷屏管线，吸收一次性 SPI 建立开销，避免淡入首帧被拖慢
     uint32_t bootAt = millis();
     while (millis() - bootAt < BootAnimation::duration(bootBrand)) {   // 塞尔达40周年特别版 3s，其余 1.9s
@@ -197,6 +207,7 @@ void setup() {
       uint32_t spent = millis() - frameAt;
       delay(spent < 33 ? 33 - spent : 1);
     }
+    BootAnimation::release();                             // musicA.251：释放开机动画临时 PSRAM（塞尔达 652KB / 申花 434KB）
   }
   // musicA.46：开机动画后、进待机前从 ffat 装回壁纸/吧唧（不依赖 BLE）
   mediaFlashLoading = true;
@@ -212,7 +223,18 @@ void setup() {
     Serial.printf("[FS] center sprites restored=%d\n", nCsp);
   }
   mediaFlashLoading = false;
+  if (wifi3dMode && wifi3dStart()) {
+    idlePowerOffReset(&idlePowerOffTimer, millis());
+    Serial.println(String("MotoNav Wi-Fi 3D Stream ready, firmware ") + FW_VERSION);
+    return;
+  }
+  if (wifi3dMode) {   // critical alloc / AP / task failure: fall back to BLE, don't half-enter Wi-Fi
+    wifi3dMode = false;
+    Serial.println("[WIFI3D] start failed, continuing in BLE mode");
+  }
   applyFace(faceId);                                   // v7.12.10 待机页可换表盘：按保存的 faceId 选背景
+  wfPreallocBufs();                                    // musicA.245：开机早期预分配表盘底图缓存与独立 JPEG 解码器，永不因运行期内存碎片丢图
+  wfLoadNvs();                                         // musicA.238 恢复 13 款暗夜 OLED 表盘 NVS 配置
   drawWaiting(WAIT_NOLINK);
   flushSync();
   needFlush = false;
@@ -292,8 +314,10 @@ bool idlePowerOffTick() {
   }
   idlePowerPollSupply();
   // Idle phone traffic does not count as navigation; external power inhibits off.
+  // In pure Wi-Fi 3D mode, BLE is off so treat active Wi-Fi stream client as connected!
+  const bool navConn = (bleConnected && bleAuthed) || (wifi3dMode && wifi3dClientConnected);
   const bool navigating = idlePowerOffNavigationActive(
-      bleConnected && bleAuthed, inNav, cruiseOn, navDir == "A");
+      navConn, inNav, cruiseOn, navDir == "A");
   const bool interacting = pairOn || pairReq || callOn || touchDown || dragging || sliding || powerMenuOn;
   if (!idlePowerOffDueOnBattery(&idlePowerOffTimer, millis(), navigating, interacting, &idlePowerSupply))
     return false;
@@ -323,7 +347,7 @@ void loop() {
   static uint32_t lyricConnectionEpoch = 0;
   if (lyricConnectionEpoch != mediaConnectionEpoch) {
     lyricConnectionEpoch = mediaConnectionEpoch; musicLyrics = false; lyricImageGeneration = 0;
-    imgs[12].showW = 0; imgs[12].showH = 0; imgs[12].recvId = -1; musicDirty = true;
+    clearLyricSlots(); musicDirty = true;
   }
   appleMedia.tick(bleConnected && bleAuthed && hidMusicMode, bleConnHandle, mediaConnectionEpoch, millis());
   static int lastControlMask = -1;
@@ -336,14 +360,14 @@ void loop() {
     if (lyricGeneration != appleMedia.generation || lyricTitleRevision != appleMedia.values[0].revision || lyricArtistRevision != appleMedia.values[1].revision) {
       lyricImageGeneration = 0;
       lyricGeneration = appleMedia.generation; lyricTitleRevision = appleMedia.values[0].revision; lyricArtistRevision = appleMedia.values[1].revision;
-      imgs[12].showW = 0; imgs[12].showH = 0; imgs[12].recvId = -1;
+      clearLyricSlots();
     }
     if (hidMusicMode) { musicHave = appleMedia.available && appleMedia.values[0].text.length(); musicPlaying = appleMedia.playback.known && appleMedia.playback.state == 1; }
   }
   static unsigned long mediaDrawAt = 0;
   if (hidMusicMode && appleMedia.available && millis() - mediaDrawAt >= 1000) {
     mediaDrawAt = millis();
-    if (musicStyle == 6) ms6TextDirty = true;            // FO-219：只刷新时间胶囊，避免每秒全量重画
+    if ((musicStyle == 0 || musicStyle == 1) && !musicLyricOverlay) musicTimeDirty = true;
     else musicDirty = true;
   }
   saveRotIfDue();                                      // v6.4
@@ -380,15 +404,53 @@ void loop() {
   if (!rxq) return;                          // musicA.117：PSRAM 队列未分配（不应发生）
   for (int i = 0; i < 30; i++) {
     bool got = false;
+    int claim = -1;
     portENTER_CRITICAL(&mux);
     if (rxTail != rxHead) {
-      local.len = rxq[rxTail].len;
-      memcpy(local.data, rxq[rxTail].data, local.len);
-      rxTail = (rxTail + 1) % RXQ_SLOTS;
-      got = true;
+      int occ = (rxHead - rxTail + RXQ_SLOTS) % RXQ_SLOTS;
+      if (occ <= RXQ_SLOTS / 2) {
+        // Claim by index only and copy outside: with the queue at most half
+        // full, a producer would need >24 arrivals during the ~us copy to
+        // wrap onto the claimed slot. Near-full bursts keep the bounded
+        // in-critical copy below.
+        claim = rxTail;
+        rxTail = (rxTail + 1) % RXQ_SLOTS;
+      } else {
+        local.len = rxq[rxTail].len;
+        if (local.len > RXQ_MAX) local.len = RXQ_MAX;
+        memcpy(local.data, rxq[rxTail].data, local.len);
+        rxTail = (rxTail + 1) % RXQ_SLOTS;
+        got = true;
+      }
     }
     portEXIT_CRITICAL(&mux);
+    if (claim >= 0) {
+      local.len = rxq[claim].len;
+      if (local.len > RXQ_MAX) local.len = RXQ_MAX;
+      memcpy(local.data, rxq[claim].data, local.len);
+      got = true;
+    }
     if (!got) break;
+    if (local.len == 0) continue;
+    // Defensive bulk-header validation at the call site: drop only the
+    // structurally impossible fragments BulkReceiver itself silently rejects
+    // (bad type/parts/seq/zero total). Coverage, off/len consistency and
+    // ACK/NACK ("K,type,id" / "N,type,id" via pendingAck) stay owned by
+    // BulkReceiver -- e.g. an off>=total fragment must reach it so the
+    // generation is poisoned and NACKed, not silently swallowed here.
+    if (local.data[0] == 'M') {
+      bool bulkOk = false;
+      if (local.len >= 15) {
+        int type = local.data[1];
+        int parts = local.data[3] | (local.data[4] << 8);
+        int seq = local.data[5] | (local.data[6] << 8);
+        uint32_t total = (uint32_t)local.data[7] | ((uint32_t)local.data[8] << 8) |
+                         ((uint32_t)local.data[9] << 16) | ((uint32_t)local.data[10] << 24);
+        bulkOk = type >= 1 && type <= 14 && parts >= 1 && parts <= 4096 &&
+                 seq < parts && total > 0;
+      }
+      if (!bulkOk) continue;
+    }
     handleMessage(local.data, local.len);
   }
 
@@ -400,8 +462,10 @@ void loop() {
   // 放在消息处理之后：BLE 不能被阻塞，同时要能立刻感知导航帧把屏保踢掉。
   // 屏保期间只保留触摸唤醒和 PWR 键，其余绘制全部跳过，帧率全给眼睛动画。
   {
-    const bool svBusy = sliding || dragging || powerMenuOn || callOn || pairOn ||
-                        fxOn || inNav || page != 0 || screenOff || touchDown;
+    // Wi-Fi mode disables the screensaver outright: its branch returns early
+    // and would starve wifi3dLoopTick() (idle fallback / exit / frames).
+    const bool svBusy = wifi3dMode || sliding || dragging || powerMenuOn || callOn || pairOn ||
+                        fxOn || inNav || cycActive() || wfUiActive() || page != 0 || screenOff || touchDown;
     if (svBusy) svActAt = millis();
     if (saverActive) {
       if (svBusy) {
@@ -509,13 +573,28 @@ void loop() {
   weatherTick();                                       // 首页天气仍请求/刷新；右滑页已改为吧唧
   badgeTick();                                         // 电子吧唧页（右滑进入）
   gTpmsTick();                                         // v7.12.9-ui.6 G 值 / 胎压页动画节拍
+  cycTick();                                           // musicA.232 自行车健身码表主节拍
   // FO-209：Infograph 全屏指针触摸中勿整页重画（色轨极重，会卡死划页）
   if (onWaitScreen && wxDirty && page == 0 && !inNav && !sliding && !fxOn && !callOn && !pairOn
       && !(centerFunc == 2 && (touchDown || dragging))) {
     wxDirty = false;                                   // v7.13.1 待机时天气数据/中文位图才到：重画待机屏补上天气
     drawWaiting(waitSt);
   }
-  if (inNav && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding) {
+  if (wifi3dMode) {
+    wifi3dLoopTick();
+    if (powerMenuOn) { drawPowerMenu(); frameIsMap = false; needFlush = true; }
+    if (needFlush && !sliding) {
+      if (frameIsMap) flushAsync(); else flushSync();
+      needFlush = false;
+      frameIsMap = false;
+    }
+    idlePowerOffTick();
+    delay(1);
+    return;
+  }
+  if (inNav && tlOverlayDirty()) navDirty = true;   // musicA.217 读秒秒变先整帧重绘防大数字残影
+  if (inNav || callOn || pairOn || powerMenuOn || cycActive()) wfAbortUi();
+  if (inNav && !cycActive() && navDirty && !fxOn && !callOn && !pairOn && page == 0 && !sliding) {
     drawNavFrame();
     navDirty = false;
   }
@@ -565,5 +644,5 @@ void loop() {
     frameIsMap = false;
   }
   idlePowerOffTick();
-  delay(mapNow ? 1 : 10);
+  delay((mapNow || wfNeedsFastLoop()) ? 1 : 10);
 }

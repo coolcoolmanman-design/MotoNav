@@ -33,7 +33,7 @@ static inline bool rasterCheck(const uint8_t *p, uint32_t len, RasterHeader &h, 
   while (pos<len && count<n) {
     uint8_t b=p[pos++]; uint32_t run=(b>>4)+1;
     if ((b>>4)==15) { if (pos>=len) return false; run=16+p[pos++]; }
-    if ((!h.palette && (b&15)>(h.buildings ? 7 : 3)) || run>n-count) return false;
+    if ((!h.palette && (b&15)>(h.buildings ? 12 : 3)) || run>n-count) return false;
     count+=run;
   }
   if (count!=n) return false;

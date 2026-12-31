@@ -28,6 +28,8 @@
 // BLE 连接态内部堆 largest 仅 18.4KB，WiFi SoftAP init 需要更大连续块（0x3001 失败根因）。
 // 解压速度略降（PSRAM 延迟），对偶发解压场景可接受。
 // 必须在 miniz.h 之后、BootAnimation.h 之前定义。
+// 分配失败不锁死：g 为空时每次调用都重试（PSRAM/内部 RAM 后来腾出空间即可恢复），
+// 调用方若把返回值缓存下来（如 mapfc_set_inflater），须在为空时后续再调本函数重试装入。
 inline tinfl_decompressor *motonavSharedInflater() {
   static tinfl_decompressor *g = nullptr;
   if (!g) {
@@ -73,6 +75,9 @@ String pendingBgCfgAck;
 String pendingBgCachedAck;      // musicA.46：BGR,cached,1
 String pendingBadgeCachedAck;   // musicA.46：BDG,cached,<mask>
 String pendingCoverSpinAck;               // v7.12.10 音乐封面旋转开关回执 RC,<0/1>
+String pendingMbgAck;                     // musicA.251：独立封面背景回执 MBG,<mode>（防被 pushAll 覆盖）
+String pendingMsAck;                      // musicA.251：独立音乐风格回执 MS,<id>
+String pendingAtmoAck;                    // musicA.252：独立氛围回执 ATMO,<p>,<d>,<h>,<m>,<sb>
 String pendingLpAck;                      // musicA.50/106：LP / LPA / PBO / IDLEOFF 回执
 String pendingCspCachedAck;               // musicA.50：CSP,cached,1
 inline uint16_t slotColor(uint16_t def, uint16_t user) { return user ? user : def; }   // 0 = 自动默认（各页共用，StatusWidgets 早于 HomePage 包含）
@@ -265,7 +270,7 @@ float mapCamLockH[MCAM_MAX];  // v4.0 放图标时的地图朝向：之后固定
 uint8_t laneBg[8], laneFr[8]; // 每条车道的背景方向码、推荐方向码（0xF = 不推荐）
 
 // ===== 文字图片（手机渲染好的 4 位灰度图）=====
-#define IMG_SLOTS 13           // 0 = 路名，1 = 底部信息，2 = 来电人名字，3/4 = 天气地名和风湿度，5/6 = 音乐歌名和歌手
+#define IMG_SLOTS 15           // 0=路名 1=底栏 2=来电 3/4=天气 5/6=歌名/歌手 12/13/14=三行同步歌词
 #define IMG_MAX   8192        // 每张图最多字节数
 struct TextImg {
   uint8_t *show;              // 正在显示的图
@@ -274,54 +279,65 @@ struct TextImg {
   int recvId; uint16_t recvW; uint8_t recvH; uint8_t recvParts; uint32_t recvMask;
 };
 TextImg imgs[IMG_SLOTS];
+inline void clearLyricSlots() {
+  for (int s = 12; s <= 14; s++) {
+    imgs[s].showW = 0; imgs[s].showH = 0; imgs[s].recvId = -1;
+    imgs[s].recvMask = 0; imgs[s].recvParts = 0;
+  }
+}
 AppleMediaClient appleMedia;
 volatile uint32_t mediaConnectionEpoch = 0;
 uint32_t lyricImageGeneration = 0; uint16_t lyricImageTitleRevision = 0, lyricImageArtistRevision = 0;
 bool musicLyrics = false;                  // #ML,0/1; never persist an enabled default
 bool musicDirty = true;
 bool musicHave = false, musicPlaying = false;
-// ===== v7.12.10-cover / zelda40.9-musicA：音乐封面 bulk type 5（手机 CVR）=====
-// musicA.5：仍 128 协议；载入一次双线性+轻锐化；旋帧定点最近邻。
-// musicA.10：纯圆裁封面（无黑胶环）+ 封面取色氛围底 + 动态唱针。
-// musicA.103：COVER_HI 对齐全屏转动直径（2×226），旋帧 scale≈1 去马赛克；
-//             原版盘径 224 从此 HI 降采样，仍最近邻、不回双线性旋帧。
+// ===== musicA.237：音乐封面 bulk type 5（CVR v1 128² zlib + CVR v2 240² 高清 JPEG）=====
 #define COVER_PX 128
-#define COVER_DISC_R 112                               // 纯圆封面半径（居中偏上）
-#define COVER_DISC_CY 120                              // 封面圆心 y；底缘≈232，贴近 chrome
-#define COVER_HI 452                                   // =2*MS5_FULL_R；全屏旋 scale≈1
-#define COVER_MAX (6 + COVER_PX * COVER_PX * 2 + 64)   // 'CVR' 头(6) + RGB565 方图 + 余量
-#define MUSIC_CHROME_Y0 220                            // 歌名/键所在下半区（含全屏 scrim）
-uint16_t *coverImg = nullptr;              // PSRAM：COVER_PX*COVER_PX RGB565（解码原图）
-uint16_t *coverHi = nullptr;               // PSRAM：COVER_HI*COVER_HI 双线性放大缓存
+#define COVER_DEC_PX 240                               // 原生 240×240 高清封面，无需 452² 放大缓存
+#define COVER_DISC_R 112                               // 兼容保留常量
+#define COVER_DISC_CY 120
+#define COVER_HI 452                                   // 仅旧 App v1 128² 兜底用
+#define COVER_MAX 40960                                // 兼容 v1 (32.8KB) 与 v2 JPEG (~12-30KB)
+#define MUSIC_CHROME_Y0 220
+uint16_t *coverImg = nullptr;              // PSRAM：COVER_DEC_PX² RGB565（解码原图）
+uint16_t *coverHi = nullptr;               // PSRAM：仅旧 v1 使用；v2 240² 不分配省 408KB
 int coverW = 0, coverH = 0;
 bool coverValid = false;
 bool coverHiReady = false;
-// musicA.39 封面轮播邻封：上一首封面历史（换歌时拷贝）；下一首 AMS 不提供 → 用占位/色偏变体
+uint32_t coverGen = 0;                     // musicA.244：仅新封面到达/清除时递增（替代被 musicTick 刷写的 coverSpinAt）
+// musicA.39 兼容历史槽
 uint16_t *coverPrevImg = nullptr;
 int coverPrevW = 0, coverPrevH = 0;
 bool coverPrevValid = false;
-float coverAngle = 0.0f;                   // 弧度；播放中慢旋，暂停停转
+float coverAngle = 0.0f;                   // 弧度；播放中 30+fps 丝滑旋转，暂停停转
 unsigned long coverSpinAt = 0;
-bool coverSpinEnabled = true;              // v7.12.10 音乐封面是否旋转（App 经 #RC 下发，NVS 持久化）
-uint16_t coverAmbient = 0x1082;            // 封面主色氛围底（载入时采样）
-float tonearmT = 0.0f;                     // 0=暂停抬离，1=播放落边
+bool coverSpinEnabled = true;              // 音乐封面是否旋转（App 经 #RC 下发，NVS 持久化）
+uint16_t coverAmbient = 0x1082;            // 封面暗底兜底色
+uint16_t coverPrimary = 0x35DF;            // 封面主饱和色（氛围流光/复古双色/骑行音乐页）
+uint16_t coverSecondary = 0x1127;          // 封面辅色
+uint16_t coverAccent = 0x5EBF;             // 封面高亮强调色（进度弧/单行歌词）
+float tonearmT = 0.0f;                     // 0=暂停抬离，1=播放落槽
 bool musicChromeReady = false;
-uint16_t *musicChrome = nullptr;           // PSRAM：底区 overlay；0=透明
-// musicA.38 / FO-218 / FO-225b 音乐样式：0 原版·冷雾银 / 1 封面轮播 / 2 柔光立体 /
-// 3 歌词主导 / 4 极简仪表 / 5 全屏转动封面 / 6 黑胶唱片 / 7 封面流 Cover Flow
-// App 经 #MS,<id> 下发，NVS 持久化；切换后 musicDirty 整页重画。
+uint16_t *musicChrome = nullptr;
+bool musicLyricOverlay = false;            // musicA.237：样式 0/1/2 一键切入沉浸 3 行滚动歌词
+bool musicTimeDirty = false;               // musicA.237：仅刷新底部时间/进度局部，不整页重画
+// musicA.237：整合为 4 套旗舰风格
+//   0 = 经典黑胶（Hi-Fi 唱针）  1 = 悬浮唱片  2 = 封面流 Cover Flow  3 = 沉浸歌词
+inline uint8_t normalizeMusicStyle(uint8_t raw) {
+  if (raw == 6) return 0;                  // 旧黑胶 → 0 经典黑胶
+  if (raw == 7) return 2;                  // 旧封面流 → 2 封面流
+  if (raw == 3) return 3;                  // 旧歌词主导 → 3 沉浸歌词
+  return (uint8_t)(raw % 4);
+}
 uint8_t musicStyle = 0;
 
-// ===== FO-225b / musicA.75：主题 7「封面流 Cover Flow」=====
-// App 预下发 3 张 64² 真封面（bulk type 12），固件循环铺 7 个卡位做透视卡组。
-// 槽 0=上一首 / 1=当前 / 2=下一首候选；AMS 拿不到真实下一首封面，slot 2 由 App
-// 用最近播放历史 / 本地曲库的另一张真专辑封面填充，切歌后手机会重发队列覆盖。
-#define CFQ_PX       64
+// ===== musicA.237：主题 2「封面流 Cover Flow」3 张高清 128² JPEG 封面队列 =====
+#define CFQ_PX       128
 #define CFQ_SLOTS    3
 #define CFQ_HDR      5
 #define CFQ_ENTRY    3
 #define CFQ_RAW      (CFQ_PX * CFQ_PX * 2)
-#define CFQ_MAX      (CFQ_HDR + CFQ_SLOTS * (CFQ_ENTRY + CFQ_RAW + 64))
+#define CFQ_MAX      36864             // 兼容 v1 (24.6KB) 与 v2 (3×128² JPEG ~15-28KB)
 uint16_t *cfCovers[CFQ_SLOTS] = {nullptr, nullptr, nullptr};
 bool cfSlotOk[CFQ_SLOTS] = {false, false, false};
 int cfShift = 0;                       // 本地队列滚动一格，等手机重发队列后归零
@@ -330,7 +346,8 @@ int cfShift = 0;                       // 本地队列滚动一格，等手机�
 #define CF_BAND_Y 76
 #define CF_BAND_W 318
 #define CF_BAND_H 220
-uint16_t *cfBandBg = nullptr;          // PSRAM：干净背景带快照（拖动帧反复恢复）
+uint16_t *cfBandBg = nullptr;          // PSRAM：干净背景带快照（318×220×2≈139.9KB，拖动帧反复恢复）
+void cfReleaseResident();              // MusicThemes.h：离开封面流释放 cfBandBg/cfFallback/占位图（约 188KB）
 float cfPhase = 0.0f;                  // -1..1：卡组位移格数，0 = 当前居中
 float cfStartPhase = 0.0f;
 bool cfGesture = false;                // 手指正在拖卡组

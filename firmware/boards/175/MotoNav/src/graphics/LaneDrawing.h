@@ -125,7 +125,89 @@ void laneRender() {
 
 void drawLanes(int y0) { drawLanesAt(CX, y0, 300, 32); }
 
-// v2.1 在指定位置画车道：cx = 中心 x，maxW = 最大总宽，h = 高度
+// musicA.236 方案 A：整体深色毛玻璃圆角胶囊（内填 + 1px 冰白/浅蓝连续圆角描边，零双重叠加）
+static inline int laneCornerInset(int dy, int h, int r) {
+  if (dy < r) { int ry = r - 1 - dy; return r - (int)sqrtf((float)(r * r - ry * ry)); }
+  if (dy >= h - r) { int ry = dy - (h - r); return r - (int)sqrtf((float)(r * r - ry * ry)); }
+  return 0;
+}
+
+static void laneGlassCapsule(int x0, int y0, int w, int h, int r,
+                             uint16_t fill, int fillA, uint16_t edge, int edgeA) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || w <= 0 || h <= 0) return;
+  if (r > w / 2) r = w / 2;
+  if (r > h / 2) r = h / 2;
+  for (int dy = 0; dy < h; dy++) {
+    const int y = y0 + dy;
+    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+    const int ins = laneCornerInset(dy, h, r);
+    const int xa = max(0, x0 + ins), xb = min(LCD_WIDTH - 1, x0 + w - 1 - ins);
+    if (xb < xa) continue;
+    const int prevIns = dy > 0 ? laneCornerInset(dy - 1, h, r) : ins;
+    const int nextIns = dy + 1 < h ? laneCornerInset(dy + 1, h, r) : ins;
+    const int innerL = x0 + max(prevIns, nextIns);
+    const int innerR = x0 + w - 1 - max(prevIns, nextIns);
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    const bool capRow = (dy == 0 || dy == h - 1);
+    for (int x = xa; x <= xb; x++) {
+      const bool isBorder = capRow || x == xa || x == xb || x < innerL || x > innerR;
+      if (isBorder && edgeA > 0) {
+        row[x] = blend565(row[x], edge, edgeA);
+      } else {
+        row[x] = blend565(row[x], fill, fillA);
+      }
+    }
+  }
+}
+
+// musicA.236 推荐车道垂直渐变圆角高亮块（带 1px 亮薄荷连续细边）
+static void laneGradPlate(int x0, int y0, int w, int h, int r,
+                          uint16_t colTop, uint16_t colBot, int alpha,
+                          uint16_t edge, int edgeA) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || w <= 0 || h <= 0) return;
+  if (r > w / 2) r = w / 2;
+  if (r > h / 2) r = h / 2;
+  for (int dy = 0; dy < h; dy++) {
+    const int y = y0 + dy;
+    if ((unsigned)y >= (unsigned)LCD_HEIGHT) continue;
+    const int t = h > 1 ? (dy * 255) / (h - 1) : 0;
+    const uint16_t col = blend565(colTop, colBot, t);
+    const int ins = laneCornerInset(dy, h, r);
+    const int xa = max(0, x0 + ins), xb = min(LCD_WIDTH - 1, x0 + w - 1 - ins);
+    if (xb < xa) continue;
+    const int prevIns = dy > 0 ? laneCornerInset(dy - 1, h, r) : ins;
+    const int nextIns = dy + 1 < h ? laneCornerInset(dy + 1, h, r) : ins;
+    const int innerL = x0 + max(prevIns, nextIns);
+    const int innerR = x0 + w - 1 - max(prevIns, nextIns);
+    uint16_t *row = fb + (size_t)y * LCD_WIDTH;
+    const bool capRow = (dy == 0 || dy == h - 1);
+    for (int x = xa; x <= xb; x++) {
+      uint16_t px = (alpha >= 255) ? col : blend565(row[x], col, alpha);
+      if (edgeA > 0 && (capRow || x == xa || x == xb || x < innerL || x > innerR))
+        px = blend565(px, edge, edgeA);
+      row[x] = px;
+    }
+  }
+}
+
+// musicA.236 相邻非推荐车道之间的柔和半透明竖虚线
+static void laneDashedDivider(int dx, int yStart, int yEnd, uint16_t col, int alpha) {
+  uint16_t *fb = gfx->getFramebuffer();
+  if (!fb || (unsigned)dx >= (unsigned)LCD_WIDTH) return;
+  for (int y = yStart; y < yEnd; y += 8) {
+    for (int k = 0; k < 4 && (y + k) < yEnd; k++) {
+      const int yy = y + k;
+      if ((unsigned)yy < (unsigned)LCD_HEIGHT) {
+        uint16_t &dst = fb[(size_t)yy * LCD_WIDTH + dx];
+        dst = blend565(dst, col, alpha);
+      }
+    }
+  }
+}
+
+// v2.1 / musicA.236 方案 A：在指定位置画车道（整体深色毛玻璃大胶囊 + 绿底高亮推荐格 + 非推荐浅银白箭头）
 void drawLanesAt(float centerX, float y0, float maxW, float h) {
   if (laneN <= 0) return;
   if (!laneCol) {
@@ -137,14 +219,30 @@ void drawLanesAt(float centerX, float y0, float maxW, float h) {
     if (!laneCol || !laneA) return;
   }
   float lw = fminf(36 * h / 32, maxW / laneN);
-  float x0 = centerX - lw * laneN / 2;
+  float totalW = lw * laneN;
+  float x0 = centerX - totalW / 2;
+  // 0a. 整体高对比深海蓝黑毛玻璃大胶囊（86% 不透明 + 1px 冰白细描边，白路/亮图上清晰衬托全部车道）
+  laneGlassCapsule(rnd(x0 - 7), rnd(y0 - 5), rnd(totalW + 14), rnd(h + 10), 12,
+                   0x08A4, 220, 0xFFFF, 96);
+  // 0b. 相邻非推荐车道之间的柔和竖虚线分隔
+  for (int i = 1; i < laneN; i++) {
+    if (laneFr[i - 1] != 0xF || laneFr[i] != 0xF) continue;
+    laneDashedDivider(rnd(x0 + lw * i), rnd(y0 + 3), rnd(y0 + h - 3), 0xCEFE, 74);
+  }
+  // 0c. 推荐车道逐格青绿渐变高亮块（#10B487 → #097E5F + 亮薄荷细边）
+  for (int i = 0; i < laneN; i++)
+    if (laneFr[i] != 0xF)
+      laneGradPlate(rnd(x0 + lw * i + 2), rnd(y0 - 2), rnd(lw - 4), rnd(h + 4), 8,
+                    0x15B0, 0x0BEB, 245, 0xA79A, 135);
   // 1. 记录所有车道的图形
   primN = 0; recIcon = true;
   for (int i = 0; i < laneN; i++) {
     float cx = x0 + lw * (i + 0.5f);
     bool rec = laneFr[i] != 0xF;
-    drawLaneGlyph(cx, y0, h, laneFlags(laneBg[i]), rec ? C_SEP : C_DIM);   // 底层：这条车道能走的方向
-    if (rec) drawLaneGlyph(cx, y0, h, laneFlags(laneFr[i]), C_WHITE);       // 推荐方向：白色
+    // 底层：非推荐车道在深底上用柔和浅银白（#DAE6F4）；组合推荐车道未推荐分支用柔和薄荷绿（#78D8B6）
+    if (!rec || laneBg[i] != laneFr[i])
+      drawLaneGlyph(cx, y0, h, laneFlags(laneBg[i]), rec ? 0x7ED6 : 0xDF3E);
+    if (rec) drawLaneGlyph(cx, y0, h, laneFlags(laneFr[i]), C_WHITE);       // 推荐方向：纯白压顶
   }
   recIcon = false;
   // 2. 和上次一样就用缓存，否则重新计算
@@ -168,7 +266,4 @@ void drawLanesAt(float centerX, float y0, float maxW, float h) {
       }
     }
   }
-  // 4. 车道之间的虚线
-  for (int i = 1; i < laneN; i++)
-    for (float y = y0; y < y0 + h; y += 8) gfx->drawFastVLine(rnd(x0 + lw * i), rnd(y), 4, C_SEP);
 }
