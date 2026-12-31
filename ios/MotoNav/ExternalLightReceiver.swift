@@ -112,6 +112,7 @@ final class ExternalLightStore: ObservableObject {
             case 1: fwDir = 1
             case 2: fwDir = 4
             case 3: fwDir = 2
+            case 4: fwDir = 3 // 掉头→固件码3(槽位3)
             default:
                 let d = NaviBridge.shared.uiDir
                 fwDir = (d == "L" || d == "SL") ? 1 : ((d == "R" || d == "SR") ? 2 : 4)
@@ -603,14 +604,14 @@ final class ExternalLightReceiver: ObservableObject {
         return (state, sec, dir, dist)
     }
 
-    /// 归一化方向：1=左 2=直 3=右 0=未知（与高德车机版 60073 对齐）
+    /// 归一化方向：1=左 2=直 3=右 4=掉头 0=未知（桥接 dirRaw=7 已校准为掉头→4）
     private static func parseDir(_ val: Any?) -> Int {
         if let n = intVal(val) {
             switch n {
             case 1: return 1    // 左转
             case 2: return 2    // 直行
             case 3: return 3    // 右转
-            case 4: return 2    // 掉头/直行兜底
+            case 4: return 4    // 掉头
             default: return 0
             }
         }
@@ -641,6 +642,7 @@ final class ExternalLightReceiver: ObservableObject {
         case 1: return "左"
         case 2: return "直"
         case 3: return "右"
+        case 4: return "掉头"
         default: return "灯"
         }
     }

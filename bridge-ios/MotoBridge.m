@@ -830,10 +830,11 @@ const MotoBridgeProbeEntry *MotoBridgeProbeValidate(void) {
     return &entry;
 }
 
-// 方向码（内层 type 1..6,8）→ 协议 dir（1左/2直/3右/0未知），推断待实测
+// 方向码 → 协议 dir（1左/2直/3右/4掉头/0未知）；7=掉头已实机校准(2026-12-31)，其余推断待校准
 static int MotoBridgeMapDir(int32_t type) {
     switch (type) {
-        case 1: case 7: return 1;
+        case 1: return 1;
+        case 7: return 4; // 掉头(实测 dirRaw=7)
         case 2: return 3;
         case 3: case 4: case 5: case 6: case 8: return 2;
         default: return 0;
