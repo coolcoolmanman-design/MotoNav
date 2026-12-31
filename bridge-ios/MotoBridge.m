@@ -127,6 +127,7 @@ static NSString *gValidateDiag = @"not-run";
 static long gEvtHorus = 0;      // HorusNaviManager 代理事件数
 static long gEvtCruiseHook = 0; // WCPCruiseWrapper/BaseModel Hook 事件数
 static NSString *gLastEvtType = @"-";
+static NSString *gRegDiag = @"pending"; // Horus 代理注册状态（诊断）
 @implementation MotoBridgeState
 @end
 
@@ -152,6 +153,7 @@ static void MotoBridgeEmit(NSString *type, NSArray<NSDictionary *> *nodes) {
     payload[@"cruiseSrc"] = st.cruiseSrc ?: @"none";
     payload[@"evt"] = [NSString stringWithFormat:@"h%ld c%ld last=%@",
                        gEvtHorus, gEvtCruiseHook, gLastEvtType ?: @"-"];
+    payload[@"reg"] = gRegDiag ?: @"pending";
     if (st.speedKmh >= 0) payload[@"speedKmh"] = @(st.speedKmh);
 
     if (nodes.count) {
@@ -259,23 +261,76 @@ static void MotoBridgeHandleEventDict(NSDictionary *dict) {
 }
 @end
 
-static void MotoBridgeRegisterHorusDelegate(void) {
-    Class mgrClass = objc_getClass("HorusNaviManager");
-    if (!mgrClass) return;
-    id mgr = nil;
-    if ([mgrClass respondsToSelector:@selector(sharedInstance)])
-        mgr = [mgrClass performSelector:@selector(sharedInstance)];
-    if (![mgr respondsToSelector:@selector(addEventDelegate:)]) return;
+// 前向声明（定义在下方巡航 Hook 一节）
+static void MotoBridgeSwizzle(Class cls, SEL sel, IMP replacement, IMP *original);
+static void MotoBridgeCruiseEvent(id self, SEL _cmd, id event);
+static void MotoBridgeCruiseJSON(id self, SEL _cmd, id json);
+static IMP gOrigCruiseEvent;
+static IMP gOrigCruiseJSON;
 
-    static MotoBridgeDelegate *delegate;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        delegate = [MotoBridgeDelegate new];
-        // 若高德侧以协议校验代理，补挂 HorusNaviEventDelegate 协议。
-        Protocol *proto = objc_getProtocol("HorusNaviEventDelegate");
-        if (proto) class_addProtocol([MotoBridgeDelegate class], proto);
+// 注册 Horus 代理。崩溃日志实证（v2，2026-12-31 09:14 .ips）：constructor
+// 主队列 block 里过早调用 sharedInstance/addEventDelegate，高德内部未初始化完
+// 调到空函数指针（blr x8, EXC_BAD_ACCESS at 0x0）。故注册必须延迟到
+// DidFinishLaunching 后数秒重试（见 MotoBridgeScheduleRegister），且全程
+// @try 兜底 + 返回值校验，失败只记诊断不崩宿主。返回 YES=注册成功。
+static BOOL MotoBridgeRegisterHorusDelegate(void) {
+    @try {
+        Class mgrClass = objc_getClass("HorusNaviManager");
+        if (!mgrClass) { gRegDiag = @"no-class"; return NO; }
+        if (![mgrClass respondsToSelector:@selector(sharedInstance)]) {
+            gRegDiag = @"no-shared-sel"; return NO;
+        }
+        id mgr = [mgrClass performSelector:@selector(sharedInstance)];
+        if (!mgr) { gRegDiag = @"shared-nil"; return NO; }
+        if (![mgr respondsToSelector:@selector(addEventDelegate:)]) {
+            gRegDiag = @"no-add-sel"; return NO;
+        }
+        static MotoBridgeDelegate *delegate;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            delegate = [MotoBridgeDelegate new];
+            // 若高德侧以协议校验代理，补挂 HorusNaviEventDelegate 协议。
+            Protocol *proto = objc_getProtocol("HorusNaviEventDelegate");
+            if (proto) class_addProtocol([MotoBridgeDelegate class], proto);
+        });
+        [mgr performSelector:@selector(addEventDelegate:) withObject:delegate];
+        gRegDiag = @"ok";
+        MotoBridgeLog(@"horus delegate registered");
+        return YES;
+    } @catch (NSException *e) {
+        gRegDiag = [NSString stringWithFormat:@"exception:%@", e.reason ?: @"?"];
+        MotoBridgeLog([NSString stringWithFormat:@"register exception: %@", e.reason]);
+        return NO;
+    }
+}
+
+// 延迟注册：等 DidFinishLaunching 后再等数秒，高德内部初始化完成后再碰
+// HorusNaviManager；失败按 2/5/10/20/40s 退避重试，成功即停。
+// 巡航 Hook 的 swizzle 与注册同批延迟（类方法表替换本身安全，但统一时序）。
+static void MotoBridgeScheduleRegister(void) {
+    static int attempt = 0;
+    static const double delays[] = {2, 5, 10, 20, 40};
+    if (attempt >= (int)(sizeof(delays) / sizeof(delays[0]))) {
+        if (![gRegDiag isEqualToString:@"ok"])
+            gRegDiag = [NSString stringWithFormat:@"gave-up:%@", gRegDiag];
+        return;
+    }
+    double delay = delays[attempt++];
+    gRegDiag = [NSString stringWithFormat:@"pending-%ds", (int)delay];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @try {
+            MotoBridgeSwizzle(objc_getClass("WCPCruiseWrapper"),
+                              @selector(onNaviEvent:),
+                              (IMP)MotoBridgeCruiseEvent, &gOrigCruiseEvent);
+            MotoBridgeSwizzle(objc_getClass("WCPCruiseBaseModel"),
+                              @selector(onNaviEventWithJsonString:),
+                              (IMP)MotoBridgeCruiseJSON, &gOrigCruiseJSON);
+        } @catch (NSException *e) {
+            MotoBridgeLog([NSString stringWithFormat:@"swizzle exception: %@", e.reason]);
+        }
+        if (!MotoBridgeRegisterHorusDelegate()) MotoBridgeScheduleRegister();
     });
-    [mgr performSelector:@selector(addEventDelegate:) withObject:delegate];
 }
 
 // MARK: - 巡航 JSON Hook（WCPCruiseWrapper / WCPCruiseBaseModel）
@@ -288,7 +343,7 @@ static void MotoBridgeSwizzle(Class cls, SEL sel, IMP replacement, IMP *original
     method_setImplementation(m, replacement);
 }
 
-static IMP gOrigCruiseEvent = NULL;
+
 static void MotoBridgeCruiseEvent(id self, SEL _cmd, id event) {
     gEvtCruiseHook++;
     MotoBridgeHandleEventDict(MotoBridgeDictFromEvent(event));
@@ -296,7 +351,7 @@ static void MotoBridgeCruiseEvent(id self, SEL _cmd, id event) {
         ((void (*)(id, SEL, id))gOrigCruiseEvent)(self, _cmd, event);
 }
 
-static IMP gOrigCruiseJSON = NULL;
+
 static void MotoBridgeCruiseJSON(id self, SEL _cmd, id json) {
     gEvtCruiseHook++;
     MotoBridgeHandleEventDict(MotoBridgeDictFromEvent(json));
@@ -581,13 +636,19 @@ static void MotoBridgeInit(void) {
       @try {
         MotoBridgeLog(@"bridge init");
         (void)MotoBridgeProbeValidate();
-        MotoBridgeRegisterHorusDelegate();
-        MotoBridgeSwizzle(objc_getClass("WCPCruiseWrapper"),
-                          @selector(onNaviEvent:),
-                          (IMP)MotoBridgeCruiseEvent, &gOrigCruiseEvent);
-        MotoBridgeSwizzle(objc_getClass("WCPCruiseBaseModel"),
-                          @selector(onNaviEventWithJsonString:),
-                          (IMP)MotoBridgeCruiseJSON, &gOrigCruiseJSON);
+        // 注册延迟到启动完成之后（见 MotoBridgeRegisterHorusDelegate 注释：
+        // constructor 期过早注册曾空指针闪退）。constructor 时 App 尚未
+        // DidFinishLaunching，先挂通知；若已启动完成则直接排程。
+        if ([UIApplication sharedApplication].applicationState == UIApplicationStateActive) {
+            MotoBridgeScheduleRegister();
+        } else {
+            [[NSNotificationCenter defaultCenter]
+                addObserverForName:UIApplicationDidFinishLaunchingNotification
+                            object:nil queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *n) {
+                MotoBridgeScheduleRegister();
+            }];
+        }
 
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
         [nc addObserverForName:@"CARPLAY_NOTIFICATION_ENTER_CRUISE"

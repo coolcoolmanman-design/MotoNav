@@ -14,7 +14,9 @@
   vec-empty / vec-copy-fail / ok e<元素> i<内层> s<状态> n<节点> f<过滤>
   raw<首状态码> dt<首灯剩余秒> / exception:*）、`cruiseSrc`
   （cruise 置位来源：event-active / navi-event / carplay-enter / none 等）、
-  `evt`（Horus 事件数 h / 巡航 Hook 事件数 c / 最近事件类型 last）。
+  `evt`（Horus 事件数 h / 巡航 Hook 事件数 c / 最近事件类型 last）、`reg`（Horus 代理注册状态）。
+- 修启动闪退（v2 .ips 实证：constructor 期过早注册调空函数指针）：注册延迟到
+  DidFinishLaunching 后 2/5/10/20/40s 退避重试，sharedInstance 校验 + @try 兜底。
 - 探针读取逻辑不变（只在 cruise==YES 时读、全链路安全读）。
 
 ### iOS 接收端

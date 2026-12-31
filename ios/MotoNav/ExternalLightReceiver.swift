@@ -42,6 +42,7 @@ final class ExternalLightStore: ObservableObject {
     @Published private(set) var bridgeProbe = ""
     @Published private(set) var bridgeCruiseSrc = ""
     @Published private(set) var bridgeEvt = ""
+    @Published private(set) var bridgeReg = ""
     var bridgeSummary: String {
         guard bridgeLastAt != .distantPast, Date().timeIntervalSince(bridgeLastAt) < 10 else { return "" }
         let cruiseTag = bridgeCruise == true ? "巡航中" : (bridgeCruise == false ? "待机" : "在线")
@@ -50,15 +51,18 @@ final class ExternalLightStore: ObservableObject {
         let probeTag = bridgeProbe.isEmpty ? "" : " probe=\(bridgeProbe)"
         let srcTag = bridgeCruiseSrc.isEmpty ? "" : " src=\(bridgeCruiseSrc)"
         let evtTag = bridgeEvt.isEmpty ? "" : " evt=\(bridgeEvt)"
-        return " | 桥接:\(cruiseTag)\(nodeTag)\(distTag)\(probeTag)\(srcTag)\(evtTag)"
+        let regTag = bridgeReg.isEmpty ? "" : " reg=\(bridgeReg)"
+        return " | 桥接:\(cruiseTag)\(nodeTag)\(distTag)\(probeTag)\(srcTag)\(evtTag)\(regTag)"
     }
     func noteBridge(cruise: Bool?, nodeCount: Int,
-                    probe: String? = nil, cruiseSrc: String? = nil, evt: String? = nil) {
+                    probe: String? = nil, cruiseSrc: String? = nil, evt: String? = nil,
+                    reg: String? = nil) {
         if let cruise { bridgeCruise = cruise }
         bridgeNodeCount = nodeCount
         if let probe { bridgeProbe = probe }
         if let cruiseSrc { bridgeCruiseSrc = cruiseSrc }
         if let evt { bridgeEvt = evt }
+        if let reg { bridgeReg = reg }
         bridgeLastAt = Date()
     }
     var onLightChange: (() -> Void)?
@@ -374,9 +378,10 @@ final class ExternalLightReceiver: ObservableObject {
                     let probe = dict["probe"] as? String
                     let cruiseSrc = dict["cruiseSrc"] as? String
                     let evt = dict["evt"] as? String
+                    let reg = dict["reg"] as? String
                     DispatchQueue.main.async {
                         ExternalLightStore.shared.noteBridge(cruise: false, nodeCount: 0,
-                                                             probe: probe, cruiseSrc: cruiseSrc, evt: evt)
+                                                             probe: probe, cruiseSrc: cruiseSrc, evt: evt, reg: reg)
                     }
                 }
                 lastValidLightAt = .distantPast
@@ -406,9 +411,10 @@ final class ExternalLightReceiver: ObservableObject {
                 let probe = dict["probe"] as? String
                 let cruiseSrc = dict["cruiseSrc"] as? String
                 let evt = dict["evt"] as? String
+                let reg = dict["reg"] as? String
                 DispatchQueue.main.async {
                     ExternalLightStore.shared.noteBridge(cruise: bridgeCruise, nodeCount: nodeCount,
-                                                         probe: probe, cruiseSrc: cruiseSrc, evt: evt)
+                                                         probe: probe, cruiseSrc: cruiseSrc, evt: evt, reg: reg)
                 }
                 if bridgeCruise == false {
                     lastValidLightAt = .distantPast
