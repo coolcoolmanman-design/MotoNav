@@ -1,4 +1,4 @@
-// MotoBridge.m — 自研高德桥接库（干净重写）
+// MotoBridge.m — 自研高德桥接库（干净重写，v7：探针串行队列 + 当前相位 + 线程安全诊断）
 //
 // 注入高德进程后：
 //   1. 注册高德内部 HorusNaviManager 事件代理，接收导航/巡航事件；
@@ -130,6 +130,35 @@ static NSString *gLastEvtType = @"-";
 static NSString *gRegDiag = @"pending-init"; // Horus 代理注册状态（诊断）
 static BOOL gRegDone = NO;
 static double gInitUptime = 0; // constructor 时刻（探针 warmup 门闸）
+
+// v7: 探针/组包/发送全部串行化到同一队列，禁止高德 getter 被多线程并发调用；
+// 跨线程写的诊断字符串（ARC 全局指针）用锁保护。
+static dispatch_queue_t MotoBridgeQ(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("motonav.bridge.probe", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
+static NSObject *MotoBridgeDiagLock(void) {
+    static NSObject *l;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ l = [NSObject new]; });
+    return l;
+}
+static void MotoBridgeSetReg(NSString *v) {
+    @synchronized (MotoBridgeDiagLock()) { gRegDiag = v; }
+}
+static NSString *MotoBridgeGetReg(void) {
+    @synchronized (MotoBridgeDiagLock()) { return gRegDiag; }
+}
+static void MotoBridgeSetLastEvt(NSString *v) {
+    @synchronized (MotoBridgeDiagLock()) { gLastEvtType = v; }
+}
+static NSString *MotoBridgeGetLastEvt(void) {
+    @synchronized (MotoBridgeDiagLock()) { return gLastEvtType; }
+}
 @implementation MotoBridgeState
 @end
 
@@ -154,8 +183,8 @@ static void MotoBridgeEmit(NSString *type, NSArray<NSDictionary *> *nodes) {
     payload[@"probe"] = gProbeDiag ?: @"not-run"; // v5: 探针常读，不再被 cruise 门闸挡
     payload[@"cruiseSrc"] = st.cruiseSrc ?: @"none";
     payload[@"evt"] = [NSString stringWithFormat:@"h%ld c%ld last=%@",
-                       gEvtHorus, gEvtCruiseHook, gLastEvtType ?: @"-"];
-    payload[@"reg"] = gRegDiag ?: @"pending-init";
+                       gEvtHorus, gEvtCruiseHook, MotoBridgeGetLastEvt() ?: @"-"];
+    payload[@"reg"] = MotoBridgeGetReg() ?: @"pending-init";
     if (st.speedKmh >= 0) payload[@"speedKmh"] = @(st.speedKmh);
 
     if (nodes.count) {
@@ -191,12 +220,20 @@ static NSArray<NSDictionary *> *MotoBridgeProbeGated(void) {
 }
 
 static void MotoBridgeEmitAuto(NSString *type) {
-    @try {
-        NSArray<NSDictionary *> *nodes = MotoBridgeProbeGated();
-        MotoBridgeEmit(type, nodes);
-    } @catch (NSException *e) {
-        MotoBridgeLog([NSString stringWithFormat:@"emit exception: %@", e.reason]);
-    }
+    // v7: 事件线程只投递，探针在串行队列执行；非状态类事件 0.5s 节流（1Hz 心跳另行保底）。
+    BOOL force = [type isEqualToString:@"cruise_state"];
+    dispatch_async(MotoBridgeQ(), ^{
+        @try {
+            static double lastEmit = 0;
+            double now = NSProcessInfo.processInfo.systemUptime;
+            if (!force && now - lastEmit < 0.5) return;
+            lastEmit = now;
+            NSArray<NSDictionary *> *nodes = MotoBridgeProbeGated();
+            MotoBridgeEmit(type, nodes);
+        } @catch (NSException *e) {
+            MotoBridgeLog([NSString stringWithFormat:@"emit exception: %@", e.reason]);
+        }
+    });
 }
 
 // MARK: - 事件字段提取（容错：事件可能是 JSON 串 / 字典 / 带属性的对象）
@@ -240,7 +277,7 @@ static void MotoBridgeHandleEventDict(NSDictionary *dict) {
         st.speedKmh = [speed doubleValue];
 
     NSString *type = dict[@"type"] ?: dict[@"eventType"];
-    if ([type isKindOfClass:[NSString class]] && type.length) gLastEvtType = type;
+    if ([type isKindOfClass:[NSString class]] && type.length) MotoBridgeSetLastEvt(type);
     if ([type isEqualToString:@"cruise_state"]) {
         MotoBridgeEmitAuto(@"cruise_state");
     } else {
@@ -273,7 +310,7 @@ static void MotoBridgeHandleEventDict(NSDictionary *dict) {
 @end
 
 // 前向声明（定义在下方巡航 Hook 一节）
-static void MotoBridgeSwizzle(Class cls, SEL sel, IMP replacement, IMP *original);
+static BOOL MotoBridgeSwizzle(Class cls, SEL sel, IMP replacement, IMP *original);
 static void MotoBridgeCruiseEvent(id self, SEL _cmd, id event);
 static void MotoBridgeCruiseJSON(id self, SEL _cmd, id json);
 static IMP gOrigCruiseEvent;
@@ -287,15 +324,15 @@ static IMP gOrigCruiseJSON;
 static BOOL MotoBridgeRegisterHorusDelegate(void) {
     @try {
         Class mgrClass = objc_getClass("HorusNaviManager");
-        if (!mgrClass) { gRegDiag = @"no-class"; return NO; }
+        if (!mgrClass) { MotoBridgeSetReg(@"no-class"); return NO; }
         if (![mgrClass respondsToSelector:@selector(sharedInstance)]) {
-            gRegDiag = @"no-shared-sel"; return NO;
+            MotoBridgeSetReg(@"no-shared-sel"); return NO;
         }
         id mgr = [mgrClass performSelector:@selector(sharedInstance)];
-        if (!mgr) { gRegDiag = @"shared-nil"; return NO; }
+        if (!mgr) { MotoBridgeSetReg(@"shared-nil"); return NO; }
         if (![mgr respondsToSelector:@selector(addEventDelegate:)]) {
-            gRegDiag = [NSString stringWithFormat:@"no-add-sel:%@",
-                        NSStringFromClass([mgr class])];
+            MotoBridgeSetReg([NSString stringWithFormat:@"no-add-sel:%@",
+                        NSStringFromClass([mgr class])]);
             return NO;
         }
         static MotoBridgeDelegate *delegate;
@@ -308,13 +345,13 @@ static BOOL MotoBridgeRegisterHorusDelegate(void) {
         });
         [mgr performSelector:@selector(addEventDelegate:) withObject:delegate];
         gRegDone = YES;
-        gRegDiag = [NSString stringWithFormat:@"ok:%@ proto=%d",
+        MotoBridgeSetReg([NSString stringWithFormat:@"ok:%@ proto=%d",
                     NSStringFromClass([mgr class]),
-                    objc_getProtocol("HorusNaviEventDelegate") ? 1 : 0];
+                    objc_getProtocol("HorusNaviEventDelegate") ? 1 : 0]);
         MotoBridgeLog(@"horus delegate registered");
         return YES;
     } @catch (NSException *e) {
-        gRegDiag = [NSString stringWithFormat:@"exception:%@", e.reason ?: @"?"];
+        MotoBridgeSetReg([NSString stringWithFormat:@"exception:%@", e.reason ?: @"?"]);
         MotoBridgeLog([NSString stringWithFormat:@"register exception: %@", e.reason]);
         return NO;
     }
@@ -331,35 +368,37 @@ static void MotoBridgeScheduleRegister(void) {
     // 通知仅作额外触发，sChainActive 防重复链。
     static int attempt = 0;
     static BOOL sChainActive = NO;
-    static BOOL sSwizzled = NO;
+    static BOOL sSwizzledA = NO, sSwizzledB = NO;
     static const double delays[] = {2, 5, 10, 20, 40};
-    if (gRegDone || sChainActive) return;
+    if ((gRegDone && sSwizzledA && sSwizzledB) || sChainActive) return;
     if (attempt >= (int)(sizeof(delays) / sizeof(delays[0]))) {
-        gRegDiag = [NSString stringWithFormat:@"gave-up:%@", gRegDiag];
+        MotoBridgeSetReg([NSString stringWithFormat:@"gave-up:%@", MotoBridgeGetReg()]);
         return;
     }
     sChainActive = YES;
     double delay = delays[attempt++];
-    gRegDiag = [NSString stringWithFormat:@"pending-%ds", (int)delay];
+    MotoBridgeSetReg([NSString stringWithFormat:@"pending-%ds", (int)delay]);
     // 在全局队列计时，到点再切主队列注册，避免主队列忙时计时也被拖住；
     // 若主队列长期堵死，reg 会停在 pending-Ns 可诊断。
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         dispatch_async(dispatch_get_main_queue(), ^{
             @try {
-                if (!sSwizzled) {
-                    sSwizzled = YES; // 只 swizzle 一次，重复会把 orig 设成自己递归
-                    MotoBridgeSwizzle(objc_getClass("WCPCruiseWrapper"),
+                // v7: 类尚未加载时不置位，下一轮退避重试再 hook
+                if (!sSwizzledA) {
+                    sSwizzledA = MotoBridgeSwizzle(objc_getClass("WCPCruiseWrapper"),
                                       @selector(onNaviEvent:),
                                       (IMP)MotoBridgeCruiseEvent, &gOrigCruiseEvent);
-                    MotoBridgeSwizzle(objc_getClass("WCPCruiseBaseModel"),
+                }
+                if (!sSwizzledB) {
+                    sSwizzledB = MotoBridgeSwizzle(objc_getClass("WCPCruiseBaseModel"),
                                       @selector(onNaviEventWithJsonString:),
                                       (IMP)MotoBridgeCruiseJSON, &gOrigCruiseJSON);
                 }
             } @catch (NSException *e) {
                 MotoBridgeLog([NSString stringWithFormat:@"swizzle exception: %@", e.reason]);
             }
-            BOOL ok = MotoBridgeRegisterHorusDelegate();
+            BOOL ok = (gRegDone || MotoBridgeRegisterHorusDelegate()) && sSwizzledA && sSwizzledB;
             sChainActive = NO;
             if (!ok) MotoBridgeScheduleRegister();
         });
@@ -368,12 +407,15 @@ static void MotoBridgeScheduleRegister(void) {
 
 // MARK: - 巡航 JSON Hook（WCPCruiseWrapper / WCPCruiseBaseModel）
 
-static void MotoBridgeSwizzle(Class cls, SEL sel, IMP replacement, IMP *original) {
-    if (!cls) return;
+static BOOL MotoBridgeSwizzle(Class cls, SEL sel, IMP replacement, IMP *original) {
+    if (!cls) return NO;
     Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return;
-    *original = method_getImplementation(m);
+    if (!m) return NO;
+    IMP cur = method_getImplementation(m);
+    if (cur == replacement) return YES; // 已 hook，避免 orig 指向自己递归
+    *original = cur;
     method_setImplementation(m, replacement);
+    return YES;
 }
 
 
@@ -512,8 +554,9 @@ static uint8_t *MotoBridgeSafeCopyVector(uint64_t begin, uint64_t end, uint64_t 
     uint64_t bytes = end - begin;
     uint64_t capBytes = cap - begin;
     if (bytes == 0 || bytes % elemSize != 0) return NULL;
-    if (bytes / elemSize > maxElems) return NULL;
-    if (capBytes > maxElems * elemSize * 4) return NULL; // cap 异常大视为野指针
+    if (capBytes > (64ULL << 20)) return NULL; // cap 异常大(>64MB)视为野指针
+    // v7: 超过上限时截断到前 maxElems 个，而不是整体失败（长路线灯表）。
+    if (bytes / elemSize > maxElems) bytes = (uint64_t)maxElems * elemSize;
     uint8_t *buf = malloc((size_t)bytes);
     if (!buf) return NULL;
     if (!MotoBridgeSafeRead(begin, buf, (size_t)bytes)) { free(buf); return NULL; }
@@ -580,7 +623,7 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
         NSMutableArray *nodes = [NSMutableArray array];
         int64_t nowSec = (int64_t)[[NSDate date] timeIntervalSince1970];
         size_t count = 0;
-        uint8_t *els = MotoBridgeSafeCopyVector(vec.begin, vec.end, vec.cap, 80, 64, &count);
+        uint8_t *els = MotoBridgeSafeCopyVector(vec.begin, vec.end, vec.cap, 80, 256, &count);
         if (!els) {
             // 区分空向量（begin=0 或 end<=begin，巡航灯表未填充）与拷贝校验失败
             gProbeDiag = [NSString stringWithFormat:@"%@:b0x%llx:e0x%llx:c0x%llx",
@@ -590,7 +633,7 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
         }
         long innerTotal = 0, stateTotal = 0, filtered = 0;
         int32_t firstRaw = 0; int64_t firstDt = 0; BOOL haveFirst = NO;
-        for (size_t i = 0; els && i < count && nodes.count < 32; i++) {
+        for (size_t i = 0; els && i < count && nodes.count < 96; i++) {
             const uint8_t *el = els + i * 80;
             double lat, lng;
             memcpy(&lat, el + 0x10, 8);
@@ -619,6 +662,9 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
                                                            32, 32, &stCount);
                 if (!states) continue;
                 stateTotal += (long)stCount;
+                // v7: 每个内层(方向)只取「当前相位」(stime<=now<etime)，
+                // 无当前相位则取最近的未来相位(phaseCur=NO)，不再把整张未来周期表当节点发。
+                int bestK = -1; BOOL bestCur = NO; int64_t bestKey = INT64_MAX;
                 for (size_t k = 0; k < stCount; k++) {
                     const uint8_t *st = states + k * 32;
                     int32_t rawStatus;
@@ -629,20 +675,36 @@ NSArray<NSDictionary *> *MotoBridgeProbeLightNodes(void) {
                     int status = MotoBridgeMapStatus(rawStatus);
                     if (!haveFirst) { haveFirst = YES; firstRaw = rawStatus; firstDt = etime - nowSec; }
                     if (status < 0 || etime <= stime || etime - stime > 999) { filtered++; continue; }
+                    if (etime <= nowSec) { filtered++; continue; }
+                    BOOL cur = (stime <= nowSec);
+                    if (cur) {
+                        if (!bestCur || etime < bestKey) { bestK = (int)k; bestCur = YES; bestKey = etime; }
+                    } else if (!bestCur && stime < bestKey) {
+                        bestK = (int)k; bestKey = stime;
+                    }
+                }
+                if (bestK >= 0) {
+                    const uint8_t *st = states + (size_t)bestK * 32;
+                    int32_t rawStatus; int64_t stime, etime;
+                    memcpy(&rawStatus, st, 4);
+                    memcpy(&stime, st + 8, 8);
+                    memcpy(&etime, st + 0x10, 8);
                     int64_t countdown = etime - nowSec;
-                    if (countdown <= 0 || countdown > 999) { filtered++; continue; }
-                    [nodes addObject:@{
-                        @"linkID": @(linkID),
-                        @"status": @(status),
-                        @"statusRaw": @(rawStatus),
-                        @"countdown": @(countdown),
-                        @"dir": @(MotoBridgeMapDir(type)),
-                        @"distance": @(-1),
-                        @"stime": @(stime),
-                        @"etime": @(etime),
-                        @"lat": @(lat),
-                        @"lng": @(lng),
-                    }];
+                    if (countdown > 0 && countdown <= 999) {
+                        [nodes addObject:@{
+                            @"linkID": @(linkID),
+                            @"status": @(MotoBridgeMapStatus(rawStatus)),
+                            @"statusRaw": @(rawStatus),
+                            @"countdown": @(countdown),
+                            @"phaseCur": @(bestCur),
+                            @"dir": @(MotoBridgeMapDir(type)),
+                            @"distance": @(-1),
+                            @"stime": @(stime),
+                            @"etime": @(etime),
+                            @"lat": @(lat),
+                            @"lng": @(lng),
+                        }];
+                    } else { filtered++; }
                 }
                 free(states);
             }
@@ -683,7 +745,7 @@ static void MotoBridgeInit(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
       @try {
         MotoBridgeLog(@"bridge init");
-        (void)MotoBridgeProbeValidate();
+        dispatch_async(MotoBridgeQ(), ^{ (void)MotoBridgeProbeValidate(); });
         // 注册延迟到启动完成之后（见 MotoBridgeRegisterHorusDelegate 注释：
         // constructor 期过早注册曾空指针闪退）。constructor 时 App 尚未
         // DidFinishLaunching，先挂通知；若已启动完成则直接排程。
@@ -717,7 +779,7 @@ static void MotoBridgeInit(void) {
         // 1Hz 心跳：让 MotoNav 诊断页能确认桥接在线；探针启用后同频发灯表。
         static dispatch_source_t timer;
         timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-                                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+                                       MotoBridgeQ());
         dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
                                   NSEC_PER_SEC, 100 * NSEC_PER_MSEC);
         dispatch_source_set_event_handler(timer, ^{

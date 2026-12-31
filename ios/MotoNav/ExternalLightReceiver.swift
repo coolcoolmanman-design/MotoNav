@@ -399,10 +399,12 @@ final class ExternalLightReceiver: ObservableObject {
             var bridgeCruise: Bool? = nil
             if let c = dict["cruise"] { bridgeCruise = Self.boolVal(c) }
             var nodeItems: [(state: Int, sec: Int, dir: Int, dist: Int)] = []
+            var rawNodes: [[String: Any]] = []
             if let nodes = Self.extractArray(dict["lightNodes"]) {
                 for el in nodes {
                     if let m = el as? [String: Any], let parsed = Self.parseSingle(m) {
                         nodeItems.append(parsed)
+                        rawNodes.append(m)
                     }
                 }
             }
@@ -416,7 +418,9 @@ final class ExternalLightReceiver: ObservableObject {
                     ExternalLightStore.shared.noteBridge(cruise: bridgeCruise, nodeCount: nodeCount,
                                                          probe: probe, cruiseSrc: cruiseSrc, evt: evt, reg: reg)
                 }
-                if bridgeCruise == false {
+                // v7：仅明确的 cruise_state 退出事件才清灯；keepalive / 带灯表的包不再因 cruise=false 被丢弃
+                // （探针是真值来源，cruise 标志可能被误报；过期由 5s expireTimer 兜底，不再每秒发 #TL,0）
+                if bridgeCruise == false, (dict["type"] as? String) == "cruise_state", nodeItems.isEmpty {
                     lastValidLightAt = .distantPast
                     lastDetail = "桥接:退出巡航"
                     publishDiagLocked()
@@ -433,7 +437,22 @@ final class ExternalLightReceiver: ObservableObject {
             }
 
             var items: [(state: Int, sec: Int, dir: Int, dist: Int)] = []
-            if let arr = Self.extractArray(dict["lightsData"]) ?? Self.extractArray(dict["lights"]) {
+            // v7：桥接灯表优先——按自车位置挑「前方最近」的路口，同路口多方向一并给出并带真实距离
+            var usedBridgeSelect = false
+            if isBridge, !rawNodes.isEmpty {
+                if let sel = Self.selectNearestAhead(rawNodes) {
+                    items = sel
+                    usedBridgeSelect = true
+                } else if Self.hasLocation() {
+                    // 有定位但前方 800m 内无灯 → 不显示
+                    lastDetail = "桥接:前方无灯(\(rawNodes.count)灯表)"
+                    publishDiagLocked()
+                    return
+                }
+            }
+            if usedBridgeSelect {
+                // 已选定，跳过 lightsData
+            } else if let arr = Self.extractArray(dict["lightsData"]) ?? Self.extractArray(dict["lights"]) {
                 for el in arr {
                     if let m = el as? [String: Any], let parsed = Self.parseSingle(m) {
                         items.append(parsed)
@@ -489,6 +508,70 @@ final class ExternalLightReceiver: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - v7 灯表按自车位置选「前方最近」路口
+
+    private static func currentGcjFix() -> (lat: Double, lng: Double, course: Double, speed: Double)? {
+        var out: (lat: Double, lng: Double, course: Double, speed: Double)?
+        let read = {
+            if let l = LocationService.shared.location, l.horizontalAccuracy >= 0 {
+                let g = MapGeo.wgsToGcj(l.coordinate.latitude, l.coordinate.longitude)
+                out = (lat: g.lat, lng: g.lng, course: l.course, speed: l.speed)
+            }
+        }
+        if Thread.isMainThread { read() } else { DispatchQueue.main.sync(execute: read) }
+        return out
+    }
+
+    private static func hasLocation() -> Bool { currentGcjFix() != nil }
+
+    private static func distMeters(_ aLat: Double, _ aLng: Double, _ bLat: Double, _ bLng: Double) -> Double {
+        let r = 6371000.0, d2r = Double.pi / 180
+        let dLat = (bLat - aLat) * d2r, dLng = (bLng - aLng) * d2r
+        let h = sin(dLat / 2) * sin(dLat / 2) + cos(aLat * d2r) * cos(bLat * d2r) * sin(dLng / 2) * sin(dLng / 2)
+        return 2 * r * asin(min(1, sqrt(h)))
+    }
+
+    private static func bearingDeg(_ aLat: Double, _ aLng: Double, _ bLat: Double, _ bLng: Double) -> Double {
+        let d2r = Double.pi / 180
+        let y = sin((bLng - aLng) * d2r) * cos(bLat * d2r)
+        let x = cos(aLat * d2r) * sin(bLat * d2r) - sin(aLat * d2r) * cos(bLat * d2r) * cos((bLng - aLng) * d2r)
+        return (atan2(y, x) / d2r + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    /// 返回前方最近路口的各方向读秒（带到灯距离）；无定位返回 nil（调用方回退旧逻辑），
+    /// 有定位但 800m 内前方无灯也返回 nil（调用方用 hasLocation 区分）。
+    private static func selectNearestAhead(_ nodes: [[String: Any]]) -> [(state: Int, sec: Int, dir: Int, dist: Int)]? {
+        guard let me = currentGcjFix() else { return nil }
+        let useCourse = me.course >= 0 && me.speed > 1.5
+        var cands: [(d: Double, link: Int, lat: Double, lng: Double, node: [String: Any])] = []
+        for n in nodes {
+            guard let lat = (n["lat"] as? NSNumber)?.doubleValue, let lng = (n["lng"] as? NSNumber)?.doubleValue,
+                  abs(lat) > 0.001, abs(lng) > 0.001 else { continue }
+            let d = distMeters(me.lat, me.lng, lat, lng)
+            if d > 800 { continue }
+            if useCourse, d > 15 {
+                var diff = abs(bearingDeg(me.lat, me.lng, lat, lng) - me.course)
+                if diff > 180 { diff = 360 - diff }
+                if diff > 100 { continue }   // 在身后
+            }
+            cands.append((d, intVal(n["linkID"]) ?? 0, lat, lng, n))
+        }
+        guard let best = cands.min(by: { $0.d < $1.d }) else { return nil }
+        // 同一路口：同 linkID 或距最近灯 30m 内
+        let group = cands.filter {
+            $0.link == best.link || distMeters(best.lat, best.lng, $0.lat, $0.lng) < 30
+        }
+        var byDir: [Int: (state: Int, sec: Int, dir: Int, dist: Int)] = [:]
+        for g in group {
+            guard let p = parseSingle(g.node) else { continue }
+            let item = (state: p.state, sec: p.sec, dir: p.dir, dist: Int(best.d.rounded()))
+            if let old = byDir[p.dir], old.sec <= item.sec { continue }
+            byDir[p.dir] = item
+        }
+        let out = byDir.values.sorted { $0.dir < $1.dir }
+        return out.isEmpty ? nil : out
     }
 
     private static func extractArray(_ value: Any?) -> [Any]? {
